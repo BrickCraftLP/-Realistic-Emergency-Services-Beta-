@@ -36,7 +36,8 @@ button{font-family:inherit}
 .top{position:relative;flex:none;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;padding:24px 24px 4px;color:var(--md-on-surface-variant);font-size:14px}
 .dots{flex:none;display:flex;justify-content:center;gap:6px;padding:0 24px 20px}
 .dots i{width:8px;height:8px;border-radius:4px;background:var(--md-outline-variant);transition:width .3s var(--ease-emph),background .3s}
-.dots i.on{width:24px;background:var(--md-primary)}
+.dots i.on{background:var(--md-primary)}
+.dots i.cur{width:24px;background:var(--md-primary)}
 .lang button{font-size:14px;font-weight:500;background:none;border:1px solid var(--md-outline-variant);color:var(--md-on-surface-variant);border-radius:8px;padding:4px 12px;cursor:pointer}
 .lang button.on{background:var(--md-secondary-container);border-color:var(--md-secondary-container);color:var(--md-on-secondary-container)}
 .lower{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -140,10 +141,11 @@ pre{background:var(--md-surface-c);border-radius:12px;padding:12px;overflow:auto
 <script src="beds.js"></script>
 <script src="calls.js"></script>
 <script src="siren.js"></script>
+<script src="outside.js"></script>
 <script>
 // Defaults/ranges mirror RealisticEMS/Setting.cs
 const DEFAULTS={
-  realistic:{OnlyDepotsDispatch:true,FireStationAmbulances:false,AvailableOnlyAtDepot:true,CallVolume:"Balanced",CallMix:"Realistic",EnableNef:false,OnSceneMinutes:60,ParkOnSidewalk:true,EmergencyCorridor:true,OncomingOvertake:true,EmergencyLaneChange:true,ClearRedLight:true,SirenOnlyWhenNeeded:false,BedCapacityPercent:25,RejectFullHospitals:true}
+  realistic:{OnlyDepotsDispatch:true,FireStationAmbulances:false,OutsideEms:true,AvailableOnlyAtDepot:true,CallVolume:"Balanced",CallMix:"Realistic",EnableNef:false,OnSceneMinutes:60,ParkOnSidewalk:true,EmergencyCorridor:true,OncomingOvertake:true,EmergencyLaneChange:true,ClearRedLight:true,SirenOnlyWhenNeeded:false,BedCapacityPercent:25,RejectFullHospitals:true,OutsideHospitals:true}
 };
 const S={...DEFAULTS.realistic};
 let lang=(navigator.language||"en").startsWith("de")?"de":"en", step=0;
@@ -158,6 +160,7 @@ const T={
    {t:"Welcome to Realistic EMS",s:""},
    {t:"Dispatch",s:"Who sends the ambulance, and how severe are the calls?"},
    {t:"Fire stations",s:"Should fire stations also house ambulances? The closest one responds, handy in rural areas."},
+   {t:"Outside help",s:"May ambulances from neighbouring cities respond to calls in your city?"},
    {t:"Call volume",s:"How many emergency calls do you want?"},
    {t:"Call severity",s:"How serious are the emergencies you get? Pick a mix."},
    {t:"Emergency doctor",s:"Should hospitals also send an emergency doctor car? (experimental)"},
@@ -170,6 +173,7 @@ const T={
    {t:"Siren",s:"When should emergency vehicles use their siren?"},
    {t:"Hospital beds",s:"How many beds do hospitals have compared to vanilla?"},
    {t:"Full hospitals",s:"Should ambulances skip hospitals that are full?"},
+   {t:"Outside hospitals",s:"May ambulances and helicopters take patients to hospitals in neighbouring cities?"},
    {t:"Saved",s:""}]},
  de:{back:"Zurück",next:"Weiter",done:"Fertig",close:"Schließen",skip:"Überspringen",reopen:"Einrichtung öffnen",
   
@@ -180,6 +184,7 @@ const T={
    {t:"Willkommen bei Realistic EMS",s:""},
    {t:"Disposition",s:"Wer schickt den Rettungswagen, und wie schwer sind die Einsätze?"},
    {t:"Feuerwachen",s:"Sollen Feuerwachen auch Rettungswagen haben? Es fährt der nächste, praktisch auf dem Land."},
+   {t:"Hilfe von außen",s:"Dürfen Rettungswagen aus Nachbarstädten Einsätze in deiner Stadt übernehmen?"},
    {t:"Einsatzhäufigkeit",s:"Wie viele Notrufe möchtest du?"},
    {t:"Einsatzschwere",s:"Wie schwer sind die Notfälle? Wähle einen Mix."},
    {t:"Notarzt",s:"Sollen Krankenhäuser zusätzlich einen Notarzt schicken? (experimentell)"},
@@ -192,10 +197,11 @@ const T={
    {t:"Sirene",s:"Wann sollen Einsatzfahrzeuge die Sirene nutzen?"},
    {t:"Krankenhausbetten",s:"Wie viele Betten haben Krankenhäuser im Vergleich zum Standard?"},
    {t:"Volle Krankenhäuser",s:"Soll der Rettungswagen volle Krankenhäuser überspringen?"},
+   {t:"Krankenhäuser außerhalb",s:"Dürfen Rettungswagen und Hubschrauber Patienten in Krankenhäuser der Nachbarstädte bringen?"},
    {t:"Gespeichert",s:""}]}
 };
 
-const N=16;
+const N=18;
 const $=s=>document.querySelector(s);
 // squircle-ish rounded rect centred on 0,0: both bezier handles on the corner give zero curvature at the joins
 const sq=(w,h,k)=>{const x=w/2,y=h/2;return `M${-x+k} ${-y}H${x-k}C${x} ${-y} ${x} ${-y} ${x} ${-y+k}V${y-k}C${x} ${y} ${x} ${y} ${x-k} ${y}H${-x+k}C${-x} ${y} ${-x} ${y} ${-x} ${y-k}V${-y+k}C${-x} ${-y} ${-x} ${-y} ${-x+k} ${-y}Z`};
@@ -296,26 +302,28 @@ function heading(txt){
 const PG={
   2:{key:"OnlyDepotsDispatch",vals:[false,true],stage:dstage,init:initDispatch},
   3:{key:"FireStationAmbulances",vals:[false,true],stage:fstage,init:initFire},
-  4:{key:"CallVolume",vals:["Few","Balanced","Many"],stage:cstage,stack:1},
-  5:{key:"CallMix",vals:["Realistic","Balanced","Dramatic"],stage:mstage,stack:1},
-  6:{key:"EnableNef",vals:[false,true],stage:nstage,init:initNef},
-  7:{key:"OnSceneMinutes",vals:[0,30,60],stage:sstage,init:initScene,stack:1},
-  8:{key:"ParkOnSidewalk",vals:[false,true],stage:pstage,init:initPark},
-  9:{key:"EmergencyCorridor",vals:[false,true],stage,init},
-  10:{key:"OncomingOvertake",vals:[false,true],stage:onstage,init:initOnc},
-  11:{key:"EmergencyLaneChange",vals:[false,true],stage:lstage,init:initLane},
-  12:{key:"ClearRedLight",vals:[false,true],stage:rstage,init:initRed},
-  13:{key:"SirenOnlyWhenNeeded",vals:[false,true],stage:sirStage,init:initSiren},
-  14:{key:"BedCapacityPercent",vals:BED_V,stage:bstage,stack:1,
+  4:{key:"OutsideEms",vals:[false,true],stage:outStage,init:initOut},
+  5:{key:"CallVolume",vals:["Few","Balanced","Many"],stage:cstage,stack:1},
+  6:{key:"CallMix",vals:["Realistic","Balanced","Dramatic"],stage:mstage,stack:1},
+  7:{key:"EnableNef",vals:[false,true],stage:nstage,init:initNef},
+  8:{key:"OnSceneMinutes",vals:[0,30,60],stage:sstage,init:initScene,stack:1},
+  9:{key:"ParkOnSidewalk",vals:[false,true],stage:pstage,init:initPark},
+  10:{key:"EmergencyCorridor",vals:[false,true],stage,init},
+  11:{key:"OncomingOvertake",vals:[false,true],stage:onstage,init:initOnc},
+  12:{key:"EmergencyLaneChange",vals:[false,true],stage:lstage,init:initLane},
+  13:{key:"ClearRedLight",vals:[false,true],stage:rstage,init:initRed},
+  14:{key:"SirenOnlyWhenNeeded",vals:[false,true],stage:sirStage,init:initSiren},
+  15:{key:"BedCapacityPercent",vals:BED_V,stage:bstage,stack:1,
      set:v=>{bedCustom=v==="custom";S.BedCapacityPercent=bedCustom?BED_CUSTOM:v},isSel:v=>v==="custom"?bedCustom:!bedCustom&&S.BedCapacityPercent===v},
-  15:{key:"RejectFullHospitals",vals:[false,true],stage:hstage,init:initHosp}
+  16:{key:"RejectFullHospitals",vals:[false,true],stage:hstage,init:initHosp},
+  17:{key:"OutsideHospitals",vals:[false,true],stage:ohStage,init:initOh}
 };
 // blue outline marks the panel that matches the current setting
 
 const syncSel=()=>{const g=PG[step];document.querySelectorAll("#stage .panel").forEach((p,i)=>p.classList.toggle("sel",!!g&&(g.isSel?g.isSel(g.vals[i]):S[g.key]===g.vals[i])))};
 function render(){
   const t=T[lang], n=N;
-  $("#dots").innerHTML=Array.from({length:N},(_,i)=>`<i class="${i<=step?"on":""}"></i>`).join("");
+  const dt=$("#dots");if(dt.children.length!==N)dt.innerHTML="<i></i>".repeat(N);Array.from(dt.children).forEach((d,i)=>{d.className=i===step?"cur":i<step?"on":""}); // keep the elements so the pill animates
   document.querySelectorAll(".lang button").forEach(b=>b.classList.toggle("on",b.dataset.l===lang));
   const st=$("#stage");
   const pg=PG[step], kind=pg?step:"r";
@@ -342,7 +350,9 @@ document.addEventListener("click",e=>{
   else if(b.id==="reopen"){b.hidden=true;$(".app").hidden=false;step=0;render();}
 });
 document.addEventListener("keydown",e=>{if((e.key==="Enter"||e.key===" ")&&e.target.matches("#stage .panel")){e.preventDefault();e.target.click()}});
-if(location.hash==="#siren")step=13;
+if(location.hash==="#siren")step=14;
+if(location.hash==="#outside")step=4;
+if(location.hash==="#hospitals")step=17;
 if(location.hash==="#fire")step=3; // review shortcut: fire station page // review shortcut: open straight on the siren page
 render();
 </script>

@@ -3,8 +3,9 @@ import { bindValue, trigger, useValue } from "cs2/api";
 import { FloatingButton, Panel, Scrollable } from "cs2/ui";
 import { useLocalization } from "cs2/l10n";
 import styles from "./ems-panel.module.scss";
-import { Map3D } from "./map3d";
+import { Map3D, buildings$, ground$, GROUND_N, GROUND_CELL, GROUND_MIN, ROAD_INTS } from "./map3d";
 import { Map3DPro } from "./map3d-pro";
+import { outlines } from "./ground-outline";
 
 // Language follows the game: Setting.cs registers RealisticEMS.Lang = "de" for de-DE, "en" otherwise.
 // ponytail: module-level flag set by the two root components each render; children render after them.
@@ -26,7 +27,7 @@ interface State { overview: Overview; vehicles: Vehicle[]; hospitals: Hospital[]
 const open$ = bindValue<boolean>("realisticEMS", "open", false);
 const debug$ = bindValue<boolean>("realisticEMS", "debug", false);
 const state$ = bindValue<State | null>("realisticEMS", "state", null);
-const roads$ = bindValue<number[]>("realisticEMS", "roads", []); // 8 ints per road: bezier a,b,c,d as x,z
+const roads$ = bindValue<number[]>("realisticEMS", "roads", []); // ROAD_INTS per road: bezier a,b,c,d as x,z, width m, highway 0/1
 const toggle = () => trigger("realisticEMS", "toggle");
 
 // Levels in urgency order. Colors follow the MPDS convention (Echo darkest red).
@@ -36,16 +37,16 @@ const levelRank = (l: string) => { const i = LEVELS.indexOf(l as typeof LEVELS[n
 
 // Status strings come from DispatchUISystem.Status().
 const STATUS_CLASS: Record<string, string> = {
-    "frei": styles.sFree, "Anfahrt": styles.sEnRoute, "am Einsatzort": styles.sOnScene,
+    "frei": styles.sFree, "alarmiert": styles.sEnRoute, "Anfahrt": styles.sEnRoute, "am Einsatzort": styles.sOnScene,
     "Transport": styles.sTransport, "Rückfahrt": styles.sReturning, "ausser Dienst": styles.sOff,
     "Streife": styles.sPatrol, // police only (DispatchUISystem.PoliceStatus)
 };
 const STATUS_EN: Record<string, string> = {
-    "frei": "free", "Anfahrt": "en route", "am Einsatzort": "on scene", "Transport": "transporting",
+    "frei": "free", "alarmiert": "alerted", "Anfahrt": "en route", "am Einsatzort": "on scene", "Transport": "transporting",
     "Rückfahrt": "returning", "ausser Dienst": "out of service", "Streife": "patrol", "unterwegs": "on the move",
 };
 const statusText = (s: string) => t(s, STATUS_EN[s] ?? s);
-const isActive = (v: { status: string }) => v.status === "Anfahrt" || v.status === "am Einsatzort" || v.status === "Transport";
+const isActive = (v: { status: string }) => v.status === "alarmiert" || v.status === "Anfahrt" || v.status === "am Einsatzort" || v.status === "Transport";
 
 
 export const EmsButton = () => {
@@ -452,6 +453,15 @@ const DebugTab = () => (
                 {[1, 5, 20].map(n => <button key={n} className={styles.chip} onClick={() => trigger("realisticEMS", "debugCall", d.kind, n)}>× {n}</button>)}
             </div>
         ))}
+        <div className={styles.blockHead}><h2>{t("Einrichtung", "Setup")}</h2></div>
+        <div className={styles.toolbar}>
+            <span className={styles.debugLabel}>{t("Einrichtungsassistent öffnen", "Open the setup screen")}</span>
+            <button className={styles.chip} onClick={() => trigger("realisticEMS", "openIntro")}>{t("Öffnen", "Open")}</button>
+        </div>
+        <div className={styles.toolbar}>
+            <span className={styles.debugLabel}>{t("Absturz-Meldung testen", "Test the crash notification")}</span>
+            <button className={styles.chip} onClick={() => trigger("realisticEMS", "debugCrash")}>{t("Zeigen", "Show")}</button>
+        </div>
         <div className={styles.blockHead}><h2>{t("Brand auslösen", "Start a fire")}</h2></div>
         <div className={styles.note}>{t("Zündet ein zufälliges Gebäude des Typs an und springt hin (FireAlarmSystem).", "Ignites a random building of the type and jumps there (FireAlarmSystem).")}</div>
         <div className={styles.toolbar}>
@@ -477,13 +487,92 @@ const MAP_W = 1000, MAP_H = 560, MAP_PAD = 16;
 /** World x/z -> canvas units. Fits the road network's bounding box, north (+z) up. */
 const projection = (roads: number[]) => {
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < roads.length; i += 2) {
+    for (let r = 0; r < roads.length; r += ROAD_INTS) for (let i = r; i < r + 8; i += 2) {
         minX = Math.min(minX, roads[i]); maxX = Math.max(maxX, roads[i]);
         minZ = Math.min(minZ, roads[i + 1]); maxZ = Math.max(maxZ, roads[i + 1]);
     }
     const k = Math.min((MAP_W - 2 * MAP_PAD) / Math.max(1, maxX - minX), (MAP_H - 2 * MAP_PAD) / Math.max(1, maxZ - minZ));
     const ox = (MAP_W - (maxX - minX) * k) / 2, oy = (MAP_H - (maxZ - minZ) * k) / 2;
     return (x: number, z: number) => [ox + (x - minX) * k, oy + (maxZ - z) * k] as const;
+};
+
+// Google-Maps-style light basemap.
+const G = {
+    land: "#F1F3F4", water: "#AADAFF", green: "#C6EBD0", building: "#E4E6E9", buildingEdge: "#D6D9DD", hospital: "#F6DEDC",
+    casing: "#D2D6DB", road: "#FFFFFF", highway: "#9EB2CE", highwayCasing: "#7E93B3",
+};
+type Proj = (x: number, z: number) => readonly [number, number];
+
+// Street < 20 m, major road, highway (UseHighwayRules): drawn width in metres and minimum px so the network reads at city zoom.
+const ROAD_STYLE = [
+    { m: 10, min: 1.2, fill: G.road, casing: G.casing },
+    { m: 18, min: 2, fill: G.road, casing: G.casing },
+    { m: 22, min: 2.5, fill: G.highway, casing: G.highwayCasing },
+];
+const roadClass = (roads: number[], i: number) => roads[i + 9] ? 2 : roads[i + 8] >= 20 ? 1 : 0;
+/** True when the screen-space box [x0..x1] × [y0..y1] misses the canvas (with a margin for line widths). */
+const offCanvas = (x0: number, y0: number, x1: number, y1: number) => x1 < -40 || y1 < -40 || x0 > MAP_W + 40 || y0 > MAP_H + 40;
+interface GroundLoop { pts: number[]; x0: number; z0: number; x1: number; z1: number; } // grid units, bbox for culling
+const withBox = (loops: number[][]): GroundLoop[] => loops.map(pts => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < pts.length; i += 2) { x0 = Math.min(x0, pts[i]); x1 = Math.max(x1, pts[i]); z0 = Math.min(z0, pts[i + 1]); z1 = Math.max(z1, pts[i + 1]); }
+    return { pts, x0, z0, x1, z1 };
+});
+
+/** Google-style roads, small to large so highways sit on top; px = canvas units per metre, so roads widen as you zoom in. */
+const drawRoads = (ctx: CanvasRenderingContext2D, roads: number[], project: Proj, px: number) => {
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ROAD_STYLE.forEach((st, cls) => {
+        ctx.beginPath();
+        for (let i = 0; i + 9 < roads.length; i += ROAD_INTS) {
+            if (roadClass(roads, i) !== cls) continue;
+            const [ax, ay] = project(roads[i], roads[i + 1]), [bx, by] = project(roads[i + 2], roads[i + 3]);
+            const [cx, cy] = project(roads[i + 4], roads[i + 5]), [dx, dy] = project(roads[i + 6], roads[i + 7]);
+            // A bezier stays inside its control points' box, so this cull is exact.
+            if (offCanvas(Math.min(ax, bx, cx, dx), Math.min(ay, by, cy, dy), Math.max(ax, bx, cx, dx), Math.max(ay, by, cy, dy))) continue;
+            ctx.moveTo(ax, ay);
+            ctx.bezierCurveTo(bx, by, cx, cy, dx, dy);
+        }
+        const w = Math.max(st.min, st.m * px);
+        ctx.strokeStyle = st.casing; ctx.lineWidth = w + Math.max(1.5, w * 0.2); ctx.stroke(); // class casings first, so its junctions merge cleanly
+        ctx.strokeStyle = st.fill; ctx.lineWidth = w; ctx.stroke();
+    });
+};
+
+/** Smooth water/park outlines (grid units, from ground-outline.ts) and flat building footprints. */
+const CORNERS = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+const drawBase = (ctx: CanvasRenderingContext2D, shapes: { water: GroundLoop[]; green: GroundLoop[] }, b: number[], project: Proj, px: number) => {
+    const grid = (x: number, z: number) => project(GROUND_MIN + x * GROUND_CELL, GROUND_MIN + z * GROUND_CELL);
+    for (const [loops, fill] of [[shapes.green, G.green], [shapes.water, G.water]] as const) {
+        ctx.beginPath();
+        for (const l of loops) {
+            const [ax, ay] = grid(l.x0, l.z0), [bx, by] = grid(l.x1, l.z1); // z flips on screen, hence min/max
+            if (offCanvas(Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by))) continue;
+            for (let i = 0; i < l.pts.length; i += 2) {
+                const [sx, sy] = grid(l.pts[i], l.pts[i + 1]);
+                i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
+            }
+        }
+        ctx.fillStyle = fill; ctx.fill("evenodd");
+    }
+    if (px < 0.25) return; // like Google: no buildings at city zoom, they'd be sub-pixel specks
+    for (const [hospital, fill] of [[false, G.building], [true, G.hospital]] as const) {
+        ctx.beginPath();
+        for (let i = 0; i < b.length; i += 7) {
+            const x = b[i], z = b[i + 1], hw = b[i + 2], hd = b[i + 3];
+            if ((b[i + 6] !== 0) !== hospital || Math.max(hw, hd) * px < 0.4) continue; // kind 1/2 = hospital/depot; sub-pixel
+            const [cx, cy] = project(x, z), r = Math.max(hw, hd) * 1.5 * px;
+            if (offCanvas(cx - r, cy - r, cx + r, cy + r)) continue;
+            const a = (b[i + 5] / 100) * Math.PI / 180, fx = Math.sin(a), fz = Math.cos(a), rx = Math.cos(a), rz = -Math.sin(a);
+            for (let k = 0; k < 4; k++) {
+                const [u, w] = CORNERS[k], [sx, sy] = project(x + rx * hw * u + fx * hd * w, z + rz * hw * u + fz * hd * w);
+                k ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
+            }
+            ctx.closePath();
+        }
+        ctx.fillStyle = fill; ctx.fill();
+        if (px > 0.5) { ctx.strokeStyle = G.buildingEdge; ctx.lineWidth = 1; ctx.stroke(); }
+    }
 };
 
 const Marker = ({ at, className, title, label }: { at: readonly [number, number]; className: string; title: string; label?: string }) => (
@@ -507,6 +596,15 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
     const drag = useRef<readonly [number, number] | null>(null);
     const fit = useMemo(() => projection(roads), [roads]);
     const project = (x: number, z: number) => { const [px, py] = fit(x, z); return [px * view.k + view.x, py * view.k + view.y] as const; };
+    const buildings = useValue(buildings$), ground = useValue(ground$);
+    const shapes = useMemo(() => ({ water: withBox(outlines(ground, GROUND_N, "1")), green: withBox(outlines(ground, GROUND_N, "2")) }), [ground]);
+    const rendered = useRef(HOME); // view the canvas pixels were last drawn with
+    // Parks/water/buildings come from the 3D map's data; request it while the full 2D map shows, free it otherwise.
+    useEffect(() => {
+        if (mode3d || compact) return;
+        trigger("realisticEMS", "refreshMap3d");
+        return () => trigger("realisticEMS", "closeMap3d");
+    }, [mode3d, compact]);
 
     const toMap = (e: MouseEvent<HTMLDivElement>) => {
         const r = e.currentTarget.getBoundingClientRect();
@@ -524,22 +622,25 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
         setView(v => ({ ...v, x: v.x + mx - dx, y: v.y + my - dy }));
     };
 
-    // ponytail: full redraw per pan/zoom step; cache to an offscreen bitmap if dragging stutters in huge cities.
+    // While panning/zooming, only CSS-transform the last drawing (cheap); redraw crisply once the view rests for 120 ms.
+    // Markers are %-positioned in the same canvas space, so they stay aligned with the transformed drawing.
     useEffect(() => {
-        const ctx = canvas.current?.getContext("2d");
-        if (!ctx) return;
-        ctx.clearRect(0, 0, MAP_W, MAP_H);
-        ctx.strokeStyle = "rgba(20, 24, 31, 0.22)";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        for (let i = 0; i + 7 < roads.length; i += 8) {
-            const [ax, ay] = project(roads[i], roads[i + 1]), [bx, by] = project(roads[i + 2], roads[i + 3]);
-            const [cx, cy] = project(roads[i + 4], roads[i + 5]), [dx, dy] = project(roads[i + 6], roads[i + 7]);
-            ctx.moveTo(ax, ay);
-            ctx.bezierCurveTo(bx, by, cx, cy, dx, dy);
-        }
-        ctx.stroke();
-    }, [roads, view, mode3d]);
+        const c = canvas.current, ctx = c?.getContext("2d");
+        if (!c || !ctx) return;
+        const r = rendered.current, s = view.k / r.k;
+        c.style.transformOrigin = "0 0";
+        c.style.transform = `translate(${((view.x - r.x * s) / MAP_W) * 100}%, ${((view.y - r.y * s) / MAP_H) * 100}%) scale(${s})`;
+        const id = setTimeout(() => {
+            const px = Math.abs(project(1, 0)[0] - project(0, 0)[0]);
+            ctx.fillStyle = G.land;
+            ctx.fillRect(0, 0, MAP_W, MAP_H);
+            drawBase(ctx, shapes, buildings, project, px);
+            drawRoads(ctx, roads, project, px);
+            rendered.current = view;
+            c.style.transform = "";
+        }, 120);
+        return () => clearTimeout(id);
+    }, [roads, view, mode3d, buildings, shapes]);
     if (roads.length === 0) return <Empty>{t("Noch keine Strassen gebaut", "No roads built yet")}</Empty>;
     // Active units last so they are drawn on top of parked ones.
     const vehicles = [...s.vehicles].sort((a, b) => Number(isActive(a)) - Number(isActive(b)));
@@ -614,17 +715,10 @@ const PlanTab = () => {
     useEffect(() => {
         const ctx = canvas.current?.getContext("2d");
         if (!ctx || !plan) return;
-        ctx.clearRect(0, 0, MAP_W, MAP_H);
-        ctx.strokeStyle = "rgba(20, 24, 31, 0.22)";
+        ctx.fillStyle = G.land;
+        ctx.fillRect(0, 0, MAP_W, MAP_H);
+        drawRoads(ctx, roads, fit, Math.abs(fit(1, 0)[0] - fit(0, 0)[0]));
         ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        for (let i = 0; i + 7 < roads.length; i += 8) {
-            const [ax, ay] = fit(roads[i], roads[i + 1]), [bx, by] = fit(roads[i + 2], roads[i + 3]);
-            const [cx, cy] = fit(roads[i + 4], roads[i + 5]), [dx, dy] = fit(roads[i + 6], roads[i + 7]);
-            ctx.moveTo(ax, ay);
-            ctx.bezierCurveTo(bx, by, cx, cy, dx, dy);
-        }
-        ctx.stroke();
         const r = Math.abs(fit(plan.radius, 0)[0] - fit(0, 0)[0]);
         for (const s of plan.sites) {
             const [x, y] = fit(s.x, s.z);

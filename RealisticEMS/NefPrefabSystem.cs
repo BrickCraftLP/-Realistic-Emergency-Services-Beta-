@@ -33,7 +33,9 @@ namespace RealisticEMS
             m_CarQuery = GetEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<CarData>());
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (!m_Added) { if (!m_CarQuery.IsEmpty) AddNef(); return; }
             for (int i = m_Custom.Count - 1; i >= 0; i--)

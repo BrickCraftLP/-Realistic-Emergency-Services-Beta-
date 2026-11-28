@@ -78,7 +78,9 @@ namespace RealisticEMS
             RequireForUpdate(m_Query);
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             m_Frame++;
             var em = EntityManager;

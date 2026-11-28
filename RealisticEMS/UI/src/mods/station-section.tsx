@@ -30,7 +30,7 @@ const CallsignField = ({ label, value, onSave }: { label: string; value: string;
 };
 
 export const StationSection = (p: {
-    callsign: string; ambCallsign: string; slots: number; ambulances: number; fire: boolean; livery: boolean; nawOk: boolean; naw: number; nefOk: boolean;
+    callsign: string; ambCallsign: string; slots: number; ambulances: number; fire: boolean; livery: boolean; volunteer: boolean; volunteerCut: number; ambCost: number; nawOk: boolean; naw: number; nefOk: boolean;
     bedMax: number; beds: number; nefMax: number; nef: number; carMax: number; cars: number;
     heliDebug: boolean; heliStatus: string;
 }) => {
@@ -48,6 +48,13 @@ export const StationSection = (p: {
                 labels={de ? ["Notarzt (NEF)", "Außer Dienst"] : ["Emergency doctors", "Off duty"]} />}
             {p.carMax > 0 && <FleetSlider slots={p.carMax} value={p.cars} action="setCars"
                 labels={de ? ["Streifenwagen", "Außer Dienst"] : ["Patrol cars", "Off duty"]} />}
+            {p.fire && <PanelSectionRow left={de ? "Freiwillige Feuerwehr" : "Volunteer fire station"}
+                right={<Switch on={p.volunteer} label={de ? "Freiwillige Feuerwehr" : "Volunteer fire station"}
+                    onClick={() => trigger("StationCallsignSection", "setVolunteer", !p.volunteer)} />} />}
+            {p.fire && p.volunteer && <div style={{ fontSize: "14rem", opacity: 0.8, padding: "0 0 8rem" }}>
+                {de ? `Unterhalt −${p.volunteerCut} % · rückt verzögert aus` : `Upkeep −${p.volunteerCut}% · delayed turnout`}
+                {p.ambCost > 0 && <div>{de ? `RTW hauptamtlich: je +${p.ambCost} % Unterhalt, rückt sofort aus`
+                    : `Ambulances have paid crews: +${p.ambCost}% upkeep each, leave at once`}</div>}</div>}
             {p.slots > 0 && p.fire && <PanelSectionRow left={de ? "RTW in Feuerwehr-Rot (Beta)" : "Fire brigade red ambulances (beta)"}
                 right={<Switch on={p.livery} label={de ? "RTW in Feuerwehr-Rot (Beta)" : "Fire brigade red ambulances (beta)"}
                     onClick={() => trigger("StationCallsignSection", "setLivery", !p.livery)} />} />}

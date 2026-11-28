@@ -1,4 +1,4 @@
-// Leitstelle: a dispatch console inside the CS2 UI. Dark, dense, tabular.
+﻿// Leitstelle: a dispatch console inside the CS2 UI. Dark, dense, tabular.
 // Color only carries meaning: urgency level, unit status, load. Everything else is neutral.
 
 // Material 3 light scheme, tonal palette from a red seed (#e8473e).
@@ -482,7 +482,7 @@ $slide: 0.34s $ease-emph;
     position: relative;
     width: 1000rem;
     height: 560rem;
-    background-color: $surface;
+    background-color: #F1F3F4; // G.land in ems-panel.tsx, shows while panning before the redraw
     border-radius: 12rem;
     overflow: hidden;
     cursor: move;
@@ -518,7 +518,7 @@ $slide: 0.34s $ease-emph;
 // Police: diamond with a white rim, so it never reads as an RTW even when the status colors match.
 .mkPolice { width: 8rem; height: 8rem; margin: 1rem; border: 1rem solid white; transform: rotate(45deg); }
 .mapLegend { flex-wrap: wrap; margin-top: 14rem; }
-.mapCard { box-sizing: border-box; height: 668rem; margin-bottom: 0; display: flex; flex-direction: column; padding: 16rem; .map { flex: 1; width: 100%; height: auto; min-height: 0; background-color: $surface; } .zoom > button { margin: 0 0 0 8rem; } }
+.mapCard { box-sizing: border-box; height: 668rem; margin-bottom: 0; display: flex; flex-direction: column; padding: 16rem; .map { flex: 1; width: 100%; height: auto; min-height: 0; } .zoom > button { margin: 0 0 0 8rem; } }
 
 .legendItem { margin-right: 18rem; font-size: 13rem; color: $ink-2; > span:first-child { margin-right: 6rem; } }
 

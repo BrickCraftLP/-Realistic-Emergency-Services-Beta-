@@ -70,7 +70,9 @@ namespace RealisticEMS
             m_ChangedEdges = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Updated>());
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (!Log.Enabled(LogLevel.Trace)) { UpdateAll(); return; } // cost log is Trace only
             m_Watch.Restart();

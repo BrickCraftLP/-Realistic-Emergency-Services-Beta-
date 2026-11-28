@@ -23,6 +23,7 @@ namespace RealisticEMS
         private static readonly Dictionary<Entity, Transform> s_Cars = new Dictionary<Entity, Transform>(); // car -> transform on its lane
 
         public static bool IsCordon(Entity car) => s_Cars.ContainsKey(car);
+        public static IEnumerable<Entity> Cars => s_Cars.Keys;
         public static void Clear() => s_Cars.Clear();
 
         private const float Inset = 7f; // car centre this far into the street: behind the crosswalk, so pedestrians pass in front

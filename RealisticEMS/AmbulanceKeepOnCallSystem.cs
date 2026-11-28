@@ -29,7 +29,9 @@ namespace RealisticEMS
             RequireForUpdate(m_Query);
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             using var entities = m_Query.ToEntityArray(Allocator.Temp);
             foreach (var e in entities)

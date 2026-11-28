@@ -541,6 +541,8 @@ namespace RealisticEMS
             m_Lanes = World.GetOrCreateSystemManaged<EmergencyLaneSystem>();
         }
 
-        protected override void OnUpdate() => m_Lanes.ReHide();
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick() => m_Lanes.ReHide();
     }
 }

@@ -94,7 +94,9 @@ namespace RealisticEMS
             }
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (!Mod.Setting.EnableNef || Prefab == Entity.Null) { NefByPatient.Clear(); return; }
             var em = EntityManager;
@@ -186,7 +188,8 @@ namespace RealisticEMS
             foreach (var h in hospitals)
             {
                 var prefab = em.GetComponentData<PrefabRef>(h).m_Prefab;
-                if (m_NoStart.Contains(h) || !em.HasComponent<HospitalData>(prefab)) continue;
+                // Map-edge outside connections have a Hospital too, but an NEF spawned on their node never finds a route.
+                if (m_NoStart.Contains(h) || HospitalSelectionSystem.IsOutside(em, h) || !em.HasComponent<HospitalData>(prefab)) continue;
                 if (!m_Reach.Connected(h, location)) continue; // across the water: never by road
                 var data = em.GetComponentData<HospitalData>(prefab);
                 bool fireNef = em.HasComponent<Game.Buildings.FireStation>(h) && StationFleetSystem.Mode(em, h) == 2;

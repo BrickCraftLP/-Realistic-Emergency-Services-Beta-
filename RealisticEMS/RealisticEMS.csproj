@@ -7,7 +7,7 @@
     <RootNamespace>RealisticEMS</RootNamespace>
     <!-- 10: interpolated-string handlers make disabled log calls free (Log.cs). Still net48 IL. -->
     <LangVersion>10.0</LangVersion>
-    <Version>26.0.3</Version>
+    <Version>26.0.4</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,12 +27,16 @@
     <Reference Include="Colossal.IO.AssetDatabase" Private="false" />
     <Reference Include="Colossal.Localization" Private="false" />
     <Reference Include="Colossal.UI.Binding" Private="false" />
+    <Reference Include="Colossal.UI" Private="false" />
     <Reference Include="Colossal.Mathematics" Private="false" />
     <Reference Include="Colossal.Collections" Private="false" />
     <Reference Include="Unity.Entities" Private="false" />
     <Reference Include="Unity.Collections" Private="false" />
     <Reference Include="Unity.Mathematics" Private="false" />
     <Reference Include="UnityEngine.CoreModule" Private="false" />
+    <Reference Include="UnityEngine.UnityWebRequestModule" Private="false" />
+    <Reference Include="UnityEngine.AudioModule" Private="false" />
+    <Reference Include="UnityEngine.ImageConversionModule" Private="false" />
   </ItemGroup>
 
   <ItemGroup>

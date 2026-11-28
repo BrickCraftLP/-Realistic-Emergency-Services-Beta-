@@ -86,7 +86,9 @@ namespace RealisticEMS
             return ok;
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (!Mod.Setting.ShowUnitNames) return;
             using var entities = m_Query.ToEntityArray(Allocator.Temp);

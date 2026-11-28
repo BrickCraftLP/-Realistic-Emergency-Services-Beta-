@@ -49,6 +49,9 @@ namespace RealisticEMS
             m_Cleared.Clear();
         }
 
+        /// <summary>Map-edge outside connection (vanilla gives these a Hospital component too).</summary>
+        public static bool IsOutside(EntityManager em, Entity e) => em.HasComponent<Game.Objects.OutsideConnection>(e);
+
         /// <summary>Single rule for "may this building receive a patient". Depots (0 beds) never get HasRoomForPatients.</summary>
         public static bool CanAcceptPatients(in Hospital hospital) => (hospital.m_Flags & HospitalFlags.HasRoomForPatients) != 0;
 
@@ -72,6 +75,7 @@ namespace RealisticEMS
                 if (!em.HasComponent<HospitalData>(prefab)) continue;
                 var data = em.GetComponentData<HospitalData>(prefab);
                 if (data.m_PatientCapacity <= 0) continue;
+                if (!Mod.Setting.OutsideHospitals && IsOutside(em, h)) continue;
                 if ((flags & HealthProblemFlags.Sick) != 0 && !data.m_TreatDiseases) continue;
                 if ((flags & HealthProblemFlags.Injured) != 0 && !data.m_TreatInjuries) continue;
                 float score = math.distance(from, em.GetComponentData<Game.Objects.Transform>(h).m_Position);
@@ -88,7 +92,9 @@ namespace RealisticEMS
             RequireForUpdate(m_Query);
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             HideHelicopters();
             if (m_SuspendFrames-- > 0) return;
@@ -121,22 +127,32 @@ namespace RealisticEMS
         /// <summary>Clears CanCure* on full hospitals so the hospital pathfind skips them.</summary>
         public void Hide()
         {
-            if (!Mod.Setting.RejectFullHospitals || m_SuspendFrames > 0) return;
+            if (m_SuspendFrames > 0) return;
+            bool outsideOff = !Mod.Setting.OutsideHospitals;
+            if (!Mod.Setting.RejectFullHospitals && !outsideOff) return;
             // ponytail: HasRoomForPatients is refreshed by HospitalAISystem every 256 frames, so a hospital that fills
             // between ticks still accepts until then. Count Patient buffers against combined HospitalData if that matters.
             var hospitals = m_Query.ToComponentDataArray<Hospital>(Allocator.Temp);
             using var entities = m_Query.ToEntityArray(Allocator.Temp);
             // If no hospital has a free bed, rejecting all would make the hospital pathfind fail, and vanilla then
             // brings the patient to the ambulance's own building (= the depot). Fall back to vanilla ranking instead.
-            bool anyRoom = false;
-            for (int i = 0; i < hospitals.Length && !anyRoom; i++) anyRoom = CanAcceptPatients(hospitals[i]);
+            // Outside hospitals do not count while switched off; if only they exist, nothing is hidden.
+            bool anyRoom = false, anyLocal = !outsideOff;
+            for (int i = 0; i < hospitals.Length; i++)
+            {
+                if (outsideOff && IsOutside(EntityManager, entities[i])) continue;
+                anyLocal = true;
+                anyRoom |= CanAcceptPatients(hospitals[i]);
+            }
             if (anyRoom != m_LastAnyRoom) { Log.Debug(anyRoom ? "Free beds available: rejecting full hospitals" : "All hospitals full: vanilla ranking"); m_LastAnyRoom = anyRoom; }
-            if (!anyRoom) return;
+            if (!anyLocal) return;
+            bool hideFull = Mod.Setting.RejectFullHospitals && anyRoom;
             bool changed = false;
             for (int i = 0; i < hospitals.Length; i++)
             {
                 var h = hospitals[i];
-                if (CanAcceptPatients(h) || (h.m_Flags & CureFlags) == 0) continue;
+                bool hide = hideFull && !CanAcceptPatients(h) || outsideOff && IsOutside(EntityManager, entities[i]);
+                if (!hide || (h.m_Flags & CureFlags) == 0) continue;
                 m_Cleared[entities[i]] = h.m_Flags & CureFlags;
                 h.m_Flags &= ~CureFlags;
                 hospitals[i] = h;
@@ -154,11 +170,15 @@ namespace RealisticEMS
     /// </summary>
     public partial class HospitalRevealSystem : GameSystemBase
     {
-        protected override void OnUpdate() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Reveal();
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Reveal();
     }
 
     public partial class HospitalRehideSystem : GameSystemBase
     {
-        protected override void OnUpdate() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Hide();
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Hide();
     }
 }

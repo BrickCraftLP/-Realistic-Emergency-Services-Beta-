@@ -27,6 +27,8 @@ Calls and crews
 - Small Ambulance Stations, ambulances with a doctor (NAW), NEFs at fire stations.
 - Rescue helicopter (experimental).
 - Units are only sent where they can reach by road.
+- Volunteer fire brigades: crews drive in before the engine leaves.
+- Help from neighbouring cities: outside ambulances and hospitals (optional).
 
 On scene
 - On-scene care time: the crew stays with the patient before transport. Driving time does not count.
@@ -39,6 +41,8 @@ Emergency driving (vehicles with lights on)
 - Stuck guard: vanilla no longer deletes an ambulance that is only briefly deadlocked.
 
 Every feature can be switched off in Options. German and English.
+
+Bug reports: the "What's new" screen can send a report straight to the developer. Nothing is sent unless you tick "I agree to sending reports" in Options and press Send. A report contains a summary of the mod's log (file paths removed), the mod version, your note and the screenshots you picked. If other mods look involved, you are asked first whether to name them. It goes to a Google Form, without any account.
 
 AI disclosure: the logo, layout and illustrations of the preview images were designed with AI. The photos are traced from my own in-game screenshots.
 	</LongDescription>
@@ -53,9 +57,30 @@ AI disclosure: the logo, layout and illustrations of the preview images were des
 	<Screenshot Value="Properties/Screenshot7.jpg" />
 	<Tag Value="Code Mod" />
 	<ForumLink Value="" />
-	<ModVersion Value="26.0.3b" />
+	<ModVersion Value="26.0.4b" />
 	<GameVersion Value="1.*" />
 	<ChangeLog>
+26.0.4b
+New
+- Volunteer fire brigade: make any fire station volunteer. Crews drive in first, the roof siren sounds, upkeep drops. Its ambulances still leave at once.
+- Help from neighbours: choose in setup whether outside ambulances and hospitals help out.
+- Bug reports from the game: add up to 3 screenshots and a note, then send. Only with your consent (Options).
+- Crash safety net: a failing module restarts on its own and tells you.
+- City theme vehicles: police, fire engines and helicopters match your city (EU/NA).
+- 2D map redrawn: smooth parks and water, roads by class like a street map.
+- Dark mode everywhere: setup and What's new follow the panel.
+
+Improved
+- Angled scene parking: 45° on narrow sidewalks, half on the kerb.
+- Scene parking keeps bus stops free and avoids trees and parked cars.
+- Police per address: one patrol serves every patient in a building.
+
+Fixed
+- Units parked aside (sidewalk, lot, road block) can be clicked again.
+- Units no longer drive on to a finished call.
+- The road block at fires holds: only vehicles with blue lights enter.
+- Units on another call no longer wait endlessly at closed streets.
+
 26.0.3b
 New
 - Fire alarm levels: more engines and police, scaled by building and street. Still burning after a while? Next alarm. Police hold the scene as long as it burns.

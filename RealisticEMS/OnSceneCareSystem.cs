@@ -123,7 +123,9 @@ namespace RealisticEMS
             CrewHoldSystem.Held.Clear();
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var em = EntityManager;
             uint now = m_Sim.frameIndex;
@@ -248,7 +250,9 @@ namespace RealisticEMS
             m_Flags.Clear();
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var em = EntityManager;
             var now = m_Next;

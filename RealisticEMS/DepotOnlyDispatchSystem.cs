@@ -25,12 +25,14 @@ namespace RealisticEMS
         {
             base.OnCreate();
             m_HospitalQuery = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-            m_DepotQuery = GetEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.Exclude<Patient>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_DepotQuery = GetEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.Exclude<Patient>(), ComponentType.Exclude<Game.Objects.OutsideConnection>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_ParkedQuery = GetEntityQuery(ComponentType.ReadWrite<Ambulance>(), ComponentType.ReadOnly<ParkedCar>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             RequireForUpdate(m_HospitalQuery);
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (!Mod.Setting.OnlyDepotsDispatch || m_DepotQuery.IsEmpty) return;
             // Per road area (RoadReachSystem): a hospital stops sending only if a depot can reach its area by road.

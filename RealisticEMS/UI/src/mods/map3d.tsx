@@ -3,10 +3,11 @@ import { bindValue, trigger, useValue } from "cs2/api";
 import styles from "./map3d.module.scss";
 
 // Written by DispatchUISystem.cs. Only recomputed on "refreshMap3d" (Refresh button / opening the map).
-const buildings$ = bindValue<number[]>("realisticEMS", "buildings", []); // 7 ints: x, z, halfW, halfD, height, yaw*100, kind
-const roads$ = bindValue<number[]>("realisticEMS", "roads", []);         // 8 ints: bezier a,b,c,d as x,z
-const ground$ = bindValue<string>("realisticEMS", "ground", "");           // GROUND_N² chars: 0 land, 1 water, 2 green
-const GROUND_N = 256, GROUND_CELL = 14336 / GROUND_N, GROUND_MIN = -7168;
+export const buildings$ = bindValue<number[]>("realisticEMS", "buildings", []); // 7 ints: x, z, halfW, halfD, height, yaw*100, kind
+const roads$ = bindValue<number[]>("realisticEMS", "roads", []);         // ROAD_INTS per road: bezier a,b,c,d as x,z, width m, highway 0/1
+export const ROAD_INTS = 10;
+export const ground$ = bindValue<string>("realisticEMS", "ground", "");    // GROUND_N² chars: 0 land, 1 water, 2 green
+export const GROUND_N = 256, GROUND_CELL = 14336 / GROUND_N, GROUND_MIN = -7168;
 const state$ = bindValue<any>("realisticEMS", "state", null);
 
 const W = 1600, H = 900, F = 1100; // canvas units, focal length
@@ -25,7 +26,7 @@ export interface Cam { tx: number; tz: number; yaw: number; pitch: number; dist:
 
 const bounds = (roads: number[], b: number[]) => {
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let i = 0; i < roads.length; i += 2) { x0 = Math.min(x0, roads[i]); x1 = Math.max(x1, roads[i]); z0 = Math.min(z0, roads[i + 1]); z1 = Math.max(z1, roads[i + 1]); }
+    for (let r = 0; r < roads.length; r += ROAD_INTS) for (let i = r; i < r + 8; i += 2) { x0 = Math.min(x0, roads[i]); x1 = Math.max(x1, roads[i]); z0 = Math.min(z0, roads[i + 1]); z1 = Math.max(z1, roads[i + 1]); }
     for (let i = 0; i < b.length; i += 7) { x0 = Math.min(x0, b[i]); x1 = Math.max(x1, b[i]); z0 = Math.min(z0, b[i + 1]); z1 = Math.max(z1, b[i + 1]); }
     if (!isFinite(x0)) return { tx: 0, tz: 0, yaw: 0, pitch: 55, dist: 2000 };
     return { tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, yaw: 0, pitch: 55, dist: Math.max(600, Math.max(x1 - x0, z1 - z0) * 0.9) };
@@ -74,7 +75,7 @@ const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[
     if (layers.roads) {
         ctx.lineCap = "round"; ctx.lineJoin = "round";
         const SEG = 8, curves: (readonly [number, number, number])[][] = [];
-        for (let i = 0; i + 7 < roads.length; i += 8) { // sample each bezier once
+        for (let i = 0; i + 7 < roads.length; i += ROAD_INTS) { // sample each bezier once
             const pts = [];
             for (let k = 0; k <= SEG; k++) {
                 const t = k / SEG, u = 1 - t, a = u * u * u, bb = 3 * u * u * t, cc = 3 * u * t * t, d = t * t * t;

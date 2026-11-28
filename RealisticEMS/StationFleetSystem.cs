@@ -48,6 +48,14 @@ namespace RealisticEMS
         public void Deserialize<TReader>(TReader reader) where TReader : IReader => reader.Read(out m_On);
     }
 
+    /// <summary>Fire station option (building panel): volunteer fire brigade, see StationFleetSystem.Turnout. Presence = on. Saved with the city.</summary>
+    public struct VolunteerStation : IComponentData, ISerializable
+    {
+        public byte m_On;
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter => writer.Write(m_On);
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader => reader.Read(out m_On);
+    }
+
     /// <summary>
     /// Station option (building panel): 1 = its ambulances are NAWs (ambulance with emergency doctor: counts as RTW+NEF,
     /// mainly takes D/Echo calls; a fire station then runs just one), 2 = fire station hosts one NEF. No component = off. Saved with the city.
@@ -73,7 +81,10 @@ namespace RealisticEMS
     public partial class StationFleetSystem : GameSystemBase
     {
         private EntityQuery m_PrefabsToAdd, m_PrefabsToRemove, m_StationsToAdd, m_StationsToRemove, m_Stations, m_Parked, m_Beds, m_Police, m_Painted;
+        private EntityQuery m_Volunteer, m_Budget, m_Economy;
         private SimulationSystem m_Sim;
+        private Game.Simulation.CitySystem m_City;
+        private Random m_Random;
         private readonly List<Entity> m_ParkedAmb = new List<Entity>(), m_ParkedEng = new List<Entity>();
 
         protected override void OnCreate()
@@ -98,6 +109,12 @@ namespace RealisticEMS
                 Options = EntityQueryOptions.IgnoreComponentEnabledState,
             });
             m_Parked = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<ParkedCar>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>());
+            m_Volunteer = GetEntityQuery(ComponentType.ReadOnly<VolunteerStation>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.ReadOnly<PrefabRef>(),
+                ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_Budget = GetEntityQuery(ComponentType.ReadOnly<ServiceBudgetData>());
+            m_Economy = GetEntityQuery(ComponentType.ReadOnly<EconomyParameterData>());
+            m_City = World.GetOrCreateSystemManaged<CitySystem>();
+            m_Random = new Random(0x5EED1u);
         }
 
         /// <summary>Vehicle slots of a station: fire engine capacity for fire stations, ambulance capacity for depots (incl. upgrades).</summary>
@@ -190,11 +207,21 @@ namespace RealisticEMS
             }
         }
 
-        protected override void OnUpdate()
+        protected override void OnGameLoaded(Colossal.Serialization.Entities.Context serializationContext)
+        {
+            base.OnGameLoaded(serializationContext);
+            Paged.Clear(); m_WasParked.Clear(); ReadyAt.Clear(); m_BayRelease.Clear();
+        }
+
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             PaintStations();
             EnforceBeds();
             EnforcePolice();
+            Turnout();
+            if (m_Sim.frameIndex % RefundFrames == 0) Refund();
             bool on = Mod.Setting.FireStationAmbulances;
             if (on) AddToFireStations();
             else if (!m_StationsToRemove.IsEmpty || !m_PrefabsToRemove.IsEmpty || m_Sim.frameIndex % 256 == 0) RemoveFromFireStations();
@@ -263,6 +290,222 @@ namespace RealisticEMS
                     if ((em.HasComponent<PoliceEmergencyRequest>(dispatches[i].m_Request) || em.HasComponent<PolicePatrolRequest>(dispatches[i].m_Request)) && ++req > free)
                         dispatches.RemoveAt(i--);
             }
+        }
+
+        // ---- Volunteer fire stations ----
+
+        /// <summary>Vehicles of volunteer stations still waiting for their crew (inside the station, TripSource timer running).</summary>
+        public static readonly HashSet<Entity> Paged = new HashSet<Entity>();
+        private readonly HashSet<Entity> m_WasParked = new HashSet<Entity>(), m_ParkedNow = new HashSet<Entity>();
+        private static readonly Dictionary<Entity, uint> ReadyAt = new Dictionary<Entity, uint>(); // station -> frame its crew is ready
+        private const int CrewPerAlarm = 6; // ponytail: fixed number of volunteers called in per alarm
+
+        /// <summary>Status "alarmiert": a volunteer station's vehicle still waiting for its crew.</summary>
+        public static bool Alerted(EntityManager em, Entity v) => Paged.Contains(v) && em.HasComponent<Game.Objects.TripSource>(v);
+
+        /// <summary>
+        /// Turnout delay of volunteer stations. Vanilla dispatches in two ways: a new vehicle is created inside the
+        /// building (TripSource + Unspawned; VehicleSpawnSystem lets it out once m_Timer, in frames, is down to 0),
+        /// or a parked one goes straight to Moving. The first gets a longer timer, the second is held in its bay
+        /// (HoldVehicle, also a TripSource timer). Every vehicle of one alarm leaves when the crew is ready.
+        /// Ambulances are staffed by professionals: never delayed, never trigger an alarm.
+        /// A new alarm also sounds the station siren and calls volunteers in (see CallVolunteers).
+        /// ponytail: Paged/ReadyAt are not saved; after a load, ResponderDispatchSystem releases held engines at once.
+        /// </summary>
+        private void Turnout()
+        {
+            var em = EntityManager;
+            ReleaseBays(em);
+            Paged.RemoveWhere(v => !em.Exists(v) || !em.HasComponent<Game.Objects.TripSource>(v));
+            m_ParkedNow.Clear();
+            if (!m_Volunteer.IsEmptyIgnoreFilter)
+            {
+                uint now = m_Sim.frameIndex;
+                using var stations = m_Volunteer.ToEntityArray(Allocator.Temp);
+                foreach (var station in stations)
+                {
+                    var vehicles = em.GetBuffer<OwnedVehicle>(station, true).ToNativeArray(Allocator.Temp);
+                    foreach (var ov in vehicles)
+                    {
+                        var v = ov.m_Vehicle;
+                        if (!em.Exists(v) || em.HasComponent<Deleted>(v) || em.HasComponent<Helicopter>(v)) continue;
+                        if (em.HasComponent<Ambulance>(v)) continue; // ambulance crews are professional: leave at once, no siren
+                        if (em.HasComponent<ParkedCar>(v)) { m_ParkedNow.Add(v); continue; }
+                        if (Paged.Contains(v)) continue;
+                        bool fresh = em.HasComponent<Game.Objects.Unspawned>(v) && em.HasComponent<Game.Objects.TripSource>(v);
+                        if (!fresh && !m_WasParked.Contains(v)) continue; // out on the road already
+                        if (!ReadyAt.TryGetValue(station, out uint ready) || ready <= now) // new alarm
+                        {
+                            float minutes = Mod.Setting.VolunteerTurnoutMinutes * m_Random.NextFloat(0.7f, 1.3f);
+                            ready = now + (uint)(minutes * OnSceneCareSystem.FramesPerGameMinute);
+                            ReadyAt[station] = ready;
+                            int crew = CallVolunteers(station);
+                            if (Mod.Setting.VolunteerSiren) StationSiren.Play(World, em.GetComponentData<Game.Objects.Transform>(station).m_Position);
+                            Log.Info($"volunteer_alarm station={station.Index} minutes={minutes:F1} crew={crew}");
+                        }
+                        uint wait = ready - now;
+                        if (fresh)
+                        {
+                            var ts = em.GetComponentData<Game.Objects.TripSource>(v);
+                            ts.m_Timer = math.max(ts.m_Timer, (int)wait);
+                            em.SetComponentData(v, ts);
+                        }
+                        else
+                        {
+                            // Held in its bay; released by ReleaseBays, not by the TripSource timer running out (that
+                            // would leave the "parking space reached" lane flags and vanilla deletes the car).
+                            ResponderDispatchSystem.HoldVehicle(em, v, wait + BayMargin);
+                            m_BayRelease[v] = ready;
+                        }
+                        Paged.Add(v);
+                        Log.Debug($"volunteer_turnout vehicle={v.Index} station={station.Index} frames={wait} from={(fresh ? "inside" : "bay")}");
+                    }
+                    vehicles.Dispose();
+                }
+            }
+            m_WasParked.Clear();
+            m_WasParked.UnionWith(m_ParkedNow);
+        }
+
+        private const uint BayMargin = 3600; // TripSource timer beyond the crew-ready frame: ReleaseBays always comes first
+        private readonly Dictionary<Entity, uint> m_BayRelease = new Dictionary<Entity, uint>(); // bay-held vehicle -> crew-ready frame
+
+        /// <summary>Crew ready: bay-held vehicles leave through ReleaseVehicle (clears the parking flags, new path to the call).</summary>
+        private void ReleaseBays(EntityManager em)
+        {
+            if (m_BayRelease.Count == 0) return;
+            uint now = m_Sim.frameIndex;
+            foreach (var v in new List<Entity>(m_BayRelease.Keys))
+            {
+                if (!em.Exists(v) || em.HasComponent<Deleted>(v) || !em.HasComponent<Game.Objects.TripSource>(v)) { m_BayRelease.Remove(v); continue; }
+                if (m_BayRelease[v] > now) continue;
+                ResponderDispatchSystem.ReleaseVehicle(em, v);
+                m_BayRelease.Remove(v);
+                Log.Debug($"volunteer_turnout vehicle={v.Index} crew ready, leaving the bay");
+            }
+        }
+
+        /// <summary>
+        /// Up to CrewPerAlarm of the station's own workers who are in some building (not travelling, not busy) get a
+        /// trip to work, exactly as vanilla WorkerSystem gives it, with a car reserved: they drive to the station.
+        /// Purely visual: the vehicles leave on the timer whether they made it or not. Returns how many were called.
+        /// ponytail: vanilla picks the travel mode, so some may walk or take transit.
+        /// </summary>
+        private int CallVolunteers(Entity station)
+        {
+            var em = EntityManager;
+            if (!em.TryGetBuffer(station, true, out DynamicBuffer<Game.Companies.Employee> staff)) return 0;
+            var picked = new List<Entity>();
+            foreach (var emp in staff)
+            {
+                var c = emp.m_Worker;
+                if (picked.Count >= CrewPerAlarm) break;
+                if (!em.Exists(c) || !em.TryGetComponent(c, out Game.Citizens.CurrentBuilding cb) || cb.m_CurrentBuilding == station
+                    || !em.HasBuffer<Game.Citizens.TripNeeded>(c) || em.HasComponent<Game.Citizens.TravelPurpose>(c)
+                    || em.HasComponent<Game.Citizens.HealthProblem>(c) || em.HasComponent<Game.Companies.ResourceBuyer>(c)
+                    || em.HasComponent<Game.Citizens.AttendingMeeting>(c) || em.HasComponent<Deleted>(c)) continue;
+                picked.Add(c);
+            }
+            if (picked.Count == 0) return 0;
+            var behavior = World.GetExistingSystemManaged<CitizenBehaviorSystem>();
+            var cars = behavior.GetCarReserveQueue(out var deps);
+            deps.Complete(); // the queue's reader is part of deps, so writing here on the main thread is safe
+            foreach (var c in picked)
+            {
+                em.GetBuffer<Game.Citizens.TripNeeded>(c).Add(new Game.Citizens.TripNeeded
+                    { m_TargetAgent = station, m_Purpose = Game.Citizens.Purpose.GoingToWork, m_Priority = 128 });
+                if (!em.HasComponent<Game.Citizens.CarKeeper>(c) || !em.IsComponentEnabled<Game.Citizens.CarKeeper>(c)) cars.Enqueue(c);
+            }
+            return picked.Count;
+        }
+
+        private const int RefundFrames = 4096;
+        private float m_RefundRest;
+
+        /// <summary>
+        /// Volunteer stations cost Setting.VolunteerUpkeepPercent of their upkeep, but only for their fire engine slots:
+        /// each ambulance has a professional crew, so its share of the slots costs full price (VolunteerShare).
+        /// Vanilla charges per building type
+        /// (no per-building hook), so the rest is paid back: base money upkeep incl. upgrades plus wages, times the
+        /// service budget, as CityServiceBudgetSystem counts it, spread over the day (262144 frames = 1 month).
+        /// ponytail: city modifiers and inactive buildings ignored; the budget panel still lists the full upkeep.
+        /// </summary>
+        private void Refund()
+        {
+            if (m_Volunteer.IsEmptyIgnoreFilter || m_Budget.IsEmptyIgnoreFilter || m_Economy.IsEmptyIgnoreFilter) return;
+            var em = EntityManager;
+            var budget = m_Budget.GetSingletonEntity();
+            var econ = m_Economy.GetSingleton<EconomyParameterData>();
+            float monthly = 0f;
+            using var stations = m_Volunteer.ToEntityArray(Allocator.Temp);
+            foreach (var station in stations)
+            {
+                var prefab = em.GetComponentData<PrefabRef>(station).m_Prefab;
+                int amount = MoneyUpkeep(prefab);
+                if (em.TryGetBuffer(station, true, out DynamicBuffer<InstalledUpgrade> up))
+                    foreach (var u in up) if (em.TryGetComponent(u.m_Upgrade, out PrefabRef r)) amount += MoneyUpkeep(r.m_Prefab);
+                if (em.TryGetBuffer(station, true, out DynamicBuffer<Game.Companies.Employee> staff))
+                    foreach (var s in staff) amount += econ.GetWage(s.m_Level, true);
+                monthly += Game.Simulation.CityServiceUpkeepSystem.CalculateUpkeep(amount, prefab, budget, em) * VolunteerShare(em, station);
+            }
+            float back = monthly * (1f - Mod.Setting.VolunteerUpkeepPercent / 100f) * RefundFrames / TimeSystem.kTicksPerDay + m_RefundRest;
+            int whole = (int)back;
+            m_RefundRest = back - whole;
+            if (whole <= 0) return;
+            var money = em.GetComponentData<Game.City.PlayerMoney>(m_City.City);
+            money.Add(whole);
+            em.SetComponentData(m_City.City, money);
+            Log.Trace($"volunteer_refund stations={stations.Length} monthly={monthly:F0} refund={whole}");
+        }
+
+        private int MoneyUpkeep(Entity prefab)
+        {
+            int sum = 0;
+            if (EntityManager.TryGetBuffer(prefab, true, out DynamicBuffer<ServiceUpkeepData> upkeep))
+                foreach (var u in upkeep) if (u.m_Upkeep.m_Resource == Game.Economy.Resource.Money) sum += u.m_Upkeep.m_Amount;
+            return sum;
+        }
+
+        /// <summary>Fire engines a fire station may run: its slots (incl. upgrades) minus the slider's ambulances.</summary>
+        public static int EngineSlots(EntityManager em, Entity station)
+        {
+            int slots = Slots(em, station);
+            return em.HasComponent<Hospital>(station) ? slots - Ambulances(em, station, slots) : slots;
+        }
+
+        // ponytail: rough conversion of turnout frames to straight-line metres (60 sim frames/s, ~12 m/s city driving);
+        // tune if volunteer stations are picked too often or too rarely.
+        private const float TurnoutMetresPerFrame = 12f / 60f;
+
+        /// <summary>
+        /// Head start a station needs before its engines roll, as metres of extra distance for station picking:
+        /// 0 for professional stations; for a volunteer station the rest of a running alarm, else a full turnout.
+        /// </summary>
+        public static float TurnoutMetres(EntityManager em, Entity station, uint now)
+        {
+            if (!em.HasComponent<VolunteerStation>(station)) return 0f;
+            float frames = ReadyAt.TryGetValue(station, out uint ready) && ready > now ? ready - now
+                : Mod.Setting.VolunteerTurnoutMinutes * OnSceneCareSystem.FramesPerGameMinute;
+            return frames * TurnoutMetresPerFrame;
+        }
+
+        /// <summary>Share of a station's vehicle slots run by volunteers (fire engines); the ambulance slots cost full price.</summary>
+        public static float VolunteerShare(EntityManager em, Entity station)
+        {
+            int slots = Slots(em, station);
+            if (slots <= 0 || !em.HasComponent<Hospital>(station)) return 1f; // no fire station ambulances
+            return (slots - Ambulances(em, station, slots)) / (float)slots;
+        }
+
+        /// <summary>How much cheaper this volunteer station is overall, in percent (building panel).</summary>
+        public static int UpkeepCutPercent(EntityManager em, Entity station) =>
+            (int)math.round((100 - Mod.Setting.VolunteerUpkeepPercent) * VolunteerShare(em, station));
+
+        /// <summary>What each ambulance adds back, in percent of the station's normal upkeep (building panel, 0 = none).</summary>
+        public static int AmbulanceCostPercent(EntityManager em, Entity station)
+        {
+            int slots = Slots(em, station);
+            return slots > 0 && em.HasComponent<Hospital>(station) ? (int)math.round((100 - Mod.Setting.VolunteerUpkeepPercent) / (float)slots) : 0;
         }
 
         private void AddToFireStations()

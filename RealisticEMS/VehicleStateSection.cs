@@ -47,7 +47,9 @@ namespace RealisticEMS
 
         // Saves from before AmbulanceReturnSystem.SetOwner can hold destroyed vehicles in a depot's buffer; vanilla's
         // AddVehicle crashes on them. Drop them before vanilla reads the buffer.
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (EntityManager.HasBuffer<OwnedVehicle>(selectedEntity))
             {

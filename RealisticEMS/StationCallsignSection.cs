@@ -55,7 +55,7 @@ namespace RealisticEMS
         protected override string group => nameof(StationCallsignSection);
         private string m_Callsign = "", m_AmbCallsign = "";
         private int m_Slots, m_Ambulances; // m_Slots 0 = no slider
-        private bool m_Fire, m_Livery, m_NawOk;
+        private bool m_Fire, m_Livery, m_NawOk, m_Volunteer;
         private int m_Naw;
 
         public static void Install(World world, List<ISectionSource> sections) =>
@@ -79,6 +79,7 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<string>(group, "setAmb", SetAmb));
             AddBinding(new TriggerBinding<int>(group, "setAmbulances", SetAmbulances));
             AddBinding(new TriggerBinding<bool>(group, "setLivery", SetLivery));
+            AddBinding(new TriggerBinding<bool>(group, "setVolunteer", SetVolunteer));
             AddBinding(new TriggerBinding<int>(group, "setNaw", SetNaw));
             AddBinding(new TriggerBinding<int>(group, "setBeds", v => SetCap(v, BedMax, 0)));
             AddBinding(new TriggerBinding<int>(group, "setNef", v => SetCap(v, NefMax, 1)));
@@ -158,6 +159,15 @@ namespace RealisticEMS
             RequestUpdate();
         }
 
+        private void SetVolunteer(bool on)
+        {
+            var e = selectedEntity;
+            if (!EntityManager.Exists(e) || !EntityManager.HasComponent<Game.Buildings.FireStation>(e)) return;
+            if (on) EntityManager.AddComponentData(e, new VolunteerStation { m_On = 1 });
+            else EntityManager.RemoveComponent<VolunteerStation>(e);
+            RequestUpdate();
+        }
+
         /// <summary>Slider size: fire engine slots of a fire station (when it has ambulances), ambulance slots of a depot, else 0.</summary>
         private int Slots(Entity e)
         {
@@ -191,9 +201,11 @@ namespace RealisticEMS
 
         private int m_BedMax, m_Beds, m_NefMax, m_Nef, m_CarMax, m_Cars;
 
-        protected override void Reset() { m_Callsign = m_AmbCallsign = ""; m_Slots = m_Ambulances = m_BedMax = m_Beds = m_NefMax = m_Nef = m_CarMax = m_Cars = 0; m_Fire = m_Livery = false; }
+        protected override void Reset() { m_Callsign = m_AmbCallsign = ""; m_Slots = m_Ambulances = m_BedMax = m_Beds = m_NefMax = m_Nef = m_CarMax = m_Cars = 0; m_Fire = m_Livery = m_Volunteer = false; }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             visible = IsStation(EntityManager, selectedEntity);
             if (!visible) return;
@@ -202,6 +214,7 @@ namespace RealisticEMS
             m_Slots = Slots(selectedEntity);
             m_Fire = EntityManager.HasComponent<Game.Buildings.FireStation>(selectedEntity);
             m_Livery = EntityManager.HasComponent<FireLivery>(selectedEntity);
+            m_Volunteer = EntityManager.HasComponent<VolunteerStation>(selectedEntity);
             m_NawOk = CanNaw(selectedEntity); m_Naw = StationFleetSystem.Mode(EntityManager, selectedEntity);
             m_Ambulances = m_Slots > 0 ? StationFleetSystem.Ambulances(EntityManager, selectedEntity, m_Slots) : 0;
             var e = selectedEntity;
@@ -222,6 +235,9 @@ namespace RealisticEMS
             w.PropertyName("ambulances"); w.Write(m_Ambulances);
             w.PropertyName("fire"); w.Write(m_Fire);
             w.PropertyName("livery"); w.Write(m_Livery);
+            w.PropertyName("volunteer"); w.Write(m_Volunteer);
+            w.PropertyName("volunteerCut"); w.Write(m_Volunteer ? StationFleetSystem.UpkeepCutPercent(EntityManager, selectedEntity) : 0);
+            w.PropertyName("ambCost"); w.Write(m_Volunteer ? StationFleetSystem.AmbulanceCostPercent(EntityManager, selectedEntity) : 0);
             w.PropertyName("nawOk"); w.Write(m_NawOk);
             w.PropertyName("naw"); w.Write(m_Naw);
             w.PropertyName("nefOk"); w.Write(m_Fire && Mod.Setting.EnableNef);

@@ -35,6 +35,11 @@ namespace RealisticEMS
         private EntityQuery m_Ambulances, m_Hospitals, m_Roads, m_Police, m_Fire, m_Healthy, m_Buildings, m_Trees, m_Parks;
         private int m_RoadCount = -1;
         private bool m_Map3dOpen;
+        // Bug report page (news.tsx): screenshot picker + direct send (ReportShots, LogExport.Send)
+        private ValueBinding<string> m_Shots, m_ReportState, m_Crash;
+        private ValueBinding<bool> m_CanSend;
+        private readonly Queue<string> m_ThumbQueue = new Queue<string>();
+        private List<System.IO.FileInfo> m_ShotFiles = new List<System.IO.FileInfo>();
         private WaterSystem m_Water;
         private const int GroundN = 256; private const float GroundCell = 14336f / GroundN; // whole playable map, 56 m cells // buildings are only collected while the 3D map is open
         private NameSystem m_NameSystem;
@@ -57,7 +62,7 @@ namespace RealisticEMS
             m_Police = GetEntityQuery(ComponentType.ReadOnly<PoliceCar>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Fire = GetEntityQuery(ComponentType.ReadOnly<FireEngine>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(m_Open = new ValueBinding<bool>(Group, "open", false));
-            m_Roads = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Game.Net.Curve>(), ComponentType.ReadOnly<Game.Net.Road>(),
+            m_Roads = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Game.Net.Curve>(), ComponentType.ReadOnly<Game.Net.Road>(), ComponentType.ReadOnly<PrefabRef>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(m_State = new RawValueBinding(Group, "state", Write));
             AddBinding(m_RoadsBinding = new RawValueBinding(Group, "roads", WriteRoads));
@@ -96,6 +101,35 @@ namespace RealisticEMS
             AddBinding(m_NewsBug = new ValueBinding<bool>(Group, "newsBug", false)); // true: open straight on the bug report page
             AddBinding(new TriggerBinding(Group, "openNews", () => { m_NewsBug.Update(false); m_News.Update(true); }));
             AddBinding(new TriggerBinding(Group, "openBugReport", () => { m_NewsBug.Update(true); m_News.Update(true); }));
+            AddBinding(m_Shots = new ValueBinding<string>(Group, "shots", "[]"));
+            AddBinding(m_ReportState = new ValueBinding<string>(Group, "reportState", ""));
+            AddBinding(m_CanSend = new ValueBinding<bool>(Group, "canSend", false));
+            LogExport.StateChanged += s => m_ReportState.Update(s);
+            // Crash notification (crash.tsx): name of the module that just failed, "" = hidden. Set from Guard, so it
+            // still shows when this system itself is the one failing.
+            AddBinding(m_Crash = new ValueBinding<string>(Group, "crash", ""));
+            AddBinding(new TriggerBinding(Group, "dismissCrash", () => m_Crash.Update("")));
+            Guard.Critical += module => m_Crash.Update(module);
+            AddBinding(new TriggerBinding(Group, "debugCrash", () => { if (DebugUnlocked) m_Crash.Update("HospitalSelection"); })); // Debug page: preview only, nothing fails
+            // picker opened: list screenshots now, thumbnails one per frame in OnUpdate
+            AddBinding(new TriggerBinding(Group, "listShots", () =>
+            {
+                m_CanSend.Update(Mod.Setting?.ReportConsent == true);
+                m_ReportState.Update("");
+                m_ShotFiles = ReportShots.List();
+                m_ThumbQueue.Clear();
+                foreach (var f in m_ShotFiles) if (!ReportShots.HasThumb(f.Name)) m_ThumbQueue.Enqueue(f.Name);
+                m_Shots.Update(ReportShots.ListJson(m_ShotFiles));
+            }));
+            // names joined by '|'; LogExport.Send re-validates each against the Screenshots folder
+            AddBinding(new TriggerBinding<string>(Group, "sendReport", arg =>
+            {
+                // name|name + newline + note: first line = screenshots, rest = the player's description
+                arg = arg ?? "";
+                int nl = arg.IndexOf((char)10);
+                string names = nl < 0 ? arg : arg.Substring(0, nl), note = nl < 0 ? "" : arg.Substring(nl + 1);
+                LogExport.Send(names.Split(new[] { '|' }, System.StringSplitOptions.RemoveEmptyEntries), note);
+            }));
             AddBinding(new TriggerBinding(Group, "closeNews", () =>
             {
                 m_News.Update(false);
@@ -348,9 +382,16 @@ namespace RealisticEMS
             m_Settings.Update();
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             base.OnUpdate();
+            if (m_ThumbQueue.Count > 0)
+            {
+                ReportShots.MakeThumb(m_ThumbQueue.Dequeue());
+                m_Shots.Update(ReportShots.ListJson(m_ShotFiles));
+            }
             ApplySign();
             uint now = m_Sim.frameIndex;
             if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); }
@@ -363,16 +404,21 @@ namespace RealisticEMS
             if (roads != m_RoadCount) { m_RoadCount = roads; m_RoadsBinding.Update(); }
         }
 
-        /// <summary>Flat int array, 8 per road edge: bezier a, b, c, d as x, z (meters). Drawn by KarteTab.</summary>
+        /// <summary>Flat int array, 10 per road edge: bezier a, b, c, d as x, z (meters), width (m), 1 = highway. Drawn by KarteTab / Map3D.</summary>
         private void WriteRoads(IJsonWriter w)
         {
-            using var curves = m_Roads.ToComponentDataArray<Game.Net.Curve>(Allocator.Temp);
-            w.ArrayBegin((uint)curves.Length * 8);
-            foreach (var c in curves)
+            using var ents = m_Roads.ToEntityArray(Allocator.Temp);
+            var em = EntityManager;
+            w.ArrayBegin((uint)ents.Length * 10);
+            foreach (var e in ents)
             {
-                var b = c.m_Bezier;
+                var b = em.GetComponentData<Game.Net.Curve>(e).m_Bezier;
+                var prefab = em.GetComponentData<PrefabRef>(e).m_Prefab;
+                float width = em.TryGetComponent<NetGeometryData>(prefab, out var ng) ? ng.m_DefaultWidth : 8f;
+                bool highway = em.TryGetComponent<RoadData>(prefab, out var rd) && (rd.m_Flags & Game.Prefabs.RoadFlags.UseHighwayRules) != 0;
                 w.Write((int)b.a.x); w.Write((int)b.a.z); w.Write((int)b.b.x); w.Write((int)b.b.z);
                 w.Write((int)b.c.x); w.Write((int)b.c.z); w.Write((int)b.d.x); w.Write((int)b.d.z);
+                w.Write((int)width); w.Write(highway ? 1 : 0);
             }
             w.ArrayEnd();
         }
@@ -446,6 +492,7 @@ namespace RealisticEMS
         internal static string Status(EntityManager em, Entity e, Ambulance a, bool parked)
         {
             if (parked) return (a.m_State & AmbulanceFlags.Disabled) != 0 ? "ausser Dienst" : "frei";
+            if (StationFleetSystem.Alerted(em, e)) return "alarmiert"; // volunteer station: crew not there yet
             if ((a.m_State & AmbulanceFlags.Transporting) != 0) return "Transport";
             if (ResponderDispatchSystem.HeldAt.ContainsKey(e)) return "am Einsatzort"; // fire standby: vanilla marked it returning before the hold
             if ((a.m_State & AmbulanceFlags.Dispatched) != 0) return (a.m_State & AmbulanceFlags.AtTarget) != 0 || OnSceneCareSystem.OnScene(em, e) ? "am Einsatzort" : "Anfahrt";
@@ -489,7 +536,7 @@ namespace RealisticEMS
             return (rows, hospitals, depots);
         }
 
-        private static bool OnCall(string status) => status == "Anfahrt" || status == "am Einsatzort" || status == "Transport";
+        private static bool OnCall(string status) => status == "alarmiert" || status == "Anfahrt" || status == "am Einsatzort" || status == "Transport";
 
         /// <summary>Can take a new call: parked, on patrol, or returning when AvailableOnlyAtDepot is off.</summary>
         private static bool Available(string status) => status == "frei" || status == "Streife" || (status == "Rückfahrt" && !Mod.Setting.AvailableOnlyAtDepot);
@@ -509,6 +556,7 @@ namespace RealisticEMS
         {
             var f = EntityManager.GetComponentData<FireEngine>(e);
             if (EntityManager.HasComponent<ParkedCar>(e)) return (f.m_State & FireEngineFlags.Disabled) != 0 ? "ausser Dienst" : "frei";
+            if (StationFleetSystem.Alerted(EntityManager, e)) return "alarmiert"; // volunteer station: crew not there yet
             if (ResponderDispatchSystem.HeldAt.ContainsKey(e)) return "am Einsatzort";
             if ((f.m_State & FireEngineFlags.Returning) != 0) return "Rückfahrt";
             return (f.m_State & FireEngineFlags.Extinguishing) != 0 ? "am Einsatzort" : "Anfahrt";

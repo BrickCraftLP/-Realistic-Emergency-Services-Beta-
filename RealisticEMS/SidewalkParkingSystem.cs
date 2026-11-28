@@ -1,3 +1,4 @@
+using Colossal.Collections;
 using Colossal.Mathematics;
 using Game;
 using Game.Common;
@@ -55,16 +56,59 @@ namespace RealisticEMS
             if (gone != null) foreach (var e in gone) m_ParkLane.Remove(e);
         }
 
+        private Game.Objects.SearchSystem m_Search;
+        private readonly Dictionary<Entity, float3> m_InTree = new Dictionary<Entity, float3>(); // parked aside -> position of its search tree entry
+
+        /// <summary>
+        /// Clicking finds a vehicle through its lane's LaneObject buffer or the moving search tree. Parked aside it is in
+        /// neither (unclickable), so it goes into the tree. Every frame: vanilla drops it from the tree again, and a deleted
+        /// vehicle left in the tree would be read by the raycast after it is destroyed.
+        /// </summary>
+        internal void SyncSearchTree()
+        {
+            var em = EntityManager;
+            bool Aside(Entity e) => em.Exists(e) && !em.HasComponent<Deleted>(e) && !em.HasComponent<Moving>(e)
+                && (m_Spots.TryGetValue(e, out var s) && s.length > 0f || Cordon.IsCordon(e)); // cordon cars are off every lane list too
+            // Re-added every frame: any Updated tag on the vehicle makes vanilla (Vehicles.InitializeSystem TreeFixJob)
+            // take it out of the tree again and re-list it on its lane.
+            // ponytail: completes the tree's jobs each frame while something is parked aside; fine for a handful of units.
+            var work = new List<(Entity e, bool add)>();
+            foreach (var e in m_InTree.Keys) if (!Aside(e)) work.Add((e, false));
+            foreach (var e in m_Spots.Keys.Concat(Cordon.Cars)) if (Aside(e)) work.Add((e, true));
+            if (work.Count == 0) return;
+            var tree = m_Search.GetMovingSearchTree(readOnly: false, out var deps);
+            deps.Complete();
+            foreach (var (e, add) in work)
+            {
+                if (!add)
+                {
+                    m_InTree.Remove(e);
+                    // Driving off-lane, vanilla owns its tree entry; otherwise (on a lane, deleted, gone) the entry is ours.
+                    bool vanillaOwns = em.Exists(e) && !em.HasComponent<Deleted>(e) && em.HasComponent<CarCurrentLane>(e)
+                        && !em.HasBuffer<LaneObject>(em.GetComponentData<CarCurrentLane>(e).m_Lane);
+                    if (!vanillaOwns) tree.TryRemove(e);
+                    continue;
+                }
+                var prefab = em.GetComponentData<PrefabRef>(e).m_Prefab;
+                if (!em.HasComponent<ObjectGeometryData>(prefab)) continue;
+                var t = em.GetComponentData<Transform>(e);
+                var bounds = new QuadTreeBoundsXZ(ObjectUtils.CalculateBounds(t.m_Position, t.m_Rotation, em.GetComponentData<ObjectGeometryData>(prefab)));
+                if (!tree.TryAdd(e, bounds)) tree.Update(e, bounds);
+                m_InTree[e] = t.m_Position;
+            }
+        }
+
         protected override void OnCreate()
         {
             base.OnCreate();
             m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
+            m_Search = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
         }
 
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            OnRoad.Clear(); m_LotSlot.Clear(); m_Parked.Clear(); m_Spots.Clear(); m_Anchors.Clear(); m_Leader.Clear(); m_ParkLane.Clear(); m_Joined.Clear();
+            OnRoad.Clear(); m_LotSlot.Clear(); m_Parked.Clear(); m_Spots.Clear(); m_Anchors.Clear(); m_Leader.Clear(); m_ParkLane.Clear(); m_Joined.Clear(); m_InTree.Clear();
         }
 
         /// <summary>Vehicles standing in a car lane on scene; EmergencyLaneSystem moves the cars behind them to another lane.</summary>
@@ -72,7 +116,9 @@ namespace RealisticEMS
 
         private readonly Dictionary<Entity, Entity> m_Leader =new Dictionary<Entity, Entity>(); // call location -> first vehicle on scene
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             PurgeParkLanes();
             Cordon.Purge(EntityManager);
@@ -411,9 +457,10 @@ namespace RealisticEMS
                         return true;
                     }
                     if (!AwayFromEnds(ct, laneLength, length)) break; // this way the queue would reach the crosswalk
-                    if (!OffRoad(anchor.Edge, MathUtils.Position(anchor.Curve, ct), VehicleWidth(e), out float3 pos) || !SpotFree(pos, length) || TooFar(e, pos)) continue;
-                    Place(e, pos, anchor.Rot, length);
-                    m_Anchors[e] = new CornerSpot { Pos = pos, Rot = anchor.Rot, Curve = anchor.Curve, LaneT = ct, ToRoad = anchor.ToRoad, Forward = anchor.Forward, Edge = anchor.Edge };
+                    if (!OffRoad(anchor.Edge, MathUtils.Position(anchor.Curve, ct), VehicleWidth(e), out float3 pos) || !SpotFree(pos, length, anchor.Forward, VehicleWidth(e)) || TooFar(e, pos)) continue;
+                    var along = quaternion.LookRotationSafe(anchor.Forward, math.up()); // parallel, also behind an angled leader
+                    Place(e, pos, along, length);
+                    m_Anchors[e] = new CornerSpot { Pos = pos, Rot = along, Curve = anchor.Curve, LaneT = ct, ToRoad = anchor.ToRoad, Forward = anchor.Forward, Edge = anchor.Edge };
                     Log.Debug($"unit={m_Units.CallsignOf(e)} parking on sidewalk {where} {m_Units.CallsignOf(leader)}");
                     return true;
                 }
@@ -521,7 +568,7 @@ namespace RealisticEMS
                 float ct = t + step * length / laneLength;
                 spotT = ct;
                 if (!AwayFromEnds(ct, laneLength, length)) continue; // stay on this sidewalk, off the crossing
-                if (OffRoad(edge, MathUtils.Position(sidewalk, ct), width, out spot) && SpotFree(spot, length)) return true;
+                if (OffRoad(edge, MathUtils.Position(sidewalk, ct), width, out spot) && SpotFree(spot, length, MathUtils.Tangent(sidewalk, ct), width)) return true;
             }
             spot = default;
             return false;
@@ -564,10 +611,11 @@ namespace RealisticEMS
                 float half = em.HasComponent<NetLaneData>(prefab) ? em.GetComponentData<NetLaneData>(prefab).m_Width * 0.5f : 1.5f;
                 kerb = math.max(kerb, offset + half);
             }
-            // Narrow sidewalk: give up the kerb margin and up to 0.5 m past the lot line before refusing. Refused only
-            // when it would still stick into the road (or, before, stood deep in a front garden - seen in game).
+            // Narrow sidewalk: give up the kerb margin and up to 0.5 m past the lot line, then pull half onto it: refused
+            // only when more than half the vehicle would stay on the road (or stood deep in a front garden - seen in game).
+            // ponytail: half on, it is off the lane buffer, so passing cars clip its road-side half instead of waiting.
             float centreOff = math.min(kerb + KerbMargin + width * 0.5f, roadHalf + 0.5f - width * 0.5f);
-            if (centreOff - width * 0.5f < kerb - 0.1f) return false;
+            if (centreOff < kerb - 0.1f) return false;
             pos = centre + outward * centreOff;
             pos.y = p.y;
             return true;
@@ -642,7 +690,7 @@ namespace RealisticEMS
                     var side = right ? flags.m_Right : flags.m_Left;
                     bool parking = (side & CompositionFlags.Side.ParkingSpaces) != 0;
                     bool open = (side & (CompositionFlags.Side.WideSidewalk | CompositionFlags.Side.PrimaryBeautification)) != 0;
-                    if (parkingOnly ? !parking : (parking || !open)) continue;
+                    if (parkingOnly != parking) continue; // no parking lane: parallel on a wide sidewalk, else at 45 degrees
                     // Lane of that kind on that side, nearest to the corner point.
                     Entity laneEntity = Entity.Null; float laneT = 0f, laneDist = 15f; Bezier4x3 laneBez = default;
                     foreach (var sub in em.GetBuffer<SubLane>(edge, true))
@@ -667,8 +715,12 @@ namespace RealisticEMS
                     {
                         float3 toRoad = edgePos - pos; toRoad.y = 0;
                         toRoad = math.normalizesafe(toRoad);
-                        if (!OffRoad(edge, pos, VehicleWidth(vehicle), out pos) || !SpotFree(pos, length)) continue;
-                        candidate = new CornerSpot { Pos = pos, Rot = rot, Curve = laneBez, LaneT = laneT, ToRoad = toRoad, Forward = math.forward(rot), Edge = edge };
+                        float w = VehicleWidth(vehicle);
+                        if (open && OffRoad(edge, pos, w, out var par) && SpotFree(par, length, math.forward(rot), w))
+                            candidate = new CornerSpot { Pos = par, Rot = rot, Curve = laneBez, LaneT = laneT, ToRoad = toRoad, Forward = math.forward(rot), Edge = edge };
+                        else if (AngledOnSidewalk(edge, pos, math.forward(rot), -toRoad, length, w, out var ap, out var ar))
+                            candidate = new CornerSpot { Pos = ap, Rot = ar, Curve = laneBez, LaneT = laneT, ToRoad = toRoad, Forward = math.forward(rot), Edge = edge, Angled = true };
+                        else continue;
                     }
                     if (TooFar(vehicle, candidate.Pos)) continue;
                     float score = math.distance(candidate.Pos, from);
@@ -676,6 +728,28 @@ namespace RealisticEMS
                 }
             }
             return bestScore < float.MaxValue;
+        }
+
+        /// <summary>
+        /// 45 degrees, nose toward the junction and into the sidewalk: rear road-side corner at the kerb, or - narrow
+        /// sidewalk - nose at the lot line with at most half the vehicle on the road. <paramref name="p"/> is on the sidewalk.
+        /// </summary>
+        private bool AngledOnSidewalk(Entity edge, float3 p, float3 forward, float3 outward, float length, float width, out float3 pos, out quaternion rot)
+        {
+            var em = EntityManager;
+            pos = default; rot = default;
+            if (!OffRoad(edge, p, 0f, out float3 kerbPt)) return false; // width 0: the point KerbMargin behind the kerb
+            float roadHalf = em.GetComponentData<NetCompositionData>(em.GetComponentData<Composition>(edge).m_Edge).m_Width * 0.5f;
+            float kerbOff = MathUtils.Distance(em.GetComponentData<Curve>(edge).m_Bezier, kerbPt, out _);
+            float a = math.radians(45f), body = length - 1.5f; // Length() adds a 1.5 m gap
+            float extent = body * 0.5f * math.sin(a) + width * 0.5f * math.cos(a); // half the footprint across the road
+            float into = math.min(extent, roadHalf - 0.3f - kerbOff - extent); // centre outward from kerbPt
+            if (into < -KerbMargin) return false; // centre would be on the road
+            outward.y = 0f; forward.y = 0f;
+            var dir = math.normalizesafe(math.normalizesafe(forward) * math.cos(a) + math.normalizesafe(outward) * math.sin(a));
+            pos = kerbPt + math.normalizesafe(outward) * into; pos.y = p.y;
+            rot = quaternion.LookRotationSafe(dir, math.up());
+            return SpotFree(pos, length, dir, width);
         }
 
         /// <summary>
@@ -725,7 +799,7 @@ namespace RealisticEMS
                 float gap = before + after;
                 float centreT = math.clamp(ct + (after - before) * 0.5f / laneLength, 0.02f, 0.98f); // middle of the gap
                 float3 p = MathUtils.Position(bez, centreT);
-                if (gap >= length + 1f && SpotFree(p, length + 1.5f))
+                if (gap >= length + 1f && SpotFree(p, length + 1.5f, forward, width))
                 {
                     spot = new CornerSpot { Pos = p, Rot = quaternion.LookRotationSafe(forward, math.up()), ParkingLane = parkingLane, Curve = bez, LaneT = centreT, ToRoad = -outward, Forward = forward };
                     return true;
@@ -743,7 +817,7 @@ namespace RealisticEMS
                     // Front corner on the pavement side must stay on the pavement, not in the lot behind it.
                     if ((reach + length * 0.5f) * math.sin(a) + width * 0.5f * math.cos(a) > room) continue;
                     float3 pos = p - forward * (reach * math.cos(a)) + dir * reach;
-                    if (!SpotFree(pos, length + 1.5f)) continue;
+                    if (!SpotFree(pos, length + 1.5f, dir, width)) continue;
                     spot = new CornerSpot { Pos = pos, Rot = quaternion.LookRotationSafe(dir, math.up()), ParkingLane = parkingLane, Curve = bez, LaneT = centreT, ToRoad = -outward, Forward = forward, Angled = true };
                     return true;
                 }
@@ -791,14 +865,59 @@ namespace RealisticEMS
             return b.max.x - b.min.x;
         }
 
-        private bool SpotFree(float3 pos, float length)
+        /// <param name="fwd">Direction the vehicle would face there; <paramref name="width"/> its width (static obstacles).</param>
+        private bool SpotFree(float3 pos, float length, float3 fwd, float width)
         {
             foreach (var other in m_Spots.Values)
                 if (other.length > 0f && math.distance(other.spot.xz, pos.xz) < (length + other.length) * 0.5f) return false;
             // Vehicles standing in the lane count too: nothing parks on the sidewalk right beside them.
             foreach (var v in OnRoad)
                 if (EntityManager.Exists(v) && math.distance(EntityManager.GetComponentData<Transform>(v).m_Position.xz, pos.xz) < (length + Length(v)) * 0.5f) return false;
-            return true;
+            return !Obstructed(pos, length, fwd, width);
+        }
+
+        private const float BusStopClear = 10f; // metres kept free before/after a bus stop: the bus pulls in (bay or kerb) there
+
+        /// <summary>Collects static objects whose bounds touch a box.</summary>
+        private struct Near : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
+        {
+            public Bounds2 Box; public List<Entity> Found;
+            public bool Intersect(QuadTreeBoundsXZ b) => MathUtils.Intersect(b.m_Bounds.xz, Box);
+            public void Iterate(QuadTreeBoundsXZ b, Entity e) { if (MathUtils.Intersect(b.m_Bounds.xz, Box)) Found.Add(e); }
+        }
+
+        /// <summary>
+        /// A bus stop (its bay or kerb stretch), a tree trunk or a vanilla parked car in the footprint of a vehicle at
+        /// <paramref name="pos"/> facing <paramref name="fwd"/>. Footprints are axis-aligned to the vehicle.
+        /// ponytail: parked cars are treated as parallel to us; an angled one is approximated by its own box.
+        /// </summary>
+        private bool Obstructed(float3 pos, float length, float3 fwd, float width)
+        {
+            var em = EntityManager;
+            fwd.y = 0f; fwd = math.normalizesafe(fwd, new float3(0, 0, 1));
+            float3 right = new float3(fwd.z, 0f, -fwd.x);
+            float reach = length * 0.5f + BusStopClear;
+            var it = new Near { Box = new Bounds2(pos.xz - reach, pos.xz + reach), Found = new List<Entity>() };
+            var tree = m_Search.GetStaticSearchTree(readOnly: true, out var deps);
+            deps.Complete();
+            tree.Iterate(ref it);
+            foreach (var o in it.Found)
+            {
+                if (!em.Exists(o) || em.HasComponent<Deleted>(o) || !em.HasComponent<Transform>(o)) continue;
+                float3 d = em.GetComponentData<Transform>(o).m_Position - pos;
+                float along = math.abs(math.dot(d, fwd)), side = math.abs(math.dot(d, right));
+                float halfLen = 0.5f, halfWidth = 0.5f; // tree trunk
+                if (em.HasComponent<Game.Routes.BusStop>(o)) { halfLen = BusStopClear; halfWidth = 4f; } // bay or kerb lane beside the stop, not the far side
+                else if (em.HasComponent<ParkedCar>(o))
+                {
+                    var prefab = em.GetComponentData<PrefabRef>(o).m_Prefab;
+                    var size = em.HasComponent<ObjectGeometryData>(prefab) ? em.GetComponentData<ObjectGeometryData>(prefab).m_Size : new float3(2f, 1.5f, 4.5f);
+                    halfLen = size.z * 0.5f; halfWidth = size.x * 0.5f;
+                }
+                else if (!em.HasComponent<Game.Objects.Tree>(o)) continue;
+                if (along < length * 0.5f + halfLen && side < width * 0.5f + halfWidth) return true;
+            }
+            return false;
         }
 
         private void ParkAtCorner(Entity e, Entity node, CornerSpot spot, string behind = "")
@@ -813,7 +932,7 @@ namespace RealisticEMS
                 NetUtils.AddLaneObject(em.GetBuffer<LaneObject>(spot.ParkingLane), e, new float2(math.saturate(spot.LaneT - half), math.saturate(spot.LaneT + half)));
                 m_ParkLane[e] = spot.ParkingLane;
             }
-            string where = spot.ParkingLane == Entity.Null ? "on sidewalk/verge" : spot.Angled ? "angled, nose on sidewalk" : "in parking lane";
+            string where = spot.Angled ? "angled, nose on sidewalk" : spot.ParkingLane == Entity.Null ? "on sidewalk/verge" : "in parking lane";
             Log.Debug($"unit={m_Units.CallsignOf(e)} parking {(node != Entity.Null ? "at junction " : "")}{where}{behind}");
         }
 
@@ -842,5 +961,17 @@ namespace RealisticEMS
             var prefab = em.GetComponentData<PrefabRef>(e).m_Prefab;
             return (em.HasComponent<ObjectGeometryData>(prefab) ? em.GetComponentData<ObjectGeometryData>(prefab).m_Size.z : 6f) + 1.5f;
         }
+    }
+
+    /// <summary>
+    /// Runs SidewalkParkingSystem.SyncSearchTree at ModificationEnd, every frame (paused too): after vanilla's
+    /// Vehicles.InitializeSystem (Modification5) has dropped Updated vehicles from the tree, before the click raycast,
+    /// and after Deleted is tagged but before Cleanup destroys the vehicle.
+    /// </summary>
+    public partial class ParkedClickSystem : GameSystemBase
+    {
+        private SidewalkParkingSystem m_Parking;
+        protected override void OnCreate() { base.OnCreate(); m_Parking = World.GetOrCreateSystemManaged<SidewalkParkingSystem>(); }
+        protected override void OnUpdate() => m_Parking.SyncSearchTree();
     }
 }

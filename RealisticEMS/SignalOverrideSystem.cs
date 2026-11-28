@@ -14,7 +14,9 @@ namespace RealisticEMS
     {
         private readonly List<Entity> m_Keys = new List<Entity>();
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var forced = EmergencyLaneSystem.ForcedGreen;
             if (forced.Count == 0) return;

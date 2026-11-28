@@ -75,7 +75,9 @@ namespace RealisticEMS
         /// <summary>True when heavy work cannot hurt the framerate: simulation paused, or slow sim speed with plenty of frame headroom.</summary>
         private bool FrameBudget => m_Sim.selectedSpeed == 0f || (m_Sim.selectedSpeed <= 1f && m_Dt < 0.7f / 60f);
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             base.OnUpdate();
             if (!m_Open || !Mod.Setting.EnableMap3dPro) return; // off = zero cost

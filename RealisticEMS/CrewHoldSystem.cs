@@ -16,7 +16,9 @@ namespace RealisticEMS
     {
         public static readonly HashSet<Entity> Held = new HashSet<Entity>();
 
-        protected override void OnUpdate() => ClearAtTarget(EntityManager);
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick() => ClearAtTarget(EntityManager);
 
         public static void ClearAtTarget(EntityManager em)
         {
@@ -34,6 +36,8 @@ namespace RealisticEMS
 
     public partial class CrewHoldLateSystem : GameSystemBase
     {
-        protected override void OnUpdate() => CrewHoldSystem.ClearAtTarget(EntityManager);
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick() => CrewHoldSystem.ClearAtTarget(EntityManager);
     }
 }

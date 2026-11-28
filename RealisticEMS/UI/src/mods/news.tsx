@@ -9,12 +9,59 @@ import "./news.scss";
 
 const news$ = bindValue<boolean>("realisticEMS", "news", false);
 const newsBug$ = bindValue<boolean>("realisticEMS", "newsBug", false);
+// Direct report (LogExport.Send): screenshot list from ReportShots (url empty until the thumbnail is made), consent, send progress.
+const shots$ = bindValue<string>("realisticEMS", "shots", "[]");
+const canSend$ = bindValue<boolean>("realisticEMS", "canSend", false);
+const reportState$ = bindValue<string>("realisticEMS", "reportState", "");
+const MAX_SHOTS = 3; // ReportShots.Max
+type Shot = { name: string; url: string; time: string };
 
 type Section = { kind: "new" | "fixed" | "removed"; items: string[] };
 type Entry = { v: string; en: Section[]; de: Section[] };
 
 // Newest first. Keep only the last 3 here; older ones live on GitHub. When adding a version, also bump Mod.Version (Mod.cs).
 const LOG: Entry[] = ([
+    {
+        v: "26.0.4b",
+        en: [
+            { kind: "new", items: [
+                "Volunteer fire brigade: make any fire station volunteer. Crews drive in first, the roof siren sounds, upkeep drops. Its ambulances still leave at once.",
+                "Help from neighbours: choose in setup whether outside ambulances and hospitals help out.",
+                "Bug reports from the game: add up to 3 screenshots and a note, then send. Only with your consent.",
+                "Crash safety net: a failing module restarts on its own and tells you.",
+                "City theme vehicles: police, fire engines and helicopters match your city.",
+                "2D map redrawn: smooth parks and water, roads by class like a street map.",
+                "Dark mode everywhere: setup and What's new follow the panel.",
+                "Angled scene parking on narrow sidewalks. Bus stops, trees and parked cars stay free.",
+                "One police patrol serves every patient in a building.",
+            ] },
+            { kind: "fixed", items: [
+                "Units parked aside can be clicked again.",
+                "Units no longer drive on to a finished call.",
+                "The road block at fires holds: only blue lights enter.",
+                "Units on another call no longer wait endlessly at closed streets.",
+            ] },
+        ],
+        de: [
+            { kind: "new", items: [
+                "Freiwillige Feuerwehr: jede Feuerwache kann freiwillig werden. Die Mannschaft fährt zuerst ein, die Dachsirene heult, die Unterhaltskosten sinken. Ihre RTW fahren weiter sofort aus.",
+                "Hilfe von Nachbarn: im Setup wählen, ob RTW und Krankenhäuser von außerhalb aushelfen.",
+                "Fehlerberichte aus dem Spiel: bis zu 3 Screenshots und eine Notiz anhängen und senden. Nur mit deiner Zustimmung.",
+                "Absturz-Sicherung: ein fehlerhaftes Modul startet von selbst neu und sagt Bescheid.",
+                "Fahrzeuge nach Stadt-Thema: Polizei, Löschfahrzeuge und Hubschrauber passen zu deiner Stadt.",
+                "2D-Karte neu gezeichnet: glatte Parks und Gewässer, Straßen nach Klasse wie ein Stadtplan.",
+                "Dunkler Modus überall: Setup und Was ist neu folgen dem Panel.",
+                "Schräg parken auf schmalen Gehsteigen. Bushaltestellen, Bäume und parkende Autos bleiben frei.",
+                "Eine Polizeistreife betreut alle Patienten eines Gebäudes.",
+            ] },
+            { kind: "fixed", items: [
+                "Abseits geparkte Einheiten lassen sich wieder anklicken.",
+                "Einheiten fahren nicht mehr zu einem beendeten Einsatz weiter.",
+                "Die Straßensperre bei Bränden hält: nur Blaulicht fährt hinein.",
+                "Einheiten im Einsatz warten nicht mehr endlos an gesperrten Straßen.",
+            ] },
+        ],
+    },
     {
         v: "26.0.3b",
         en: [
@@ -138,20 +185,29 @@ const TXT = {
         logTitle: "What's new", logSub: "Latest changes in Realistic EMS", latest: "Latest", ok: "OK",
         older: "Older versions are listed on GitHub.", releases: "Releases",
         kinds: { new: "New", fixed: "Fixed", removed: "Removed" },
-        bugTitle: "Found a bug?", bugSub: "Please report it on GitHub.",
+        bugTitle: "Found a bug?", bugSub: "Send a report straight from the game, or open an issue on GitHub.",
         bug1: "Open the Issues page and describe what happened.", bug2: "Please attach the log file:", bug3: "Turn on Debug logging in the options, then press Export log and attach that folder.",
         open: "Open GitHub Issues", close: "Close",
+        send: "Send report", notePh: "Describe what happened (optional, but very helpful)", sending: "Sending…", addShots: "Add screenshots", pickTitle: "Choose screenshots",
+        pickSub: `Up to ${MAX_SHOTS}, newest first. Sent smaller, about 800 px wide.`, done: "Done", cancel: "Cancel",
+        noShots: "No screenshots yet. Take one in photo mode, then come back.", loading: "Loading…",
+        noConsent: "To send directly, tick \"I agree to sending reports\" in Options → Realistic EMS.",
+        states: { sent: "Report sent. Thank you!", failed: "Sending failed. Check your connection or use GitHub.", cancelled: "Not sent.", noconsent: "Consent missing: see Options → Realistic EMS.", sending: "Sending…" } as Record<string, string>,
     },
     de: {
         logTitle: "Was ist neu", logSub: "Neuigkeiten in Realistic EMS", latest: "Neu", ok: "OK",
         older: "Ältere Versionen findest du auf GitHub.", releases: "Releases",
         kinds: { new: "Neu", fixed: "Behoben", removed: "Entfernt" },
-        bugTitle: "Fehler gefunden?", bugSub: "Bitte melde ihn auf GitHub.",
+        bugTitle: "Fehler gefunden?", bugSub: "Sende einen Bericht direkt aus dem Spiel oder eröffne ein Issue auf GitHub.",
         bug1: "Öffne die Issues-Seite und beschreibe, was passiert ist.", bug2: "Hänge bitte die Logdatei an:", bug3: "Schalte in den Optionen Debug-Protokoll ein, klicke auf Protokoll exportieren und hänge den neuen Ordner an.",
         open: "GitHub Issues öffnen", close: "Schließen",
+        send: "Bericht senden", notePh: "Beschreibe, was passiert ist (optional, aber sehr hilfreich)", sending: "Wird gesendet…", addShots: "Screenshots hinzufügen", pickTitle: "Screenshots auswählen",
+        pickSub: `Bis zu ${MAX_SHOTS}, neueste zuerst. Werden verkleinert gesendet, etwa 800 px breit.`, done: "Fertig", cancel: "Abbrechen",
+        noShots: "Noch keine Screenshots. Mach einen im Fotomodus und komm zurück.", loading: "Wird geladen…",
+        noConsent: "Zum direkten Senden in Optionen → Realistic EMS \"Ich stimme dem Senden von Berichten zu\" anhaken.",
+        states: { sent: "Bericht gesendet. Danke!", failed: "Senden fehlgeschlagen. Prüfe die Verbindung oder nutze GitHub.", cancelled: "Nicht gesendet.", noconsent: "Zustimmung fehlt: siehe Optionen → Realistic EMS.", sending: "Wird gesendet…" } as Record<string, string>,
     },
 };
-const KIND_COLOR = { new: "#4ade80", fixed: "#4db2ff", removed: "#fb923c" };
 
 // ---- Bug report animation: a bug runs in, writes an issue (title, text, log file), a green tick closes the loop.
 const clamp = (p: number) => Math.max(0, Math.min(1, p));
@@ -218,17 +274,65 @@ const BugAnim = () => {
     return <div className="bugstage" ref={ref} />;
 };
 
+// M3 full-screen dialog inside the card: thumbnails 3 per row, tap to toggle (max MAX_SHOTS), check badge on picked ones.
+const ShotPicker = ({ T, initial, onDone, onCancel }: { T: typeof TXT.en; initial: string[]; onDone: (p: string[]) => void; onCancel: () => void }) => {
+    const shots: Shot[] = JSON.parse(useValue(shots$) || "[]");
+    const [draft, setDraft] = useState<string[]>(initial);
+    const toggle = (n: string) => setDraft(d => d.includes(n) ? d.filter(x => x !== n) : d.length < MAX_SHOTS ? [...d, n] : d);
+    return (
+        <div className="sp-picker">
+            <div className="sp-head">
+                <div>
+                    <h2>{T.pickTitle}</h2>
+                    <p className="sub">{T.pickSub}</p>
+                </div>
+                <span className="sp-count">{draft.length}/{MAX_SHOTS}</span>
+            </div>
+            <div className="sp-grid">
+                {shots.length === 0 && <div className="sp-empty">{T.noShots}</div>}
+                {shots.map(s => {
+                    const on = draft.includes(s.name);
+                    const full = !on && draft.length >= MAX_SHOTS;
+                    return (
+                        <button key={s.name} className={`sp-shot${on ? " sel" : ""}${full ? " full" : ""}`} onClick={() => toggle(s.name)}>
+                            <div className="sp-img">
+                                {s.url ? <img src={s.url} /> : <span className="sp-load">{T.loading}</span>}
+                                {on && <i className="sp-badge">{draft.indexOf(s.name) + 1}</i>}
+                            </div>
+                            <span className="sp-time">{s.time}</span>
+                        </button>
+                    );
+                })}
+            </div>
+            <div className="nav">
+                <button id="back" onClick={onCancel}>{T.cancel}</button>
+                <button className="go" onClick={() => onDone(draft)}>{T.done}</button>
+            </div>
+        </div>
+    );
+};
+
 export const EmsNews = () => {
     const open = useValue(news$);
     const bug = useValue(newsBug$);
     const de = useLocalization().translate("RealisticEMS.Lang") === "de";
     const [page, setPage] = useState(0);
-    useEffect(() => { if (open) setPage(bug ? 1 : 0); }, [open]);
+    const [picking, setPicking] = useState(false);
+    const [picked, setPicked] = useState<string[]>([]);
+    const [note, setNote] = useState("");
+    let dark = false; // follows the main panel's dark-mode toggle
+    try { dark = localStorage.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
+    const canSend = useValue(canSend$);
+    const reportState = useValue(reportState$);
+    const shots: Shot[] = JSON.parse(useValue(shots$) || "[]");
+    useEffect(() => { if (open) { setPage(bug ? 1 : 0); setPicking(false); } }, [open]);
+    useEffect(() => { if (open && page === 1) trigger("realisticEMS", "listShots"); }, [open, page]); // refreshes consent + list
+    useEffect(() => { if (reportState === "sent") { setPicked([]); setNote(""); } }, [reportState]);
     if (!open) return null;
     const T = de ? TXT.de : TXT.en;
     const close = () => trigger("realisticEMS", "closeNews");
     return (
-        <div className="ems-intro ems-news">
+        <div className={"ems-intro ems-news" + (dark ? " dark" : "")}>
             <div className="card">
                 <div className="top welcome">
                     <div className="head">
@@ -243,7 +347,7 @@ export const EmsNews = () => {
                                 <div className="ver">{e.v}{n === 0 && <span className="tagnew">{T.latest}</span>}</div>
                                 {(de ? e.de : e.en).map(s => (
                                     <div key={s.kind}>
-                                        <div className="sec" style={{ color: KIND_COLOR[s.kind] }}>{T.kinds[s.kind]}</div>
+                                        <div className={"sec " + s.kind}>{T.kinds[s.kind]}</div>
                                         {s.items.map(t => <div className="li" key={t}><i /><span>{t}</span></div>)}
                                     </div>
                                 ))}
@@ -267,16 +371,41 @@ export const EmsNews = () => {
                             <div>{T.bug3}</div>
                             <div className="url">github.com/BrickCraftLP/Realistic-EMS-CS2/issues</div>
                         </div>
+                        <div className="sp-strip">
+                            {picked.map(n => {
+                                const s = shots.find(x => x.name === n);
+                                return (
+                                    <button key={n} className="sp-mini" title={n} onClick={() => setPicked(picked.filter(x => x !== n))}>
+                                        {s && s.url ? <img src={s.url} /> : null}
+                                        <i className="sp-x">×</i>
+                                    </button>
+                                );
+                            })}
+                            <button className="sp-add" disabled={!canSend} onClick={() => setPicking(true)}>
+                                <span className="sp-plus">+</span>{T.addShots}
+                            </button>
+                        </div>
+                        <textarea className="bugnote" value={note} maxLength={1500} placeholder={T.notePh}
+                            onChange={e => setNote(e.target.value)} />
+                        <div className={`sp-hint${reportState === "failed" || reportState === "noconsent" ? " err" : ""}`}>
+                            {!canSend ? T.noConsent : T.states[reportState] || ""}
+                        </div>
                     </>
                 )}
                 <div className="nav">
                     {page === 0
                         ? <button className="go" onClick={() => setPage(1)}>{T.ok}</button>
                         : <>
-                            <button className="go" onClick={() => trigger("realisticEMS", "openIssues")}>{T.open}</button>
+                            <button className="go" disabled={!canSend || reportState === "sending"}
+                                onClick={() => trigger("realisticEMS", "sendReport", picked.join("|") + String.fromCharCode(10) + note)}>
+                                {reportState === "sending" ? T.sending : T.send}
+                            </button>
+                            <button className="ghost" onClick={() => trigger("realisticEMS", "openIssues")}>GitHub</button>
                             <button className="ghost" onClick={close}>{T.close}</button>
                         </>}
                 </div>
+                {picking && <ShotPicker T={T} initial={picked}
+                    onDone={p => { setPicked(p); setPicking(false); }} onCancel={() => setPicking(false)} />}
                 <div className="dots"><i className="on" /><i className={page === 1 ? "on" : ""} /></div>
             </div>
         </div>

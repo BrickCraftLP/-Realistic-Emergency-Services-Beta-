@@ -1,0 +1,105 @@
+// Crash notification (crash.tsx): Material 3 heads-up card at the top centre of the screen.
+// Gameface: flexbox with margins, no CSS variables; the card's transform belongs to the animations, so it is centred with margins.
+$light: (surface: #f3edf7, ink: #1d1b20, mute: #49454f, acc: #415f91, on-acc: #ffffff, tonal: #d6e3ff, err: #b3261e, track: #e0dce6);
+$dark: (surface: #2b2930, ink: #e6e0e9, mute: #cac4d0, acc: #aac7ff, on-acc: #0a305f, tonal: #284777, err: #f2b8b5, track: #3b383e);
+
+$w: 460rem;
+
+@mixin crash-scheme($c) {
+    .ec-card { background-color: map-get($c, surface); color: map-get($c, ink); }
+    .ec-app, .ec-dot, .ec-time { color: map-get($c, mute); }
+    .ec-app { color: map-get($c, ink); }
+    .ec-body { color: map-get($c, mute); }
+    .ec-icon { background-color: map-get($c, err); }
+    .ec-pulse { border-color: map-get($c, err); }
+    .ec-bar { background-color: map-get($c, track); }
+    .ec-bar-run { background-color: map-get($c, err); }
+    .ec-act { color: map-get($c, acc); }
+    .ec-act:hover { background-color: rgba(map-get($c, acc), 0.1); }
+    .ec-act.primary { background-color: map-get($c, acc); color: map-get($c, on-acc); }
+    .ec-ripple { background-color: rgba(map-get($c, ink), 0.25); }
+}
+
+.ems-crash {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: $w;
+    margin-left: -0.5 * $w;
+    pointer-events: none; // only the card catches the mouse
+
+    // swipe + exit; springs back / flies out through the transition
+    .ec-swipe {
+        pointer-events: auto;
+        cursor: grab;
+        transition: transform 0.28s cubic-bezier(0.3, 0, 0.8, 0.15), opacity 0.28s ease;
+    }
+    .ec-swipe.out-up { transform: translateY(-140%) scale(0.96); opacity: 0; }
+    .ec-swipe.out-left { transform: translateX(-120%); opacity: 0; }
+    .ec-swipe.out-right { transform: translateX(120%); opacity: 0; }
+
+    .ec-card {
+        margin-top: 16rem;
+        padding: 14rem 18rem 12rem 18rem;
+        border-radius: 28rem;
+        box-shadow: 0 10rem 30rem rgba(0, 0, 0, 0.35), 0 2rem 6rem rgba(0, 0, 0, 0.2);
+        animation: ec-in 0.55s cubic-bezier(0.2, 1.25, 0.35, 1) both; // drops in with a small overshoot
+    }
+
+    .ec-head { display: flex; flex-direction: row; align-items: center; font-size: 12rem; animation: ec-fade 0.4s 0.15s both; }
+    .ec-icon {
+        position: relative;
+        width: 20rem; height: 20rem; margin-right: 8rem;
+        border-radius: 10rem;
+        display: flex; align-items: center; justify-content: center;
+        animation: ec-pop 0.45s 0.25s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+    }
+    .ec-icon span { color: #ffffff; font-size: 13rem; font-weight: 800; }
+    .ec-pulse {
+        position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+        border-radius: 10rem; border: 2rem solid transparent;
+        animation: ec-pulse 1.6s 0.7s ease-out infinite;
+    }
+    .ec-app { font-weight: 600; }
+    .ec-dot { margin: 0 6rem; }
+
+    .ec-title { margin-top: 10rem; font-size: 16rem; font-weight: 700; animation: ec-rise 0.4s 0.2s both; }
+    .ec-body { margin-top: 4rem; font-size: 14rem; line-height: 1.4; animation: ec-rise 0.4s 0.28s both; }
+
+    // indeterminate bar: the module restarting in the background
+    .ec-bar { position: relative; height: 4rem; margin-top: 12rem; border-radius: 2rem; overflow: hidden; animation: ec-fade 0.4s 0.35s both; }
+    .ec-bar-run { position: absolute; top: 0; height: 100%; width: 35%; border-radius: 2rem; animation: ec-run 1.4s ease-in-out infinite; }
+
+    .ec-actions { display: flex; flex-direction: row; margin-top: 12rem; animation: ec-rise 0.4s 0.36s both; }
+    .ec-act {
+        position: relative; overflow: hidden;
+        margin-right: 8rem; padding: 8rem 18rem;
+        border: none; border-radius: 999rem;
+        background-color: transparent;
+        font-size: 14rem; font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.15s ease, transform 0.12s ease;
+    }
+    .ec-act:active { transform: scale(0.96); }
+    .ec-label { position: relative; }
+    .ec-ripple {
+        position: absolute; width: 16rem; height: 16rem; margin: -8rem 0 0 -8rem;
+        border-radius: 8rem;
+        animation: ec-ripple 0.5s ease-out both;
+    }
+
+    @include crash-scheme($light);
+}
+.ems-crash.dark { @include crash-scheme($dark); }
+
+@keyframes ec-in {
+    0% { transform: translateY(-160%) scale(0.92); opacity: 0; }
+    60% { opacity: 1; }
+    100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+@keyframes ec-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ec-rise { from { opacity: 0; transform: translateY(8rem); } to { opacity: 1; transform: translateY(0); } }
+@keyframes ec-pop { from { transform: scale(0); } to { transform: scale(1); } }
+@keyframes ec-pulse { 0% { transform: scale(1); opacity: 0.8; } 100% { transform: scale(2.2); opacity: 0; } }
+@keyframes ec-run { 0% { left: -35%; } 100% { left: 100%; } }
+@keyframes ec-ripple { 0% { transform: scale(0); opacity: 1; } 100% { transform: scale(14); opacity: 0; } }

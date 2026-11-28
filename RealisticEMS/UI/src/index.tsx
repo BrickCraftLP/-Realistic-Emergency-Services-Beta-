@@ -2,6 +2,7 @@ import { ModRegistrar } from "cs2/modding";
 import { EmsButton, EmsPanel } from "mods/ems-panel";
 import { EmsIntro } from "mods/intro";
 import { EmsNews } from "mods/news";
+import { EmsCrash } from "mods/crash";
 import { CallSection } from "mods/call-section";
 import { StationSection } from "mods/station-section";
 
@@ -10,6 +11,7 @@ const register: ModRegistrar = (moduleRegistry) => {
     moduleRegistry.append("Game", EmsPanel);
     moduleRegistry.append("Game", EmsIntro);
     moduleRegistry.append("Game", EmsNews);
+    moduleRegistry.append("Game", EmsCrash); // last: drawn above the other popups
     // Sections are picked by C# type name: render VehicleStateSection (replaces VehiclesSection) with the vanilla component.
     moduleRegistry.extend("game-ui/game/components/selected-info-panel/selected-info-sections/selected-info-sections.tsx",
         "selectedInfoSectionComponents", (components: any) => {

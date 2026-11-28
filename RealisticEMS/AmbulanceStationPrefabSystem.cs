@@ -25,7 +25,9 @@ namespace RealisticEMS
             m_Clinics = GetEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<HospitalData>());
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             if (m_Done || m_Taxi.IsEmpty || m_Clinics.IsEmpty) return;
             m_Done = true;

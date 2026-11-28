@@ -23,8 +23,16 @@ namespace RealisticEMS
 
         /// <summary>Pedestrian street lane: vanilla marks its car lanes Forbidden, only service vehicles may enter.</summary>
         // ponytail: Forbidden is the only marker; if another road type ever uses it, it is treated as pedestrian too.
-        public static bool IsPedestrianStreet(EntityManager em, Entity lane) =>
-            em.HasComponent<CarLane>(lane) && (em.GetComponentData<CarLane>(lane).m_Flags & Game.Net.CarLaneFlags.Forbidden) != 0;
+        // Our own closures (fire street, crash lanes) also set Forbidden: those are normal roads, or a unit on another
+        // call into the closed street got no driving help and waited forever behind the parked engines.
+        public static bool IsPedestrianStreet(EntityManager em, Entity lane)
+        {
+            if (!em.HasComponent<CarLane>(lane) || (em.GetComponentData<CarLane>(lane).m_Flags & Game.Net.CarLaneFlags.Forbidden) == 0) return false;
+            var road = em.HasComponent<Owner>(lane) ? em.GetComponentData<Owner>(lane).m_Owner : Entity.Null;
+            if (em.HasComponent<Game.Events.AccidentSite>(road)) return false;
+            foreach (var s in FireAlarmSystem.Scenes.Values) if (s.Roads.Contains(road)) return false;
+            return true;
+        }
 
         private float LaneWidth(Entity lane)
         {

@@ -25,7 +25,9 @@ namespace RealisticEMS
             RequireForUpdate(m_Events);
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             uint keep = Mod.Setting.CallVolume switch { CallVolume.Few => 4u, CallVolume.Balanced => 2u, _ => 1u };
             if (keep == 1) return;

@@ -46,9 +46,14 @@ namespace RealisticEMS
     /// </summary>
     public partial class ResponderDispatchSystem : GameSystemBase
     {
-        private EntityQuery m_MaintDepots, m_MaintPrefabs, m_Ambulances, m_PoliceStations, m_FireStations, m_PolicePrefabs, m_FirePrefabs, m_AmbulanceSources, m_AmbulancePrefabs;
+        private EntityQuery m_MaintDepots, m_MaintSelectQuery, m_Ambulances, m_PoliceStations, m_FireStations, m_PoliceSelectQuery, m_FireSelectQuery, m_AmbulanceSources, m_AmbulanceSelectQuery;
         private NefDispatchSystem m_Nef;
         private RoadReachSystem m_Reach;
+        private FireEngineSelectData m_FireSelect;
+        private PoliceCarSelectData m_PoliceSelect;
+        private MaintenanceVehicleSelectData m_MaintSelect;
+        private HealthcareVehicleSelectData m_AmbulanceSelect;
+        private Game.City.CityConfigurationSystem m_CityConfig;
 
         /// <summary>
         /// Ambulances and NEFs on standby at a fire (FireAlarmSystem): no patient, held at the staging address while the
@@ -69,7 +74,11 @@ namespace RealisticEMS
 
         private EntityQuery m_FireEngines, m_PoliceCars, m_LeftoverRescue;
         private EntityArchetype m_RescueRequestArchetype;
-        private class FireCall { public Entity Patient, Request, Engine; }
+        private class FireCall { public Entity Patient, Request, Engine; public uint Asked; }
+
+        /// <summary>Wait before asking again when no fire engine was free: 30 s at normal speed (60 sim frames/s).</summary>
+        public const uint RetryFrames = 30 * 60;
+        private readonly Dictionary<Entity, (Entity patient, uint tried)> m_StreetFireRetry = new Dictionary<Entity, (Entity, uint)>();
         // ponytail: one per location; a second patient at the same address shares the first one's engine and call end.
         private readonly Dictionary<Entity, FireCall> m_FireCalls = new Dictionary<Entity, FireCall>(); // call location -> vanilla fire call
         private readonly Dictionary<Entity, Entity> m_Linked = new Dictionary<Entity, Entity>(); // vanilla accident police car -> patient
@@ -90,8 +99,18 @@ namespace RealisticEMS
         public Entity PatientOf(Entity car) => m_Cars.TryGetValue(car, out var c) ? c.Patient : m_Linked.TryGetValue(car, out var p) ? p : Entity.Null;
         public IEnumerable<Entity> CarsOf(Entity patient)
         {
-            foreach (var kv in m_Cars) if (kv.Value.Patient == patient) yield return kv.Key;
+            foreach (var kv in m_Cars) if (kv.Value.Patient == patient && !kv.Value.Done) yield return kv.Key;
             foreach (var kv in m_Linked) if (kv.Value == patient) yield return kv.Key;
+        }
+
+        /// <summary>Our police cars still on a patient call at this address.</summary>
+        private int PoliceAt(Entity location)
+        {
+            int n = 0;
+            foreach (var kv in m_Cars)
+                if (kv.Value.Patient != Entity.Null && kv.Value.Location == location && !kv.Value.Done && !kv.Value.Maint
+                    && EntityManager.HasComponent<Game.Vehicles.PoliceCar>(kv.Key)) n++;
+            return n;
         }
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => 16;
@@ -107,18 +126,20 @@ namespace RealisticEMS
             m_Nef = World.GetOrCreateSystemManaged<NefDispatchSystem>();
             m_Reach = World.GetOrCreateSystemManaged<RoadReachSystem>();
             m_AmbulanceSources = GetEntityQuery(ComponentType.ReadOnly<Game.Buildings.Hospital>(), ComponentType.ReadOnly<Transform>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-            m_AmbulancePrefabs = GetEntityQuery(ComponentType.ReadOnly<AmbulanceData>(), ComponentType.ReadOnly<CarData>(), ComponentType.ReadOnly<ObjectData>(),
-                ComponentType.ReadOnly<PrefabData>(), ComponentType.Exclude<Locked>());
+            m_AmbulanceSelect = new HealthcareVehicleSelectData(this);
+            m_AmbulanceSelectQuery = GetEntityQuery(HealthcareVehicleSelectData.GetEntityQueryDesc());
             m_Ambulances = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_PoliceStations = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<Transform>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_FireStations = GetEntityQuery(ComponentType.ReadOnly<FireStation>(), ComponentType.ReadOnly<Transform>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-            m_PolicePrefabs = GetEntityQuery(ComponentType.ReadOnly<PoliceCarData>(), ComponentType.ReadOnly<CarData>(), ComponentType.ReadOnly<ObjectData>(),
-                ComponentType.ReadOnly<PrefabData>(), ComponentType.Exclude<Locked>());
-            m_FirePrefabs = GetEntityQuery(ComponentType.ReadOnly<FireEngineData>(), ComponentType.ReadOnly<CarData>(), ComponentType.ReadOnly<ObjectData>(),
-                ComponentType.ReadOnly<PrefabData>(), ComponentType.Exclude<Locked>());
+            // Vanilla's pickers: only vehicles of the city theme (EU/NA), like station-sent ones.
+            m_FireSelect = new FireEngineSelectData(this);
+            m_FireSelectQuery = GetEntityQuery(FireEngineSelectData.GetEntityQueryDesc());
+            m_CityConfig = World.GetOrCreateSystemManaged<Game.City.CityConfigurationSystem>();
             m_MaintDepots = GetEntityQuery(ComponentType.ReadOnly<Game.Buildings.MaintenanceDepot>(), ComponentType.ReadOnly<PrefabRef>(), ComponentType.ReadOnly<Transform>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-            m_MaintPrefabs = GetEntityQuery(ComponentType.ReadOnly<MaintenanceVehicleData>(), ComponentType.ReadOnly<CarData>(), ComponentType.ReadOnly<ObjectData>(),
-                ComponentType.ReadOnly<PrefabData>(), ComponentType.Exclude<Locked>());
+            m_PoliceSelect = new PoliceCarSelectData(this);
+            m_PoliceSelectQuery = GetEntityQuery(PoliceCarSelectData.GetEntityQueryDesc());
+            m_MaintSelect = new MaintenanceVehicleSelectData(this);
+            m_MaintSelectQuery = GetEntityQuery(MaintenanceVehicleSelectData.GetEntityQueryDesc());
             // Fire helicopters carry FireEngine too: they may take our request (and just fly home again).
             m_FireEngines = GetEntityQuery(ComponentType.ReadOnly<FireEngine>(), ComponentType.ReadOnly<ServiceDispatch>(),
                 ComponentType.Exclude<ParkedCar>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
@@ -134,7 +155,7 @@ namespace RealisticEMS
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_Handled.Clear(); CodeByPatient.Clear(); m_Cars.Clear(); LockedDoor.Clear(); HeldAt.Clear(); ForceLocked.Clear(); Standby.Clear(); FireEngines.Clear();
+            m_Handled.Clear(); m_StreetFireRetry.Clear(); CodeByPatient.Clear(); m_Cars.Clear(); LockedDoor.Clear(); HeldAt.Clear(); ForceLocked.Clear(); Standby.Clear(); FireEngines.Clear();
             m_FireCalls.Clear(); m_Linked.Clear(); m_LeftoversChecked = false; m_Restore = true;
         }
 
@@ -193,7 +214,9 @@ namespace RealisticEMS
             if (released > 0) Log.Info($"restored after load: released held fire units={released}");
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var em = EntityManager;
             if (!m_LeftoversChecked) { m_LeftoversChecked = true; RemoveLeftoverRescueTargets(); EnableRescueResponse(); }
@@ -201,6 +224,7 @@ namespace RealisticEMS
             if (m_Restore) { m_Restore = false; RestoreCalls(vehicles); }
             var active = new HashSet<Entity>();
             var awaited = new HashSet<Entity>(); // patients an ambulance is driving to or caring for
+            var awaitedAt = new HashSet<Entity>(); // their call locations: police there are shared by every patient at that address
             var accidents = new Dictionary<Entity, Entity>(); // vanilla traffic accident event -> patient
             foreach (var v in vehicles)
             {
@@ -208,7 +232,7 @@ namespace RealisticEMS
                 var a = em.GetComponentData<Ambulance>(v);
                 if (a.m_TargetPatient == Entity.Null || a.m_TargetLocation == Entity.Null) continue;
                 active.Add(a.m_TargetPatient);
-                if ((a.m_State & (AmbulanceFlags.Transporting | AmbulanceFlags.Returning)) == 0) awaited.Add(a.m_TargetPatient);
+                if ((a.m_State & (AmbulanceFlags.Transporting | AmbulanceFlags.Returning)) == 0) { awaited.Add(a.m_TargetPatient); awaitedAt.Add(a.m_TargetLocation); }
                 var accident = AccidentOf(a.m_TargetPatient);
                 if (accident != Entity.Null && !accidents.ContainsKey(accident)) accidents[accident] = a.m_TargetPatient;
                 if (m_Handled.Contains(a.m_TargetPatient) || !m_Units.TryGetCode(v, out var code) || code == null) continue;
@@ -218,12 +242,14 @@ namespace RealisticEMS
                 bool locked = ForceLocked.Remove(a.m_TargetPatient) || em.HasComponent<ResidentialProperty>(a.m_TargetLocation) && m_Random.NextFloat() < LockedDoorChance;
                 if (locked) LockedDoor.Add(a.m_TargetPatient);
                 // Vanilla sends its own police to a traffic accident: no extra cars of ours.
-                int police = math.max(accident != Entity.Null ? 0 : code.Police, locked ? 1 : 0);
+                // Police already on a call at the same address serve this patient too (big buildings had dozens).
+                int have = PoliceAt(a.m_TargetLocation);
+                int police = math.max(0, math.max(accident != Entity.Null ? 0 : code.Police, locked ? 1 : 0) - have);
                 int fire = math.max(code.Fire, locked ? 1 : 0);
                 for (int i = 0; i < police; i++) Spawn(a.m_TargetPatient, a.m_TargetLocation, true);
                 if (fire > 0) RequestFire(a.m_TargetPatient, a.m_TargetLocation);
-                if (police + fire > 0)
-                    Log.Debug($"patient={a.m_TargetPatient.Index} code={code} reason={code.Reason} locked={locked} police={police} fire={math.min(fire, 1)}{(accident != Entity.Null ? " police_via_accident=vanilla" : "")}");
+                if (police + fire + have > 0)
+                    Log.Debug($"patient={a.m_TargetPatient.Index} location={a.m_TargetLocation.Index} code={code} reason={code.Reason} locked={locked} police={police} have={have} fire={math.min(fire, 1)}{(accident != Entity.Null ? " police_via_accident=vanilla" : "")}");
             }
             LockedDoor.IntersectWith(active); // call over
             Standby.RemoveWhere(v => !em.Exists(v) || em.HasComponent<Deleted>(v));
@@ -231,6 +257,7 @@ namespace RealisticEMS
             m_Handled.RemoveWhere(p => !em.Exists(p)); // patient gone for good: nothing to remember
             foreach (var p in new List<Entity>(CodeByPatient.Keys)) if (!em.Exists(p)) CodeByPatient.Remove(p);
             UpdateFireCalls(awaited, m_Sim.frameIndex);
+            RetryStreetFire(awaited, m_Sim.frameIndex);
             LinkAccidentPolice(accidents);
 
             uint now = m_Sim.frameIndex;
@@ -256,7 +283,7 @@ namespace RealisticEMS
                     uint callCap = call.Cap != 0 ? call.Cap : cap;
                     // Fire scene (no patient): needed while the building still burns.
                     // Fire scene (no patient): standby ambulances/NEFs while it burns, police for the whole scene incl. overhaul.
-                    bool wanted = call.Patient != Entity.Null ? awaited.Contains(call.Patient)
+                    bool wanted = call.Patient != Entity.Null ? awaited.Contains(call.Patient) || awaitedAt.Contains(call.Location)
                         : Standby.Contains(car) ? em.Exists(call.Location) && em.HasComponent<OnFire>(call.Location)
                         : FireAlarmSystem.Scenes.TryGetValue(call.Location, out var fs) && fs.OutAt == 0 || HighwayCrashSystem.IsCrashLocation(call.Location); // fire out: fire watch is one engine, police go
                     bool needed = wanted && (!call.Held || now - call.Since < callCap);
@@ -281,6 +308,16 @@ namespace RealisticEMS
                     if (needed && !call.Done) m_Parking.ArriveIfQueued(car, call.Stand); // stuck behind the call's other vehicles
                     if (needed && !call.Done && Arrived(car, call)) { Hold(car, call, now, callCap); continue; }
                     if (call.Done || Returning(car)) { LightsOff(car); continue; } // vanilla never clears the flag we set
+                    // Call over before it got there (patient in transport, fire out): turn back instead of driving on.
+                    // Still in its station (TripSource): it leaves first, vanilla would undo the new target.
+                    if (!needed && !em.HasComponent<TripSource>(car))
+                    {
+                        call.Done = true;
+                        RestorePatrol(car, call);
+                        SendHome(car);
+                        Log.Debug($"{Name(car)}={car.Index} no longer needed, turning back");
+                        continue;
+                    }
                     Lights(car);
                 }
                 catch (Exception ex)
@@ -411,6 +448,10 @@ namespace RealisticEMS
             {
                 var lane = em.GetComponentData<CarCurrentLane>(v);
                 lane.m_LaneFlags &= ~Game.Vehicles.CarLaneFlags.EndOfPath;
+                // Held in its station bay right after vanilla unparked it (volunteer turnout): the lane still says
+                // "parking space reached", and vanilla deletes a non-returning car there. The new path resets the lane.
+                if ((lane.m_LaneFlags & Game.Vehicles.CarLaneFlags.ParkingSpace) != 0)
+                    lane.m_LaneFlags &= ~(Game.Vehicles.CarLaneFlags.ParkingSpace | Game.Vehicles.CarLaneFlags.EndReached);
                 em.SetComponentData(v, lane);
             }
             if (!em.HasComponent<PathOwner>(v)) return;
@@ -432,7 +473,11 @@ namespace RealisticEMS
         private void RequestFire(Entity patient, Entity location)
         {
             var em = EntityManager;
-            if (!em.HasComponent<Building>(location)) { Spawn(patient, location, false); return; } // street etc.: no vanilla target possible
+            if (!em.HasComponent<Building>(location)) // street etc.: no vanilla target possible
+            {
+                if (Spawn(patient, location, false) == null) m_StreetFireRetry[location] = (patient, m_Sim.frameIndex); // no engine free
+                return;
+            }
             if (m_FireCalls.ContainsKey(location)) return; // same address, engine already called
             if (em.HasComponent<OnFire>(location) || em.HasComponent<RescueTarget>(location))
             {
@@ -440,7 +485,20 @@ namespace RealisticEMS
                 return;
             }
             em.AddComponentData(location, new RescueTarget(Entity.Null));
-            m_FireCalls[location] = new FireCall { Patient = patient, Request = CreateRescueRequest(location) };
+            m_FireCalls[location] = new FireCall { Patient = patient, Request = CreateRescueRequest(location), Asked = m_Sim.frameIndex };
+        }
+
+        /// <summary>Street calls whose engine found no free station: tried again every RetryFrames while the ambulance is still coming.</summary>
+        private void RetryStreetFire(HashSet<Entity> awaited, uint now)
+        {
+            foreach (var location in new List<Entity>(m_StreetFireRetry.Keys))
+            {
+                var (patient, tried) = m_StreetFireRetry[location];
+                if (!awaited.Contains(patient) || !EntityManager.Exists(location)) { m_StreetFireRetry.Remove(location); continue; }
+                if (now - tried < RetryFrames) continue;
+                if (Spawn(patient, location, false) != null) { m_StreetFireRetry.Remove(location); Log.Info($"fire: engine found on retry location={location.Index}"); }
+                else m_StreetFireRetry[location] = (patient, now);
+            }
         }
 
         /// <summary>
@@ -476,6 +534,8 @@ namespace RealisticEMS
         /// Extra engines for a burning building, spawned by us (vanilla accepts only one fire request per burning
         /// building and destroyed the extra ones, so they never came). Taken from the nearest station with free engines,
         /// as many as it has, then the next: the engines of one station leave in the same frame and drive as a column.
+        /// "Nearest" counts a volunteer station's turnout as extra distance (FireStationCost), so a professional station
+        /// a bit further away goes first and volunteers fill in when more engines are needed.
         /// Disabled: vanilla's FireEngineAISystem still puts out the fire at its target (BeginExtinguishing only needs
         /// the target to burn), but gives it no other job and sends it home once the fire is out. Returns engines sent.
         /// </summary>
@@ -488,7 +548,7 @@ namespace RealisticEMS
             int sent = 0;
             while (sent < count)
             {
-                var station = Nearest(m_FireStations, at, s => !tried.Contains(s) && (em.GetComponentData<FireStation>(s).m_Flags & FireStationFlags.HasAvailableFireEngines) != 0, building);
+                var station = Nearest(m_FireStations, at, s => !tried.Contains(s) && (em.GetComponentData<FireStation>(s).m_Flags & FireStationFlags.HasAvailableFireEngines) != 0, building, FireStationCost);
                 if (station == Entity.Null) break;
                 tried.Add(station);
                 int n = math.min(FreeEngines(station, out var prefab), count - sent);
@@ -504,13 +564,12 @@ namespace RealisticEMS
             return sent;
         }
 
-        /// <summary>Engines the station can still send (prefab capacity minus its engines on the road) and its engine model.</summary>
+        /// <summary>Engines the station can still send (engine slots incl. upgrades, minus ambulance slots, minus its engines out) and its engine model.</summary>
         private int FreeEngines(Entity station, out Entity prefab)
         {
             var em = EntityManager;
             prefab = Entity.Null;
-            var sp = em.GetComponentData<PrefabRef>(station).m_Prefab;
-            int capacity = em.HasComponent<FireStationData>(sp) ? em.GetComponentData<FireStationData>(sp).m_FireEngineCapacity : 0;
+            int capacity = StationFleetSystem.EngineSlots(em, station);
             int out_ = 0;
             if (em.HasBuffer<OwnedVehicle>(station))
                 foreach (var ov in em.GetBuffer<OwnedVehicle>(station, true))
@@ -519,9 +578,51 @@ namespace RealisticEMS
                     if (prefab == Entity.Null) prefab = em.GetComponentData<PrefabRef>(ov.m_Vehicle).m_Prefab;
                     if (!em.HasComponent<ParkedCar>(ov.m_Vehicle)) out_++;
                 }
-            if (prefab == Entity.Null) prefab = First(m_FirePrefabs, p => true);
-            // ponytail: base prefab capacity, upgrades not counted; HasAvailableFireEngines still gates the station.
-            return math.max(1, capacity) - out_;
+            if (prefab == Entity.Null) prefab = ThemedEngine();
+            return capacity - out_; // helicopter-only depots: 0, never send a car
+        }
+
+        /// <summary>Random unlocked fire engine (car) of the city theme, via vanilla FireEngineSelectData.</summary>
+        private Entity ThemedEngine()
+        {
+            m_FireSelect.PreUpdate(this, m_CityConfig, m_FireSelectQuery, Allocator.TempJob, out var h);
+            h.Complete();
+            var cap = new float2(float.Epsilon, float.MaxValue); // same as FireStationAISystem without a request
+            var p = m_FireSelect.SelectVehicle(ref m_Random, ref cap, Game.Net.RoadTypes.Car);
+            m_FireSelect.PostUpdate(default);
+            return p;
+        }
+
+        /// <summary>Random unlocked ambulance (car or helicopter) of the city theme, via vanilla HealthcareVehicleSelectData.
+        /// The NEF has no AmbulanceData, so it is never picked.</summary>
+        public Entity ThemedAmbulance(Game.Net.RoadTypes road)
+        {
+            m_AmbulanceSelect.PreUpdate(this, m_CityConfig, m_AmbulanceSelectQuery, Allocator.TempJob, out var h);
+            h.Complete();
+            var p = m_AmbulanceSelect.SelectVehicle(ref m_Random, HealthcareRequestType.Ambulance, road);
+            m_AmbulanceSelect.PostUpdate(default);
+            return p;
+        }
+
+        /// <summary>Random unlocked patrol car of the city theme, via vanilla PoliceCarSelectData.</summary>
+        private Entity ThemedPolice()
+        {
+            m_PoliceSelect.PreUpdate(this, m_CityConfig, m_PoliceSelectQuery, Allocator.TempJob, out var h);
+            h.Complete();
+            var purpose = PolicePurpose.Patrol;
+            var p = m_PoliceSelect.SelectVehicle(ref m_Random, ref purpose, Game.Net.RoadTypes.Car);
+            m_PoliceSelect.PostUpdate(default);
+            return p;
+        }
+
+        /// <summary>Random unlocked road maintenance truck of the city theme, via vanilla MaintenanceVehicleSelectData.</summary>
+        private Entity ThemedRoadTruck()
+        {
+            m_MaintSelect.PreUpdate(this, m_CityConfig, m_MaintSelectQuery, Allocator.TempJob, out var h);
+            h.Complete();
+            var p = m_MaintSelect.SelectVehicle(ref m_Random, MaintenanceType.Road, MaintenanceType.None, float.MaxValue);
+            m_MaintSelect.PostUpdate(default);
+            return p;
         }
 
         private Entity CreateEngine(Entity station, Entity prefab, Entity target)
@@ -599,7 +700,8 @@ namespace RealisticEMS
                         Log.Debug($"fire_engine={e.Index} taking over call patient={fc.Patient.Index}");
                     }
                     if (fc.Engine != Entity.Null) continue;
-                    if (!em.HasComponent<FireRescueRequest>(fc.Request)) fc.Request = CreateRescueRequest(location); // dropped by vanilla: ask again
+                    // Dropped by vanilla (no engine free): ask again, every RetryFrames.
+                    if (!em.HasComponent<FireRescueRequest>(fc.Request) && now - fc.Asked >= RetryFrames) { fc.Request = CreateRescueRequest(location); fc.Asked = now; }
                 }
             }
             finally { if (engines.IsCreated) engines.Dispose(); }
@@ -845,7 +947,7 @@ namespace RealisticEMS
             if (em.HasBuffer<OwnedVehicle>(station))
                 foreach (var ov in em.GetBuffer<OwnedVehicle>(station, true))
                     if (em.HasComponent<Ambulance>(ov.m_Vehicle) && em.HasComponent<Car>(ov.m_Vehicle) && !NefDispatchSystem.IsNef(em, ov.m_Vehicle)) { prefab = em.GetComponentData<PrefabRef>(ov.m_Vehicle).m_Prefab; break; }
-            if (prefab == Entity.Null) prefab = First(m_AmbulancePrefabs, p => p != NefPrefabSystem.NefPrefab && em.GetComponentData<AmbulanceData>(p).m_PatientCapacity > 0);
+            if (prefab == Entity.Null) prefab = ThemedAmbulance(Game.Net.RoadTypes.Car);
             if (prefab == Entity.Null) { Log.Warn("standby: no ambulance prefab"); return Entity.Null; }
 
             using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
@@ -942,11 +1044,10 @@ namespace RealisticEMS
             var em = EntityManager;
             var station = police
                 ? Nearest(m_PoliceStations, at, s => (em.GetComponentData<PoliceStation>(s).m_Flags & PoliceStationFlags.HasAvailablePatrolCars) != 0, target)
-                : Nearest(m_FireStations, at, s => (em.GetComponentData<FireStation>(s).m_Flags & FireStationFlags.HasAvailableFireEngines) != 0, target);
-            // ponytail: first unlocked prefab, ignoring city theme; use Police/FireEngineSelectData if the look matters.
+                : Nearest(m_FireStations, at, s => (em.GetComponentData<FireStation>(s).m_Flags & FireStationFlags.HasAvailableFireEngines) != 0, target, FireStationCost);
             var prefab = police
-                ? First(m_PolicePrefabs, p => p != NefPrefabSystem.NefPrefab && (em.GetComponentData<PoliceCarData>(p).m_PurposeMask & PolicePurpose.Patrol) != 0)
-                : First(m_FirePrefabs, p => true);
+                ? ThemedPolice()
+                : ThemedEngine();
             if (station == Entity.Null || prefab == Entity.Null) { Log.Warn(police ? "police: no station with a free car" : "fire: no station with a free engine"); return Entity.Null; }
 
             using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
@@ -971,7 +1072,7 @@ namespace RealisticEMS
             var em = EntityManager;
             var depot = Nearest(m_MaintDepots, at, d => (em.GetComponentData<Game.Buildings.MaintenanceDepot>(d).m_Flags & MaintenanceDepotFlags.HasAvailableVehicles) != 0
                 && em.TryGetComponent<MaintenanceDepotData>(em.GetComponentData<PrefabRef>(d).m_Prefab, out var dd) && (dd.m_MaintenanceType & MaintenanceType.Road) != 0, target);
-            var prefab = First(m_MaintPrefabs, p => (em.GetComponentData<MaintenanceVehicleData>(p).m_MaintenanceType & MaintenanceType.Road) != 0);
+            var prefab = ThemedRoadTruck();
             if (depot == Entity.Null || prefab == Entity.Null) { Log.Warn("maint: no road depot with a free truck"); return Entity.Null; }
             using var created = new NativeArray<Entity>(1, Allocator.Temp);
             em.CreateEntity(em.GetComponentData<ObjectData>(prefab).m_Archetype, created);
@@ -1059,7 +1160,8 @@ namespace RealisticEMS
 
         // ponytail: straight-line distance and no per-station vehicle count; all cars may come from the same station.
         /// <param name="to">Where the vehicle goes: stations it cannot reach by road (island, RoadReachSystem) are skipped.</param>
-        private Entity Nearest(EntityQuery stations, float3 at, Func<Entity, bool> ok, Entity to = default)
+        /// <param name="extra">Extra metres per station (FireStationCost: volunteer turnout).</param>
+        private Entity Nearest(EntityQuery stations, float3 at, Func<Entity, bool> ok, Entity to = default, Func<Entity, float> extra = null)
         {
             var em = EntityManager;
             var reach = m_Reach;
@@ -1068,11 +1170,13 @@ namespace RealisticEMS
             foreach (var s in all)
             {
                 if (!ok(s) || to != Entity.Null && !reach.Connected(s, to)) continue;
-                float d = math.distance(at, em.GetComponentData<Transform>(s).m_Position);
+                float d = math.distance(at, em.GetComponentData<Transform>(s).m_Position) + (extra?.Invoke(s) ?? 0f);
                 if (d < bestDist) { bestDist = d; best = s; }
             }
             return best;
         }
+
+        private float FireStationCost(Entity station) => StationFleetSystem.TurnoutMetres(EntityManager, station, m_Sim.frameIndex);
 
         private static Entity First(EntityQuery prefabs, Func<Entity, bool> ok)
         {

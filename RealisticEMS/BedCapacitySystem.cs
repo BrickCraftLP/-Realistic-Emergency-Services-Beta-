@@ -32,7 +32,9 @@ namespace RealisticEMS
         /// <summary>Unscaled capacity of a prefab, for the UI.</summary>
         public int OriginalBeds(Entity prefab) => m_Original.TryGetValue(prefab, out var b) ? b : -1;
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             int percent = Mod.Setting.BedCapacityPercent;
             using var prefabs = m_Query.ToEntityArray(Allocator.Temp);

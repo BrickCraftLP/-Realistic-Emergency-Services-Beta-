@@ -8,16 +8,18 @@ namespace RealisticEMS
 {
     /// <summary>Options: tabs and groups below; within a group, options appear in declaration order.</summary>
     [FileLocation(nameof(RealisticEMS))]
-    [SettingsUITabOrder(Dispatch, Scene, Driving, General)]
-    [SettingsUIGroupOrder(Hospitals, Depots, Calls, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About)]
-    [SettingsUIShowGroupName(Hospitals, Depots, Calls, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About)]
+    [SettingsUITabOrder(Dispatch, Scene, Driving, General, Logs)]
+    [SettingsUIGroupOrder(Hospitals, Depots, Calls, Volunteer, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
+    [SettingsUIShowGroupName(Hospitals, Depots, Calls, Volunteer, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
     public class Setting : ModSetting
     {
         public const string Dispatch = "Dispatch", Scene = "Scene", Driving = "Driving", General = "General";
-        public const string Hospitals = "Hospitals", Depots = "Depots", Calls = "Calls";
+        public const string Hospitals = "Hospitals", Depots = "Depots", Calls = "Calls", Volunteer = "Volunteer";
         public const string Care = "Care", Doctor = "Doctor", Parking = "Parking";
         public const string WayAhead = "WayAhead", Lanes = "Lanes", Corridor = "Corridor", Siren = "Siren";
         public const string About = "About", Beta = "Beta";
+        /// <summary>Tab id is "&lt;page id&gt;.Logs" = "RealisticEMS.RealisticEMS.Setting.Logs"; crash.tsx selects it by that id.</summary>
+        public const string Logs = "Logs", Sharing = "Sharing", Logging = "Logging";
 
         public Setting(IMod mod) : base(mod) { SetDefaults(); } // ModSetting does not call it
 
@@ -86,6 +88,20 @@ namespace RealisticEMS
         [SettingsUIHidden] // TODO FirePlanSystem.cs missing: restore `set => FirePlanSystem.Requested = true;` and drop this line
         public bool PlanFireCoverage { set { } }
 
+        /// <summary>Game minutes a volunteer fire station needs before its vehicles leave (StationFleetSystem.Turnout), +-30%.</summary>
+        [SettingsUISection(Dispatch, Volunteer)]
+        [SettingsUISlider(min = 1, max = 15, step = 1)]
+        public int VolunteerTurnoutMinutes { get; set; }
+
+        /// <summary>Upkeep of a volunteer fire station in percent of the normal one (StationFleetSystem.Refund).</summary>
+        [SettingsUISection(Dispatch, Volunteer)]
+        [SettingsUISlider(min = 0, max = 100, step = 5, unit = "percentage")]
+        public int VolunteerUpkeepPercent { get; set; }
+
+        /// <summary>Volunteer fire stations sound the disaster warning siren on an alarm (StationSiren).</summary>
+        [SettingsUISection(Dispatch, Volunteer)]
+        public bool VolunteerSiren { get; set; }
+
         // ---- On scene ----
 
         /// <summary>Game minutes an ambulance cares for the patient on scene before loading. 0 = vanilla.</summary>
@@ -149,6 +165,14 @@ namespace RealisticEMS
         [SettingsUIHidden]
         public bool IntroSeen { get; set; }
 
+        /// <summary>Ambulances/helicopters based at map-edge outside connections may respond (OutsideEmsSystem). Default = vanilla.</summary>
+        [SettingsUIHidden]
+        public bool OutsideEms { get; set; }
+
+        /// <summary>Outside-connection hospitals may receive patients from ambulances and helicopters (HospitalSelectionSystem). Default = vanilla.</summary>
+        [SettingsUIHidden]
+        public bool OutsideHospitals { get; set; }
+
         /// <summary>Version whose "what's new" screen (UI/src/mods/news.tsx) was closed; empty = never.</summary>
         [SettingsUIHidden]
         public string LastSeenVersion { get; set; }
@@ -171,8 +195,31 @@ namespace RealisticEMS
         [SettingsUISection(General, About)]
         public string Version => typeof(Setting).Assembly.GetName().Version.ToString();
 
+        // ---- Errors & logs (the crash notification, crash.tsx, opens this tab) ----
+
+        /// <summary>Saved consent for SendReport; the description holds the privacy notice. Unticking revokes it.</summary>
+        // ponytail: plain bool, so a changed privacy notice won't re-ask; store a notice version here if the notice changes
+        [SettingsUISection(Logs, Sharing)]
+        public bool ReportConsent { get; set; }
+
+        /// <summary>Button: uploads the quick report to the developer (LogExport.Send). Disabled until ReportConsent is ticked.</summary>
+        [SettingsUISection(Logs, Sharing)]
+        [SettingsUIButton]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(ReportConsent), true)]
+        public bool SendReport { set => LogExport.Send(); }
+
+        /// <summary>Button: writes a filtered JSON report (LogExport.RunQuick).</summary>
+        [SettingsUISection(Logs, Sharing)]
+        [SettingsUIButton]
+        public bool ExportQuickReport { set => LogExport.RunQuick(); }
+
+        /// <summary>Button: copies the log into an export folder (LogExport).</summary>
+        [SettingsUISection(Logs, Sharing)]
+        [SettingsUIButton]
+        public bool ExportLog { set => LogExport.Run(); }
+
         /// <summary>Most verbose level written to Logs/RealisticEMS.log (see Log).</summary>
-        [SettingsUISection(General, About)]
+        [SettingsUISection(Logs, Logging)]
         public LogLevel LogLevel
         {
             get => Log.MaxLevel;
@@ -180,18 +227,13 @@ namespace RealisticEMS
         }
 
         /// <summary>RUST_LOG-style per-module overrides, e.g. "helicopter=trace,driving=debug" (see Log.Filter).</summary>
-        [SettingsUISection(General, About)]
+        [SettingsUISection(Logs, Logging)]
         [SettingsUITextInput]
         public string LogFilter
         {
             get => Log.Filter;
             set => Log.Filter = value;
         }
-
-        /// <summary>Button: copies the log into an export folder (LogExport).</summary>
-        [SettingsUISection(General, About)]
-        [SettingsUIButton]
-        public bool ExportLog { set => LogExport.Run(); }
 
         /// <summary>Unlocks the Debug page in the dispatch window (DispatchUISystem.DebugUnlocked).</summary>
         [SettingsUISection(General, About)]
@@ -202,6 +244,8 @@ namespace RealisticEMS
         public override void SetDefaults()
         {
             RejectFullHospitals = true;
+            OutsideEms = true;
+            OutsideHospitals = true;
             AvailableOnlyAtDepot = true;
             OnlyDepotsDispatch = true;
             ShowUnitNames = true;
@@ -230,6 +274,9 @@ namespace RealisticEMS
             DepotAmbulances = 10;
             FireStationAmbulances = false;
             FireStationAmbulanceDefault = 1;
+            VolunteerTurnoutMinutes = 5;
+            VolunteerUpkeepPercent = 25;
+            VolunteerSiren = true;
             BedCapacityPercent = 25;
             EnableMap3dPro = false;
             Map3dQuality = 0;
@@ -276,9 +323,13 @@ namespace RealisticEMS
             Tab(Setting.Scene, "Am Einsatzort", "On scene");
             Tab(Setting.Driving, "Einsatzfahrt", "Emergency driving");
             Tab(Setting.General, "Allgemein", "General");
+            Tab(Setting.Logs, "Fehler & Protokoll", "Errors & logs");
+            Group(Setting.Sharing, "Protokoll an Entwickler senden", "Share logs with the developer");
+            Group(Setting.Logging, "Protokollierung", "Logging");
             Group(Setting.Hospitals, "Spitäler", "Hospitals");
             Group(Setting.Depots, "Rettungswachen", "Ambulance depots");
             Group(Setting.Calls, "Einsätze", "Calls");
+            Group(Setting.Volunteer, "Freiwillige Feuerwehr", "Volunteer fire brigade");
             Group(Setting.Care, "Versorgung", "Care");
             Group(Setting.Doctor, "Notarzt (NEF)", "Emergency doctor");
             Group(Setting.Parking, "Parken", "Parking");
@@ -388,9 +439,32 @@ namespace RealisticEMS
             d[m_Setting.GetEnumValueLocaleID(LogLevel.Info)] = "Info";
             d[m_Setting.GetEnumValueLocaleID(LogLevel.Debug)] = "Debug";
             d[m_Setting.GetEnumValueLocaleID(LogLevel.Trace)] = "Trace";
-            Opt(nameof(Setting.ExportLog), "Protokoll exportieren", "Export log",
-                "Kopiert das Protokoll mit SHA-256-Hash in einen Ordner unter Logs/, damit es sich leicht an einen Fehlerbericht anhängen lässt.",
-                "Copies the log with a SHA-256 hash into a folder under Logs/, ready to attach to a bug report.");
+            Opt(nameof(Setting.ExportLog), "Vollständiges Protokoll exportieren", "Export full log",
+                "Kopiert das ganze Protokoll mit SHA-256-Hash in einen Ordner unter Logs/, damit es sich leicht an einen Fehlerbericht anhängen lässt.",
+                "Copies the whole log with a SHA-256 hash into a folder under Logs/, ready to attach to a bug report.");
+            Opt(nameof(Setting.ExportQuickReport), "Kurzbericht exportieren", "Export quick report",
+                "Schreibt eine kleine JSON-Datei nach Logs/: nur Warnungen und Fehler, gleiche Meldungen zusammengefasst (Anzahl, erstes/letztes Auftreten, Beispiele), dazu die letzten 20 Zeilen und die Anzahl der anderen Code-Mods und Mods, die in den Fehlern auftauchen (Name, Version, Ladestatus).",
+                "Writes a small JSON file to Logs/: only warnings and errors, repeated messages grouped (count, first/last time, samples), plus the last 20 lines and the number of other code mods and the mods that show up in the errors (name, version, load state).");
+            Opt(nameof(Setting.SendReport), "Bericht an Entwickler senden", "Send report to developer",
+                "Lädt den Kurzbericht über ein Google-Formular hoch. Ordnerpfade werden vorher entfernt. Das Ergebnis steht im Protokoll.",
+                "Uploads the quick report through a Google Form. Folder paths are removed first. The result is written to the log.");
+            Opt(nameof(Setting.ReportConsent), "Ich stimme dem Senden von Berichten zu", "I agree to sending reports",
+                "Nötig für 'Bericht an Entwickler senden'. Freiwillig, jederzeit widerrufbar durch Abwählen. Gesendet wird nur beim Klick auf den Button, nur zur Fehlersuche: " +
+                "Mod-Version, Zeitpunkt (UTC), Protokoll-Stufe und -Filter, Zeilenanzahl je Stufe, Warnungen und Fehler aus RealisticEMS.log (zusammengefasst, bis zu 3 Beispiele mit Stacktrace), die letzten 20 Zeilen dieser Datei, " +
+                "und die Anzahl der anderen Code-Mods; Mods, die in den Fehlern zusammen mit dieser Mod auftauchen, nur wenn du im Dialog vor dem Senden zustimmst (Name, Version, Ladestatus, Ladefehler), sowie bis zu 3 Screenshots, die du selbst auswählst (verkleinert). " +
+                "Die Protokollzeilen können Spieldaten enthalten (Objekt-IDs, Prefab-Namen, Positionen). " +
+                "Nicht gesendet: Name, E-Mail, Steam-/Paradox-Konto, Geräte-ID, Spielstände, Einstellungen, andere Protokolle; Namen anderer Mods ohne deine Zustimmung; Ordnerpfade werden entfernt, nur Dateinamen bleiben. " +
+                "Berichte sind anonym: Sie enthalten nichts, womit sie dir oder deinem PC zugeordnet werden können, und können daher auch nicht einzeln gelöscht werden. " +
+                "Übertragung über Google Forms; Google verarbeitet dabei deine IP-Adresse (Google-Datenschutzerklärung), sie wird nicht an den Entwickler weitergegeben. " +
+                "Berichte können mit KI-Diensten (Anthropic, OpenAI, Google, auch in den USA) ausgewertet werden und werden nach spätestens 12 Monaten gelöscht.",
+                "Required for 'Send report to developer'. Voluntary, revoke any time by unticking. Data is only sent when you click the button, and only to fix bugs: " +
+                "mod version, time (UTC), log level and filter, line count per level, warnings and errors from RealisticEMS.log (grouped, up to 3 samples with stack trace), the last 20 lines of that file, " +
+                "and the number of other code mods; mods that show up in the errors together with this mod only if you agree in the dialog before sending (name, version, load state, load error), plus up to 3 screenshots you pick yourself (shrunk). " +
+                "Log lines may contain game data (object IDs, prefab names, positions). " +
+                "Not sent: name, email, Steam/Paradox account, device ID, save games, settings, other logs; names of other mods without your approval; folder paths are removed, only file names remain. " +
+                "Reports are anonymous: they contain nothing that links them to you or your PC, so they also cannot be deleted individually. " +
+                "Sent through Google Forms; Google processes your IP address (Google Privacy Policy), it is not passed on to the developer. " +
+                "Reports may be analysed with AI services (Anthropic, OpenAI, Google, including in the USA) and are deleted after 12 months at the latest.");
             Opt(nameof(Setting.DebugPassword), "Debug-Passwort", "Debug password",
                 "Schaltet die Debug-Seite in der Leitstelle frei.", "Unlocks the Debug page in the dispatch window.");
             Opt(nameof(Setting.DepotAmbulances), "RTW pro Wache", "Ambulances per depot",
@@ -402,6 +476,15 @@ namespace RealisticEMS
             Opt(nameof(Setting.FireStationAmbulanceDefault), "RTW pro Feuerwache (Standard)", "Ambulances per fire station (default)",
                 "Für Feuerwachen, deren Regler nicht verstellt wurde. Höchstens so viele, wie die Wache Löschfahrzeuge hat.",
                 "For fire stations whose slider was not changed. At most as many as the station has fire engine slots.");
+            Opt(nameof(Setting.VolunteerTurnoutMinutes), "Ausrückzeit (Spielminuten)", "Turnout time (game minutes)",
+                "Im Gebäudemenü einer Feuerwache machst du sie zur Freiwilligen Feuerwehr. Bei einem Alarm kommen die Freiwilligen erst zur Wache: Die Löschfahrzeuge rücken nach etwa dieser Zeit aus (±30%). RTW der Wache sind hauptamtlich besetzt und rücken sofort aus.",
+                "In a fire station's building panel you can make it a volunteer station. On an alarm the volunteers first come to the station: its fire engines leave after about this time (±30%). The station's ambulances have paid crews and leave at once.");
+            Opt(nameof(Setting.VolunteerUpkeepPercent), "Unterhalt Freiwillige Feuerwehr", "Volunteer station upkeep",
+                "Kosten einer Freiwilligen Feuerwehr im Vergleich zu einer Berufsfeuerwehr (Unterhalt und Löhne). RTW sind hauptamtlich: Ihr Anteil an den Fahrzeugplätzen kostet den vollen Preis. Der Rest wird laufend gutgeschrieben; das Budget-Fenster zeigt weiter die vollen Kosten.",
+                "Cost of a volunteer station compared with a professional one (upkeep and wages). Ambulances have paid crews: their share of the vehicle slots costs full price. The rest is paid back continuously; the budget panel still shows the full cost.");
+            Opt(nameof(Setting.VolunteerSiren), "Sirene bei Alarm", "Siren on alarm",
+                "Die Freiwillige Feuerwehr wird mit der Sirene auf dem Dach alarmiert (Klang der Katastrophen-Frühwarnung).",
+                "Volunteer stations sound the siren on the roof on an alarm (the disaster warning sound).");
             return d;
         }
 

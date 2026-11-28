@@ -87,7 +87,9 @@ namespace RealisticEMS
         /// <summary>Vehicle -> had Warning set before we masked it.</summary>
         public static readonly Dictionary<Entity, bool> Masked = new Dictionary<Entity, bool>();
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var quiet = EmergencyLaneSystem.Quiet;
             if (quiet.Count == 0) return;
@@ -107,7 +109,9 @@ namespace RealisticEMS
     /// <summary>PreCulling, after EffectControlSystem: gives the masked vehicles their Emergency flag back.</summary>
     public partial class SirenRestoreSystem : GameSystemBase
     {
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var masked = SirenMuteSystem.Masked;
             if (masked.Count == 0) return;

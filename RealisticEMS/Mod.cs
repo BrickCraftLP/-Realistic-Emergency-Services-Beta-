@@ -11,7 +11,7 @@ namespace RealisticEMS
         public static Setting Setting;
 
         /// <summary>Shown in the "what's new" screen; keep in sync with ModVersion in Properties/PublishConfiguration.xml and the newest entry in UI/src/mods/news.tsx.</summary>
-        public const string Version = "26.0.3b";
+        public const string Version = "26.0.4b";
 
         /// <summary>German texts when the game runs in German, English otherwise.</summary>
         public static bool German => GameManager.instance?.localizationManager?.activeLocaleId?.StartsWith("de") == true;
@@ -23,7 +23,9 @@ namespace RealisticEMS
             Setting.RegisterInOptionsUI();
             GameManager.instance.localizationManager.AddSource("en-US", new Locale(Setting, false));
             GameManager.instance.localizationManager.AddSource("de-DE", new Locale(Setting, true));
-            AssetDatabase.global.LoadSettings(nameof(RealisticEMS), Setting, new Setting(this));
+            // No default object: CS2 then writes every option, not only the ones that differ from the defaults
+            // (a diff-only file loses unchanged choices whenever a default changes in a later version).
+            AssetDatabase.global.LoadSettings(nameof(RealisticEMS), Setting);
 
             // Both run after the vanilla systems whose output they correct, every simulation frame.
             updateSystem.UpdateAfter<HospitalSelectionSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
@@ -32,6 +34,7 @@ namespace RealisticEMS
             updateSystem.UpdateAfter<HospitalRehideSystem, HealthProblemSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<AmbulanceReturnSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<DepotOnlyDispatchSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<OutsideEmsSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<StationFleetSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<UnitNamingSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<AmbulanceStuckGuardSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation); // before it deletes stuck ambulances
@@ -54,6 +57,7 @@ namespace RealisticEMS
             updateSystem.UpdateBefore<FireSpreadBlockSystem, Game.Events.IgniteSystem>(SystemUpdatePhase.Modification4); // no spread once engines work
             updateSystem.UpdateAfter<PatientKeepSystem, DeathCheckSystem>(SystemUpdatePhase.GameSimulation); // undo vanilla recovery the same frame
             updateSystem.UpdateAfter<SidewalkParkingSystem, OnSceneCareSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAt<ParkedClickSystem>(SystemUpdatePhase.ModificationEnd); // parked-aside units stay clickable
             updateSystem.UpdateBefore<CrewHoldLateSystem, ResidentAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<BedCapacitySystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<CallVolumeSystem, Game.Events.AddHealthProblemSystem>(SystemUpdatePhase.GameSimulation); // sees new health events before they are applied
@@ -70,6 +74,8 @@ namespace RealisticEMS
             updateSystem.UpdateBefore<DepotPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             updateSystem.UpdateBefore<AmbulanceStationPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             Log.SelfCheck();
+            Guard.SelfCheck();
+            LogExport.SelfCheck();
             Log.Info($"loaded version={Version} log_level={Log.MaxLevel}");
         }
 

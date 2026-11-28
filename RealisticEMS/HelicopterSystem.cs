@@ -56,7 +56,7 @@ namespace RealisticEMS
         private readonly List<(Entity site, float3 pos)> m_Sites = new List<(Entity, float3)>();
         private uint m_SitesAt = uint.MaxValue;
 
-        private EntityQuery m_Ambulances, m_Hospitals, m_HeliBases, m_MedHelis, m_Parks, m_HeliPrefabs, m_NetChanges, m_Clutter;
+        private EntityQuery m_Ambulances, m_Hospitals, m_HeliBases, m_MedHelis, m_Parks, m_NetChanges, m_Clutter;
         private TerrainSystem m_Terrain;
         private int m_BasesSeen; // hospitals with any helicopter slot, from the last NearestHeliBase (debug message)
         private PrefabSystem m_Prefabs;
@@ -123,8 +123,6 @@ namespace RealisticEMS
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Parks = GetEntityQuery(ComponentType.ReadOnly<Game.Buildings.Park>(), ComponentType.ReadOnly<Transform>(), ComponentType.ReadOnly<PrefabRef>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-            m_HeliPrefabs = GetEntityQuery(ComponentType.ReadOnly<AmbulanceData>(), ComponentType.ReadOnly<HelicopterData>(), ComponentType.ReadOnly<ObjectData>(),
-                ComponentType.ReadOnly<PrefabData>(), ComponentType.Exclude<Locked>());
             m_Terrain = World.GetOrCreateSystemManaged<TerrainSystem>();
             // Trees and static props (benches, lamps, goals...) block a landing spot; buildings do not (the park itself).
             m_Clutter = GetEntityQuery(new EntityQueryDesc
@@ -151,7 +149,9 @@ namespace RealisticEMS
             HeliPatients.Clear(); DoctorByPatient.Clear(); HandedOver.Clear();
         }
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             uint now = m_Sim.frameIndex;
             if (m_Restore) { m_Restore = false; RedirectOrphanedHandovers(); }
@@ -350,7 +350,7 @@ namespace RealisticEMS
             Entity best = Entity.Null; float bestScore = float.MaxValue;
             foreach (var h in hospitals)
             {
-                if (h == exclude) continue;
+                if (h == exclude || !Mod.Setting.OutsideHospitals && HospitalSelectionSystem.IsOutside(em, h)) continue;
                 var tier = TierOf(h, max);
                 if (tier == Tier.None || traumaOnly && tier != Tier.Trauma) continue;
                 float score = math.distance(at, em.GetComponentData<Transform>(h).m_Position);
@@ -390,6 +390,7 @@ namespace RealisticEMS
             foreach (var h in candidates)
             {
                 // With upgrades (the helipad is often one), or the helicopters it actually owns.
+                if (!Mod.Setting.OutsideEms && HospitalSelectionSystem.IsOutside(em, h)) continue;
                 int slots = math.max(StationFleetSystem.HeliSlots(em, h), owned.TryGetValue(h, out var own) ? own : 0);
                 if (slots > 0) m_BasesSeen++;
                 if (slots <= 0 || (busy.TryGetValue(h, out var used) ? used : 0) >= slots) continue;
@@ -463,10 +464,8 @@ namespace RealisticEMS
         private Entity Spawn(Entity heliBase, Entity target)
         {
             var em = EntityManager;
-            using var prefabs = m_HeliPrefabs.ToEntityArray(Allocator.Temp);
-            if (prefabs.Length == 0) { Log.Warn("no medical helicopter prefab unlocked"); return Entity.Null; }
-            // ponytail: first unlocked prefab, ignoring city theme (same as police in ResponderDispatchSystem).
-            var prefab = prefabs[0];
+            var prefab = m_Responders.ThemedAmbulance(Game.Net.RoadTypes.Helicopter); // city theme (EU/NA)
+            if (prefab == Entity.Null) { Log.Warn("no medical helicopter prefab unlocked"); return Entity.Null; }
             using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
             em.CreateEntity(em.GetComponentData<ObjectData>(prefab).m_Archetype, created);
             var e = created[0];

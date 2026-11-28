@@ -81,6 +81,7 @@ namespace RealisticEMS
         private string StatusOf(Entity e)
         {
             var em = EntityManager;
+            if (StationFleetSystem.Alerted(em, e)) return "alarmiert"; // volunteer station: crew not there yet
             if (ResponderDispatchSystem.Standby.Contains(e)) return ResponderDispatchSystem.HeldAt.ContainsKey(e) ? "am Einsatzort" : "Anfahrt";
             if (m_Responders.IsCordon(e)) return ResponderDispatchSystem.HeldAt.ContainsKey(e) ? Mod.T("Strassensperre", "Road block") : Mod.T("Anfahrt Sperre", "En route to road block");
             bool parked = em.HasComponent<ParkedCar>(e);
@@ -157,7 +158,9 @@ namespace RealisticEMS
 
         private string m_FireCode, m_FireLevel;
 
-        protected override void OnUpdate()
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
         {
             var em = EntityManager;
             m_FireCode = null;
@@ -184,7 +187,9 @@ namespace RealisticEMS
             if (location != Entity.Null)
             {
                 using var cars = m_Responders2.ToEntityArray(Allocator.Temp);
-                foreach (var c in cars) if (!units.Contains(c) && em.GetComponentData<Target>(c).m_Target == location) units.Add(c);
+                foreach (var c in cars)
+                    if (!units.Contains(c) && em.GetComponentData<Target>(c).m_Target == location
+                        && !(em.TryGetComponent<PoliceCar>(c, out var pc) && (pc.m_State & PoliceCarFlags.Returning) != 0)) units.Add(c);
             }
             if (!units.Contains(selectedEntity)) units.Add(selectedEntity);
 
