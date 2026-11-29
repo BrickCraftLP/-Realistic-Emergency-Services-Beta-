@@ -26,6 +26,7 @@ namespace RealisticEMS
         private EntityQuery m_Ambulances;
         private SimulationSystem m_Sim;
         private UnitNamingSystem m_Units;
+        private ResponderDispatchSystem m_Responders;
 
         /// <summary>Game frames of a call's milestones (0 = not yet). Read by CallInfoSection.</summary>
         public bool TryGetTimes(Entity patient, out uint dispatch, out uint arrive, out uint nefArrive, out uint start, out uint transport)
@@ -40,9 +41,19 @@ namespace RealisticEMS
         /// <summary>An ambulance is on its way to or caring for this patient (not yet transporting).</summary>
         public bool Awaited(Entity patient) => m_Care.TryGetValue(patient, out var c) && c.Transport == 0;
 
+        /// <summary>A doctor (NEF or heli) was on scene with this patient. Kept until the patient is delivered.</summary>
+        public bool DoctorAttended(Entity patient) => m_Care.TryGetValue(patient, out var c) && c.NefArrive != 0;
+
         /// <summary>Arrived at the call location, the same test AmbulanceAISystem uses (end of path OR curb parking spot).</summary>
         public static bool OnScene(EntityManager em, Entity vehicle)
         {
+            // Helicopter landed at the call itself (closed road at a crash): held there by HelicopterSystem.
+            if (em.HasComponent<Helicopter>(vehicle))
+            {
+                var t = em.HasComponent<Game.Common.Target>(vehicle) ? em.GetComponentData<Game.Common.Target>(vehicle).m_Target : Entity.Null;
+                return em.HasComponent<Game.Objects.TripSource>(vehicle) && em.HasComponent<Game.Objects.Transform>(t)
+                    && math.distance(em.GetComponentData<Game.Objects.Transform>(t).m_Position.xz, em.GetComponentData<Game.Objects.Transform>(vehicle).m_Position.xz) < 150f;
+            }
             if (!em.HasComponent<CarCurrentLane>(vehicle) || !em.HasComponent<PathOwner>(vehicle)) return false;
             var lane = em.GetComponentData<CarCurrentLane>(vehicle);
             var pathOwner = em.GetComponentData<PathOwner>(vehicle);
@@ -112,6 +123,7 @@ namespace RealisticEMS
             m_HealthcareParams = GetEntityQuery(ComponentType.ReadOnly<Game.Prefabs.HealthcareParameterData>());
             m_Sim = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
+            m_Responders = World.GetOrCreateSystemManaged<ResponderDispatchSystem>();
             m_Ambulances = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<PathOwner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
         }
 
@@ -130,7 +142,7 @@ namespace RealisticEMS
             var em = EntityManager;
             uint now = m_Sim.frameIndex;
             uint care = (uint)(Mod.Setting.OnSceneMinutes * FramesPerGameMinute);
-            uint maxWait = Mod.Setting.EnableNef || Mod.Setting.EnableHelicopter ? (uint)(Mod.Setting.NefMaxWaitMinutes * FramesPerGameMinute) : 0;
+            uint maxWait = Mod.Setting.EnableNef ? (uint)(Mod.Setting.NefMaxWaitMinutes * FramesPerGameMinute) : 0;
             uint cap = care + maxWait + (uint)(10 * FramesPerGameMinute);
             var held = new HashSet<Entity>();
             var quiet = new HashSet<Entity>(); // on scene during care: lights on, siren off
@@ -156,7 +168,8 @@ namespace RealisticEMS
                 if (!m_Care.TryGetValue(p, out var c)) m_Care[p] = c = new Care { Dispatch = now };
                 if (nefInvolved && c.NefArrive == 0 && nef != Entity.Null && em.Exists(nef) && OnScene(em, nef)) c.NefArrive = now;
                 if (c.Arrive == 0 && now - c.Dispatch > EnRouteCap && em.HasComponent<Car>(rtw) && !OnScene(em, rtw)) { Recall(rtw, a); continue; }
-                if (care == 0 && !nefInvolved) continue;
+                bool doorShut = !m_Responders.DoorOpen(p, a.m_TargetLocation); // locked door: no care until police and fire are there
+                if (care == 0 && !nefInvolved && !doorShut) continue;
                 // Held already on the way: the patient boards in the first frame AtTarget is visible.
                 if (!OnScene(em, rtw)) { held.Add(rtw); continue; }
 
@@ -164,12 +177,12 @@ namespace RealisticEMS
                 if (c.Arrive == 0)
                 {
                     c.Arrive = now;
-                    if (!nefInvolved) c.Start = now;
-                    Log.Debug($"unit={unit} on scene, {(nefInvolved ? "waiting for doctor car" : $"treating patient minutes={Mod.Setting.OnSceneMinutes}")}");
+                    if (!nefInvolved && !doorShut) c.Start = now;
+                    Log.Debug($"unit={unit} on scene, {(doorShut ? "door locked, waiting for police and fire" : nefInvolved ? "waiting for doctor car" : $"treating patient minutes={Mod.Setting.OnSceneMinutes}")}");
                 }
-                else if (c.Start == 0 && !nefInvolved) c.Start = now; // NEF mission ended: start alone
+                else if (c.Start == 0 && !nefInvolved && !doorShut) c.Start = now; // NEF mission ended: start alone
                 ClearWaitIcon(p);
-                if (c.Start == 0 && nefInvolved)
+                if (c.Start == 0 && nefInvolved && !doorShut)
                 {
                     bool nefOnScene = nef != Entity.Null && em.Exists(nef) && OnScene(em, nef)
                         && (!em.HasComponent<Ambulance>(nef) || (em.GetComponentData<Ambulance>(nef).m_State & (AmbulanceFlags.Transporting | AmbulanceFlags.Returning)) == 0);
@@ -178,7 +191,8 @@ namespace RealisticEMS
                 }
 
                 bool hold = c.Start == 0 || now - c.Start < care;
-                if (hold && now - c.Arrive > cap) { hold = false; Log.Warn($"unit={unit} exceeded max on-scene time, loading patient"); }
+                // ponytail: fixed +30 min wait for police/fire at a locked door, then the ambulance goes on without them.
+                if (hold && now - c.Arrive > cap + (doorShut ? (uint)(30 * FramesPerGameMinute) : 0)) { hold = false; Log.Warn($"unit={unit} exceeded max on-scene time, loading patient"); }
                 if (hold)
                 {
                     held.Add(rtw);

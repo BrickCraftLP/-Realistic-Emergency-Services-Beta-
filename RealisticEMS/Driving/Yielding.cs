@@ -119,7 +119,7 @@ namespace RealisticEMS
                     release = along > 0f ? frames > HiddenFrames : -along > VehicleLength(ev) * 0.5f + HoldBehind;
                 }
                 if (release && !gone && frames < HoldMaxFrames && ConvoyComing(car)) release = false;
-                if (release) m_Held.Remove(car);
+                if (release) { m_Held.Remove(car); m_ParkAside.Remove(car); }
                 else { Freeze(car); m_Held[car] = (ev, frames + 1); }
             }
         }

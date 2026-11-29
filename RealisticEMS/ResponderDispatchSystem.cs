@@ -1,4 +1,4 @@
-using Colossal.Entities;
+﻿using Colossal.Entities;
 using Game;
 using Game.Buildings;
 using Game.Citizens;
@@ -60,12 +60,15 @@ namespace RealisticEMS
         /// building burns. Kept until the vehicle is gone, so NefDispatchSystem leaves a released NEF alone on its way home.
         /// </summary>
         public static readonly HashSet<Entity> Standby = new HashSet<Entity>();
+        /// <summary>Fire building -> standby units gone (deleted or parked) before they ever arrived: no route to the
+        /// staging address. FireAlarmSystem stops re-sending after a few, else it spawns one every retry for ever.</summary>
+        public static readonly Dictionary<Entity, int> StandbyLost = new Dictionary<Entity, int>();
         private UnitNamingSystem m_Units;
         private Random m_Random = new Random(0x9011);
         private readonly HashSet<Entity> m_Handled = new HashSet<Entity>(); // patients already decided
         /// <summary>Code of each decided call (patient -> code), so the UI can show it on police/fire rows.</summary>
         public static readonly Dictionary<Entity, AmpdsCode> CodeByPatient = new Dictionary<Entity, AmpdsCode>();
-        private class Call { public Entity Patient, Location, Post, CordonEdge, CordonNode, Take, TakeAt; public uint Since, Spawned, Cap; public bool Held, Done, Vanilla, Maint, Retasked; public PolicePurpose OrigPurpose; public float3 Detour, CrashAt, CrashDir; public float Behind; public Entity Stand => Post != Entity.Null ? Post : Location; } // Cap: fire scene hold ceiling (frames), 0 = default. Post: fire cordon address the car stands at // Vanilla: a station's own vehicle, never deleted by us
+        private class Call { public Entity Patient, Location, Post, CordonEdge, CordonNode, Take, TakeAt; public uint Since, Spawned, Cap; public bool Held, Done, Vanilla, Maint, Retasked, IsStandby; public PolicePurpose OrigPurpose; public float3 Detour, CrashAt, CrashDir; public float Behind; public Entity Stand => Post != Entity.Null ? Post : Location; } // Cap: fire scene hold ceiling (frames), 0 = default. Post: fire cordon address the car stands at // Vanilla: a station's own vehicle, never deleted by us
         // ponytail: fixed safety cap on live police/fire cars, only reached when calls pile up; normal play stays far below.
         private const int MaxCars = 40;
         private readonly Dictionary<Entity, Call> m_Cars = new Dictionary<Entity, Call>();
@@ -101,6 +104,21 @@ namespace RealisticEMS
         {
             foreach (var kv in m_Cars) if (kv.Value.Patient == patient && !kv.Value.Done) yield return kv.Key;
             foreach (var kv in m_Linked) if (kv.Value == patient) yield return kv.Key;
+        }
+
+        /// <summary>A locked door is opened once a police car and a fire engine of the call stand on scene; other calls are always open.</summary>
+        public bool DoorOpen(Entity patient, Entity location)
+        {
+            if (!LockedDoor.Contains(patient)) return true;
+            bool police = false, fire = false;
+            foreach (var kv in m_Cars)
+            {
+                var c = kv.Value;
+                if (!c.Held || c.Done || c.Maint || c.Patient == Entity.Null || c.Location != location) continue;
+                if (EntityManager.HasComponent<Game.Vehicles.PoliceCar>(kv.Key)) police = true;
+                else if (EntityManager.HasComponent<FireEngine>(kv.Key)) fire = true;
+            }
+            return police && fire;
         }
 
         /// <summary>Our police cars still on a patient call at this address.</summary>
@@ -155,7 +173,7 @@ namespace RealisticEMS
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_Handled.Clear(); m_StreetFireRetry.Clear(); CodeByPatient.Clear(); m_Cars.Clear(); LockedDoor.Clear(); HeldAt.Clear(); ForceLocked.Clear(); Standby.Clear(); FireEngines.Clear();
+            m_Handled.Clear(); m_StreetFireRetry.Clear(); CodeByPatient.Clear(); m_Cars.Clear(); LockedDoor.Clear(); HeldAt.Clear(); ForceLocked.Clear(); Standby.Clear(); StandbyLost.Clear(); FireEngines.Clear();
             m_FireCalls.Clear(); m_Linked.Clear(); m_LeftoversChecked = false; m_Restore = true;
         }
 
@@ -253,6 +271,7 @@ namespace RealisticEMS
             }
             LockedDoor.IntersectWith(active); // call over
             Standby.RemoveWhere(v => !em.Exists(v) || em.HasComponent<Deleted>(v));
+            foreach (var b in new List<Entity>(StandbyLost.Keys)) if (!em.Exists(b) || !em.HasComponent<OnFire>(b)) StandbyLost.Remove(b); // fire over
             EngineLights();
             m_Handled.RemoveWhere(p => !em.Exists(p)); // patient gone for good: nothing to remember
             foreach (var p in new List<Entity>(CodeByPatient.Keys)) if (!em.Exists(p)) CodeByPatient.Remove(p);
@@ -267,8 +286,14 @@ namespace RealisticEMS
                 var call = m_Cars[car];
                 try
                 {
-                    if (!em.Exists(car) || em.HasComponent<Deleted>(car)) { m_Cars.Remove(car); HeldAt.Remove(car); continue; }
-                    if (em.HasComponent<ParkedCar>(car)) { if (!call.Vanilla) em.AddComponent<Deleted>(car); m_Cars.Remove(car); continue; }
+                    bool gone = !em.Exists(car) || em.HasComponent<Deleted>(car), parked = !gone && em.HasComponent<ParkedCar>(car);
+                    if ((gone || parked) && call.IsStandby && !call.Held && call.Take == Entity.Null)
+                    {
+                        StandbyLost[call.Location] = (StandbyLost.TryGetValue(call.Location, out var lost) ? lost : 0) + 1;
+                        Log.Warn($"standby {Name(car)}={car.Index} {(gone ? "deleted" : "parked")} before reaching staging={call.Post.Index} fire={call.Location.Index} lost={StandbyLost[call.Location]}");
+                    }
+                    if (gone) { m_Cars.Remove(car); HeldAt.Remove(car); continue; }
+                    if (parked) { if (!call.Vanilla) em.AddComponent<Deleted>(car); m_Cars.Remove(car); continue; }
                     // Safety net: never arrived, or never got home (no route, stuck in traffic). Only on the road, never held.
                     // Sent home the vanilla way and let go; never deleted while on the road (Deleted on a driving car
                     // crashed the game natively, 2026-11-25).
@@ -506,14 +531,22 @@ namespace RealisticEMS
         /// </summary>
         /// Each car drives to its post (a cordon address, Entity.Null = the building itself).
         /// A post with a junction is a cordon car: it stands across the lanes from that junction into the street (Cordon).
-        public void DispatchPoliceToFire(Entity building, IList<(Entity post, Entity edge, Entity node)> posts, uint holdFrames)
+        /// Posts that already have a car (on its way or standing) are skipped, so FireAlarmSystem can call it again
+        /// until every road block is manned (no free car at the first alarm, a car lost on the way). Returns cars sent.
+        public int DispatchPoliceToFire(Entity building, IList<(Entity post, Entity edge, Entity node)> posts, uint holdFrames)
         {
+            int sent = 0;
             foreach (var p in posts)
             {
+                bool manned = false;
+                foreach (var c in m_Cars.Values) manned |= !c.Done && c.Patient == Entity.Null && c.Location == building && c.CordonNode == p.node && c.CordonEdge == p.edge;
+                if (manned) continue;
                 var call = Spawn(Entity.Null, building, true, p.post);
-                if (call == null) break; // no station / cap reached
+                if (call == null) break; // no station / cap reached: retried by FireAlarmSystem
                 call.Cap = holdFrames; call.CordonEdge = p.edge; call.CordonNode = p.node;
+                sent++;
             }
+            return sent;
         }
 
         /// <summary>Police sent to a burning building by FireAlarmSystem (cordon and scene). Read by CallInfoSection.</summary>
@@ -929,7 +962,7 @@ namespace RealisticEMS
                 bool isNef = i >= rtw;
                 var e = isNef ? m_Nef.SpawnStandby(staging) : CreateAmbulance(at, staging);
                 if (e == Entity.Null) continue;
-                m_Cars[e] = new Call { Patient = Entity.Null, Location = building, Post = staging, Spawned = m_Sim.frameIndex, Cap = holdFrames };
+                m_Cars[e] = new Call { Patient = Entity.Null, Location = building, Post = staging, Spawned = m_Sim.frameIndex, Cap = holdFrames, IsStandby = true };
                 Standby.Add(e);
                 if (isNef) sentNef++; else sentRtw++;
             }
@@ -941,7 +974,9 @@ namespace RealisticEMS
         private Entity CreateAmbulance(float3 at, Entity target)
         {
             var em = EntityManager;
-            var station = Nearest(m_AmbulanceSources, at, s => (em.GetComponentData<Game.Buildings.Hospital>(s).m_Flags & HospitalFlags.HasAvailableAmbulances) != 0, target);
+            bool outsideOk = Mod.Setting.OutsideEms; // off = own units only: never a map-edge connection, whatever its flags say this frame
+            var station = Nearest(m_AmbulanceSources, at, s => (em.GetComponentData<Game.Buildings.Hospital>(s).m_Flags & HospitalFlags.HasAvailableAmbulances) != 0
+                && (outsideOk || !HospitalSelectionSystem.IsOutside(em, s)), target);
             if (station == Entity.Null) { Log.Debug("standby: no depot/hospital with a free ambulance"); return Entity.Null; } // Debug: retried every RescueRetry
             Entity prefab = Entity.Null;
             if (em.HasBuffer<OwnedVehicle>(station))

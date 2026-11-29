@@ -27,7 +27,11 @@ namespace RealisticEMS
     ///  - Patient flight: when no suitable hospital is reachable by road fast enough (island, clinic without trauma
     ///    care, long drive or heavy traffic), the ambulance brings the patient to the field and hands over; the heli flies to a trauma
     ///    hospital. That ambulance is available again one game minute after the heli lifts off.
-    ///  - Landing sites: flat parks with no trees/props within 10 m of the centre; sports fields preferred.
+    ///  - Landing sites: flat parks with no trees/props within 10 m of the centre; sports fields preferred. At a crash
+    ///    with closed lanes it lands on the closed road behind the crash and the doctor walks (no police shuttle).
+    ///  - Critical patients (Delta/Echo): flies alongside the NEF as backup (lands and waits until the transport is
+    ///    decided); instead of the NEF only when it is faster (rural).
+    ///  - A doctor on scene (NEF or heli) asks for the heli when the drive to hospital is over DoctorFlightKm.
     ///  - Vanilla medical helis never take ordinary calls (also with this feature off), see RecallVanillaHelis.
     ///  - Clinic transfer: a small hospital without road access to a trauma hospital flies out critical patients,
     ///    or one patient when it is full.
@@ -45,6 +49,7 @@ namespace RealisticEMS
             public Kind Kind; public Phase Phase;
             public Entity Base, Site, Patient, Location, Police, Rtw, Clinic, Dest;
             public bool DoctorOut, DoctorBack, Carry;
+            public bool Standby, OnRoad; public float3 LandAt; // Standby: backup next to the NEF, no doctor of its own. OnRoad: lands at LandAt on a closed road
             public uint Since, OnSiteSince;
         }
 
@@ -415,20 +420,58 @@ namespace RealisticEMS
 
         // ---------------------------------------------------------------- doctor dispatch
 
-        /// <summary>
-        /// Sends a heli doctor if one is free, a field is near the call and it beats the road doctor (or no NEF exists).
-        /// Called by NefDispatchSystem before it requests an NEF, and by this system when NEFs are off.
-        /// </summary>
-        public bool TryDispatchDoctor(Entity patient, Entity location, string why)
+        // ponytail: fixed distances; settings if players want to tune them.
+        private const float RoadLandBack = 40f, DoctorFlightKm = 10f;
+
+        private Mission MissionFor(Entity patient)
         {
-            if (!Mod.Setting.EnableHelicopter) return false;
-            if (HeliPatients.Contains(patient)) return true;
+            foreach (var m in m_Missions.Values) if (m.Kind == Kind.Scene && m.Patient == patient && m.Phase != Phase.Home) return m;
+            return null;
+        }
+
+        /// <summary>Where to land for a call: on the closed road behind a crash (site = the crashed car), else the nearest free field.</summary>
+        private bool PickSite(Entity location, out Entity site, out Entity heliBase, out bool onRoad, out float3 landAt)
+        {
+            site = heliBase = Entity.Null; landAt = default; onRoad = false;
             var em = EntityManager;
             if (location == Entity.Null || !em.HasComponent<Transform>(location)) return false;
             float3 at = Pos(location);
-            var site = NearestFreeSite(at);
-            var heliBase = site == Entity.Null ? Entity.Null : NearestHeliBase(at);
-            if (heliBase == Entity.Null) return false;
+            var crash = HighwayCrashSystem.SceneAt(location);
+            if (crash != null && crash.Closed.Count > 0 && !SiteTaken(location))
+            {
+                onRoad = true; site = location;
+                landAt = crash.At - math.normalizesafe(crash.Dir) * RoadLandBack; // upstream: traffic is stopped there
+            }
+            else site = NearestFreeSite(at);
+            if (site == Entity.Null) return false;
+            heliBase = NearestHeliBase(at);
+            return heliBase != Entity.Null;
+        }
+
+        /// <summary>Critical patient with an NEF on the way: the heli flies too, lands and waits as backup for a patient flight.</summary>
+        public bool TryDispatchStandby(Entity patient, Entity location, AmpdsCode code)
+        {
+            if (!Mod.Setting.EnableHelicopter || !Mod.Setting.EnableNef || code == null || code.Level < AmpdsLevel.Delta || MissionFor(patient) != null) return false;
+            if (!PickSite(location, out var site, out var heliBase, out var onRoad, out var landAt)) return false;
+            var heli = Spawn(heliBase, site);
+            if (heli == Entity.Null) return false;
+            m_Missions[heli] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Since = m_Sim.frameIndex, Standby = true, OnRoad = onRoad, LandAt = landAt };
+            Log.Debug($"heli={heli.Index} backup with doctor car base={heliBase.Index} site={site.Index}{(onRoad ? " (closed road)" : "")} patient={patient.Index} code={code}");
+            return true;
+        }
+
+        /// <summary>
+        /// Backup for critical patients only (Delta/Echo): sends a heli doctor if one is free, a field is near the call
+        /// and it beats the road doctor (or no NEF exists).
+        /// Called by NefDispatchSystem before it requests an NEF, and by this system when NEFs are off.
+        /// </summary>
+        public bool TryDispatchDoctor(Entity patient, Entity location, AmpdsCode code, string why)
+        {
+            if (!Mod.Setting.EnableHelicopter || !Mod.Setting.EnableNef || code == null || code.Level < AmpdsLevel.Delta) return false; // doctor off: no doctor flights
+            if (HeliPatients.Contains(patient)) return true;
+            if (MissionFor(patient) != null) return false; // backup heli already flying: the NEF is the doctor
+            if (!PickSite(location, out var site, out var heliBase, out var onRoad, out var landAt)) return false;
+            float3 at = Pos(location);
             if (Mod.Setting.EnableNef)
             {
                 // ponytail: straight-line ETAs; the NEF estimate assumes the nearest hospital has one free.
@@ -438,8 +481,8 @@ namespace RealisticEMS
             }
             var heliEntity = Spawn(heliBase, site);
             if (heliEntity == Entity.Null) return false;
-            var police = m_Responders.CreatePoliceCar(Pos(site), site);
-            m_Missions[heliEntity] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Police = police, Since = m_Sim.frameIndex };
+            var police = onRoad ? Entity.Null : m_Responders.CreatePoliceCar(Pos(site), site); // on the road the doctor walks
+            m_Missions[heliEntity] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Police = police, Since = m_Sim.frameIndex, OnRoad = onRoad, LandAt = landAt };
             HeliPatients.Add(patient);
             DoctorByPatient[patient] = Entity.Null; // requested; the crew waits for the doctor like for an NEF
             Log.Debug($"heli={heliEntity.Index} dispatched base={heliBase.Index} site={site.Index} patient={patient.Index}: {why}");
@@ -494,14 +537,6 @@ namespace RealisticEMS
                 var p = a.m_TargetPatient;
                 if (p == Entity.Null || !m_Units.TryGetCode(v, out var code) || code == null) continue;
 
-                // NEFs off: the heli covers doctor codes and on-scene requests itself.
-                if (!Mod.Setting.EnableNef && !HeliPatients.Contains(p))
-                {
-                    if (code.Nef > 0 && m_Rolled.Add(p)) TryDispatchDoctor(p, a.m_TargetLocation, $"code {code} requires doctor");
-                    else if (OnSceneCareSystem.OnScene(em, v) && m_Rolled.Add(p) && m_Random.NextFloat() < NefDispatchSystem.CallInChance(code.Level))
-                        TryDispatchDoctor(p, a.m_TargetLocation, $"{m_Units.CallsignOf(v)} requested heli (code {code})");
-                }
-
                 // Transport decision, once the vanilla hospital path is known.
                 if ((a.m_State & AmbulanceFlags.Transporting) != 0 && (a.m_State & (AmbulanceFlags.FindHospital | AmbulanceFlags.Returning)) == 0
                     && !m_Handover.ContainsKey(v) && m_Decided.Add(p) && NeedsFlight(v, a, code, out var dest, out var why))
@@ -528,10 +563,14 @@ namespace RealisticEMS
                 var pi = em.GetComponentData<PathInformation>(rtw);
                 ground = math.max(pi.m_Duration, pi.m_Distance / CarSpeed);
             }
-            if (code.Level < AmpdsLevel.Charlie) return false;
-            var site = NearestFreeSite(at);
-            if (site == Entity.Null) return false;
+            var site = MissionFor(a.m_TargetPatient)?.Site ?? NearestFreeSite(at); // a heli already on site (backup, doctor) first
+            if (site == Entity.Null || !em.Exists(site)) return false;
             float flight = math.distance(at.xz, Pos(site).xz) * RoadFactor / CarSpeed + math.distance(Pos(site), Pos(dest)) / HeliSpeed;
+            // The doctor on scene asks for the heli on a long drive, whatever the code.
+            float roadKm = em.HasComponent<PathInformation>(rtw) ? em.GetComponentData<PathInformation>(rtw).m_Distance / 1000f : 0f;
+            if (roadKm > DoctorFlightKm && flight < ground && World.GetExistingSystemManaged<OnSceneCareSystem>().DoctorAttended(a.m_TargetPatient))
+            { why = $"doctor requested heli: {roadKm:0.0} km by road"; return true; }
+            if (!critical) return false; // otherwise patient flights only for critical patients
             if (ground > (critical ? 1.5f : 2.5f) * flight) { why = $"ground transport too slow (distance/traffic) ground={ground:0}s flight={flight:0}s"; return true; }
             return false;
         }
@@ -627,7 +666,8 @@ namespace RealisticEMS
                     var target = m.Kind == Kind.Transfer ? m.Clinic : m.Site;
                     if (!Arrived(heli, target, out _)) break;
                     ResponderDispatchSystem.HoldVehicle(em, heli, Cap());
-                    if (m.Kind == Kind.Scene) Land(heli, m.Site);
+                    if (m.Kind == Kind.Scene) Land(heli, m);
+                    if (m.OnRoad && !m.Standby) DoctorByPatient[m.Patient] = heli; // doctor walks from the road to the patient
                     m.Phase = Phase.OnSite; m.OnSiteSince = now;
                     Log.Debug($"heli={heli.Index} landed at={target.Index}");
                     break;
@@ -640,7 +680,8 @@ namespace RealisticEMS
                         break;
                     }
                     UpdateDoctor(m);
-                    bool patientDone = !m.Carry || HandOver(heli, m);
+                    // Stays until the transport is decided, so a patient flight finds it here.
+                    bool patientDone = m.Carry ? HandOver(heli, m) : Settled(m.Patient);
                     bool doctorDone = m.Police == Entity.Null || m.DoctorBack;
                     if (!doctorDone || !patientDone) break;
                     if (m.Carry && a.m_TargetPatient != Entity.Null) Fly(heli, m, m.Dest);
@@ -660,6 +701,13 @@ namespace RealisticEMS
                     if (em.HasComponent<ParkedCar>(heli) || Arrived(heli, m.Base, out _)) { em.AddComponent<Deleted>(heli); End(heli, m, "back at base"); }
                     break;
             }
+        }
+
+        /// <summary>Nothing left to wait for: patient gone, treated, dead, or the transport was decided (by road).</summary>
+        private bool Settled(Entity p)
+        {
+            var em = EntityManager;
+            return !em.Exists(p) || !em.HasComponent<HealthProblem>(p) || (em.GetComponentData<HealthProblem>(p).m_Flags & HealthProblemFlags.Dead) != 0 || m_Decided.Contains(p);
         }
 
         /// <summary>Doctor shuttle: police car field -> patient -> field.</summary>
@@ -979,11 +1027,11 @@ namespace RealisticEMS
         }
 
         /// <summary>Puts a held heli on the field centre (vanilla may have set it down beside the park).</summary>
-        private void Land(Entity heli, Entity site)
+        private void Land(Entity heli, Mission m)
         {
             var em = EntityManager;
             var t = em.GetComponentData<Transform>(heli);
-            t.m_Position = Pos(site);
+            t.m_Position = m.OnRoad ? m.LandAt : Pos(m.Site);
             em.SetComponentData(heli, t);
             if (!em.HasComponent<Updated>(heli)) em.AddComponent<Updated>(heli);
         }

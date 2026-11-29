@@ -118,15 +118,16 @@ namespace RealisticEMS
                 if (code.Nef > 0)
                 {
                     // The rescue helicopter goes instead when it is faster (HelicopterSystem decides).
-                    if (m_Heli.TryDispatchDoctor(a.m_TargetPatient, a.m_TargetLocation, $"Code {code} verlangt Notarzt, RTH schneller")) m_Handled.Add(a.m_TargetPatient);
-                    else Request(a.m_TargetPatient, a.m_TargetLocation, $"code {code} requires doctor car");
+                    // Rural (heli faster): the heli instead of the NEF. Otherwise the NEF, and for critical patients the heli as backup.
+                    if (m_Heli.TryDispatchDoctor(a.m_TargetPatient, a.m_TargetLocation, code, $"Code {code} verlangt Notarzt, RTH schneller")) m_Handled.Add(a.m_TargetPatient);
+                    else { Request(a.m_TargetPatient, a.m_TargetLocation, $"code {code} requires doctor car"); m_Heli.TryDispatchStandby(a.m_TargetPatient, a.m_TargetLocation, code); }
                 }
                 else if (OnSceneCareSystem.OnScene(em, v)) // not AtTarget: the on-scene hold clears it
                 {
                     m_Handled.Add(a.m_TargetPatient); // one roll per patient
                     if (m_Random.NextFloat() < CallInChance(code.Level)
-                        && !m_Heli.TryDispatchDoctor(a.m_TargetPatient, a.m_TargetLocation, $"{m_Units.CallsignOf(v)} requested doctor, heli faster"))
-                        Request(a.m_TargetPatient, a.m_TargetLocation, $"{m_Units.CallsignOf(v)} requested doctor car (code {code})");
+                        && !m_Heli.TryDispatchDoctor(a.m_TargetPatient, a.m_TargetLocation, code, $"{m_Units.CallsignOf(v)} requested doctor, heli faster"))
+                        { Request(a.m_TargetPatient, a.m_TargetLocation, $"{m_Units.CallsignOf(v)} requested doctor car (code {code})"); m_Heli.TryDispatchStandby(a.m_TargetPatient, a.m_TargetLocation, code); }
                 }
             }
 

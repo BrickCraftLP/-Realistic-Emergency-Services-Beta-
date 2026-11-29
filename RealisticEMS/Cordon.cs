@@ -1,4 +1,4 @@
-using Colossal.Mathematics;
+﻿using Colossal.Mathematics;
 using Game.Common;
 using Game.Net;
 using Game.Objects;
@@ -100,6 +100,15 @@ namespace RealisticEMS
             KeepOffLanes(em, car);
             Log.Info($"cordon car={car.Index} sideways across lanes={n} street={edge.Index} junction={node.Index} jump={math.distance(onLane.m_Position.xz, pos.xz):0}m");
             return true;
+        }
+
+        /// <summary>Spot editor: the user drags a standing cordon car elsewhere. Lift still returns it to its lane.</summary>
+        public static void Move(EntityManager em, Entity car, float3 pos, quaternion rot)
+        {
+            if (!s_Cars.ContainsKey(car)) return;
+            em.SetComponentData(car, new Transform(pos, rot));
+            if (!em.HasComponent<Updated>(car)) em.AddComponent<Updated>(car);
+            KeepOffLanes(em, car);
         }
 
         /// <summary>Back onto its lane where it stood, so it drives off from there.</summary>

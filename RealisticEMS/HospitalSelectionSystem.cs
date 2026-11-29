@@ -181,4 +181,84 @@ namespace RealisticEMS
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Hide();
     }
+
+    /// <summary>
+    /// Vanilla SetupHospitalsJob adds (255 - TreatmentBonus) * 200 / (20 + health) to each hospital's path cost, so a
+    /// badly hurt patient (health ~10) is driven minutes past a fitting clinic to one with a better bonus. Setting every
+    /// bonus to 255 for the pathfind setup only leaves drive time (+10 for a foreign hospital, +120 when full) as the
+    /// ranking, except small facilities keep a small deficit so critical patients still prefer big hospitals; the health-range and CanCure* filters still pick only fitting hospitals.
+    /// Runs in MainLoop right before PathfindSetupSystem; <see cref="HospitalBonusRestoreSystem"/> puts the real values
+    /// back in PreSimulation (before HospitalAISystem/DeathCheckSystem read them) and before saving.
+    /// </summary>
+    public partial class HospitalBonusEqualizeSystem : GameSystemBase
+    {
+        internal static readonly System.Collections.Generic.Dictionary<Entity, byte> Real = new System.Collections.Generic.Dictionary<Entity, byte>();
+        private EntityQuery m_Query;
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            m_Query = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            RequireForUpdate(m_Query);
+        }
+
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
+        {
+            var hospitals = m_Query.ToComponentDataArray<Hospital>(Allocator.Temp);
+            using var entities = m_Query.ToEntityArray(Allocator.Temp);
+            // Capacity per hospital; "big" = at least half the largest. Small ones keep a deficit of SmallDeficit,
+            // which vanilla turns into SmallDeficit*200/(20+health): ~13 for a stable patient (health 90), ~80 for a
+            // critical one (health 10). So short rides win normally, critical patients detour to a big hospital.
+            // ponytail: capacity threshold heuristic; use prefab type (clinic vs hospital) if that misjudges mods.
+            var caps = new NativeArray<int>(hospitals.Length, Allocator.Temp);
+            int maxCap = 0;
+            for (int i = 0; i < hospitals.Length; i++)
+            {
+                if (HospitalSelectionSystem.IsOutside(EntityManager, entities[i]) || !EntityManager.HasComponent<PrefabRef>(entities[i])) continue;
+                var prefab = EntityManager.GetComponentData<PrefabRef>(entities[i]).m_Prefab;
+                if (!EntityManager.HasComponent<HospitalData>(prefab)) continue;
+                caps[i] = EntityManager.GetComponentData<HospitalData>(prefab).m_PatientCapacity;
+                maxCap = math.max(maxCap, caps[i]);
+            }
+            bool changed = false;
+            for (int i = 0; i < hospitals.Length; i++)
+            {
+                var h = hospitals[i];
+                if (Real.ContainsKey(entities[i])) continue; // already equalized (e.g. paused)
+                byte target = caps[i] > 0 && caps[i] * 2 < maxCap ? (byte)(255 - SmallDeficit) : (byte)255;
+                if (h.m_TreatmentBonus == target) continue;
+                Real[entities[i]] = h.m_TreatmentBonus;
+                h.m_TreatmentBonus = target;
+                hospitals[i] = h;
+                changed = true;
+            }
+            if (changed) m_Query.CopyFromComponentDataArray(hospitals);
+            hospitals.Dispose();
+            caps.Dispose();
+        }
+
+        private const int SmallDeficit = 12;
+
+        /// <summary>Writes the real bonuses back. EntityManager writes complete the pathfind setup jobs still reading them.</summary>
+        internal static void Restore(EntityManager em)
+        {
+            foreach (var kv in Real)
+            {
+                if (!em.Exists(kv.Key) || !em.HasComponent<Hospital>(kv.Key)) continue;
+                var h = em.GetComponentData<Hospital>(kv.Key);
+                h.m_TreatmentBonus = kv.Value;
+                em.SetComponentData(kv.Key, h);
+            }
+            Real.Clear();
+        }
+    }
+
+    public partial class HospitalBonusRestoreSystem : GameSystemBase
+    {
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick() => HospitalBonusEqualizeSystem.Restore(EntityManager);
+    }
 }

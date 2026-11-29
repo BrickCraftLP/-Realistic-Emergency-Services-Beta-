@@ -1,4 +1,4 @@
-﻿<Publish>
+<Publish>
 	<!-- Leave ModId empty for the first publish; the publisher fills it in. Keep it afterwards. -->
 	<ModId Value="166759" />
 	<DisplayName Value="Realistic EMS (Beta)" />
@@ -56,6 +56,9 @@ AI disclosure: the logo, layout and illustrations of the preview images were des
 	<Screenshot Value="Properties/Screenshot6.jpg" />
 	<Screenshot Value="Properties/Screenshot7.jpg" />
 	<Tag Value="Code Mod" />
+	<Tag Value="UIFire &amp; Rescue" />
+	<Tag Value="UIHealthcare" />
+	<Tag Value="UIPolice" />
 	<ForumLink Value="" />
 	<ModVersion Value="26.0.4b" />
 	<GameVersion Value="1.*" />
@@ -81,57 +84,5 @@ Fixed
 - The road block at fires holds: only vehicles with blue lights enter.
 - Units on another call no longer wait endlessly at closed streets.
 
-26.0.3b
-New
-- Fire alarm levels: more engines and police, scaled by building and street. Still burning after a while? Next alarm. Police hold the scene as long as it burns.
-- Street closed at fires: through traffic detours, responders still get in.
-- Highway crashes: from rear-end to pileup, with closed lanes, police and road maintenance trucks.
-- Rescue helicopter (experimental, off by default): doctor and patient flights. Lands on sports fields, police drive the doctor. Island clinics fly out critical patients.
-- Ambulance Station: a small base for one unit, listed with the clinic.
-- Station options: ambulances with a doctor (NAW), a NEF at the fire station, and the fire brigade livery for their ambulances.
-- Road reach: no units are sent to places they cannot reach by road (e.g. across the water).
-- The building panel shows your bed slider.
-
-Fixed
-- NEFs and helicopters no longer pull ambulances off a call (lost calls).
-- Highway Rettungsgasse is wider and steadier.
-- Smoother frame rates in big cities.
-
-26.0.2b
-New
-- Rettungsgasse reworked: on highways every traffic jam forms the corridor, on other multi-lane roads as soon as an emergency vehicle comes. Left lane goes left, all others right, trucks included. Ramps stay clear near exits and entries. Several emergency vehicles in a row pass together.
-- Narrow roads (one lane per direction): both directions pull to the kerb and the emergency vehicle drives on the centre line. If too narrow, the queue turns off at the next junction.
-- Oncoming overtake: with trucks or buses in the queue the oncoming lane is closed and the whole queue is passed.
-- All driving aids now cover every vehicle with lights: ambulance, emergency doctor, police and fire brigade.
-- "Siren only when needed" option: lights on, siren only in jams, overtakes and at red lights.
-- Left-hand traffic cities are mirrored automatically.
-- Dispatch panel in Material 3 with light and dark mode, plus a 3D city map.
-- Call info (code, phase, units, times) in the selected vehicle panel.
-
-Changed
-- "Export log" writes a SHA-256 hash file instead of a signature.
-
-26.0.1b
-New
-- Call volume option: Few, Balanced or Many sick and injured calls (about half, as vanilla, about twice). Deaths are not affected.
-- Setup screen on the first game load, and again from the Dashboard of the EMS panel. It sets the main options in a few steps.
-- "What's new" screen after every update: the last 3 changelogs, plus a button to open the GitHub issues page for bug reports.
-- Fire engines never get an emergency corridor (too big). They overtake on a free lane, or on the oncoming lane for any standing queue.
-- Anything on the oncoming lane ahead of an overtaking ambulance now stops and keeps right.
-- "Export log" button in the options: copies the log into a folder under Logs/, so bug reports can be shown to be unmodified. The Debug page now needs the debug password (Options > About).
-
-Fixed
-- Blue lights stayed on after the call was finished or while the ambulance drove home without a critical patient. They now switch off.
-- Ambulances slid sideways the whole way when leaving the queue (crab-walking). They now pull out diagonally while driving.
-- Parked vehicles could teleport far away and visibly vanish and reappear. Parking is now limited to a short distance.
-- Emergency corridor on roads with two or more lanes: cars now move far enough aside for the ambulance to pass between the lanes, and a green light no longer breaks the corridor up.
-- Ambulances hopped back and forth between lanes when overtaking a queue, so they never got into the lane needed to turn.
-- Turning from the wrong lane (e.g. right turn from the left-turn lane) failed on wide junctions.
-- Emergency doctor cars from a saved game were dispatched and sent home in an endless loop.
-
-Removed
-- Drive-through last resort and its two options. Ambulances no longer clip through blocking cars. Police emergency driving no longer includes it.
-
-26.0.0b: first public beta. Emergency vehicles stay closer to the middle when passing next to oncoming traffic and no longer squeeze past oncoming trucks. Angled parking keeps the rear out of the driving lane and the nose on the pavement. A free parking spot is used before the sidewalk. Behind slower moving traffic, emergency vehicles overtake on the oncoming lane when it is free. Fire engines also overtake on the oncoming lane. Pedestrian streets: vehicles stop where they are on scene, no emergency driving aids there.
 	</ChangeLog>
 </Publish>

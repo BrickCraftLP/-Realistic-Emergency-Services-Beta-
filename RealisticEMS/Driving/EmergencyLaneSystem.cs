@@ -92,7 +92,7 @@ namespace RealisticEMS
             var sirenChanged = m_SirenChanged;
             sirenChanged.Clear();
             if (!s.SirenOnlyWhenNeeded && Quiet.Count > 0) { ReleaseSirens(null, sirenChanged); RefreshEffects(sirenChanged); sirenChanged.Clear(); }
-            if (!s.PushBlockers && !s.EmergencyLaneChange && !s.EmergencyCorridor && !s.OncomingOvertake && !s.ClearRedLight && !s.SirenOnlyWhenNeeded
+            if (!s.PushBlockers && !s.EmergencyLaneChange && !s.EmergencyCorridor && !s.OncomingOvertake && !s.ClearRedLight && !s.SirenOnlyWhenNeeded && !s.JamReroute
                 && m_Held.Count == 0 && m_Hidden.Count == 0 && m_ShiftedAt.Count == 0) return;
             m_Side = m_City.leftHandTraffic ? -1f : 1f;
             var em = EntityManager;
@@ -133,6 +133,7 @@ namespace RealisticEMS
             RestoreHidden();
             UpdateRerouted();
             CleanupEased();
+            if ((m_Frame & 255) == 0) { CleanupJamReroute(); CleanupParkAside(); }
             if ((m_Frame & 255) == 0)
                 foreach (var e in new List<Entity>(m_State.Keys)) if (!em.Exists(e) || em.HasComponent<Deleted>(e)) m_State.Remove(e);
         }
@@ -166,6 +167,8 @@ namespace RealisticEMS
             st.InGap = gap;
             st.GapStill = gap && speed < 0.3f ? st.GapStill + 1 : 0;
             if (!gap) { st.Forced.Clear(); ReleasePins(e, st, ref lane); }
+            if (!gap && !st.InSqueeze) JamReroute(e, lane);
+            if (!gap && !st.InSqueeze && st.Oncoming == null && speed > 3f) PullAside(e, lane);
             if (gap)
             {
                 // Vanilla re-plans this vehicle only every 16 frames and then brakes for the first listed car until the
@@ -213,8 +216,9 @@ namespace RealisticEMS
         {
             base.OnGamePreload(purpose, mode);
             // A new world: entities from the old one are gone.
-            m_State.Clear(); m_Held.Clear(); m_Rerouted.Clear(); m_Eased.Clear(); m_Slide.Clear(); m_ObstaclePass.Clear();
+            m_State.Clear(); m_Held.Clear(); m_ParkAside.Clear(); m_Rerouted.Clear(); m_Eased.Clear(); m_Slide.Clear(); m_ObstaclePass.Clear();
             m_Cw.Clear(); ClearCorridors(); m_ShiftedAt.Clear(); m_Settled.Clear(); m_Sliding.Clear(); m_Hidden.Clear(); m_GapEvs.Clear();
+            m_LaneSpeed.Clear(); m_DetourLoad.Clear(); m_NextJamCheck.Clear();
             ForcedGreen.Clear();
             Quiet.Clear(); m_SirenHold.Clear(); SirenMuteSystem.Masked.Clear();
         }

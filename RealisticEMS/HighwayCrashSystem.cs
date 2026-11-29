@@ -71,6 +71,13 @@ namespace RealisticEMS
             return false;
         }
 
+        /// <summary>The crash whose first car is <paramref name="car"/>, else null.</summary>
+        public static Scene SceneAt(Entity car)
+        {
+            foreach (var s in Scenes.Values) if (s.Location == car) return s;
+            return null;
+        }
+
         private SimulationSystem m_Sim;
         private ResponderDispatchSystem m_Responders;
         private EntityQuery m_Sites, m_Cars;

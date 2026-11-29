@@ -1,4 +1,4 @@
-using Colossal.Entities;
+﻿using Colossal.Entities;
 using Colossal.Serialization.Entities;
 using Colossal.UI.Binding;
 using Game.UI.InGame;
@@ -9,38 +9,53 @@ using Unity.Mathematics;
 
 namespace RealisticEMS
 {
-    /// <summary>Player-set station callsign (1-4 of A-Z/0-9), packed as 4 ASCII bytes so it saves with the city.</summary>
+    /// <summary>
+    /// Player-set station callsign (1-MaxLen of A-Z/0-9/-). Saved as a marker + string; old saves stored 4 ASCII bytes packed
+    /// in a uint (never equal to the marker), which Deserialize still reads.
+    /// </summary>
     public struct StationCallsign : IComponentData, ISerializable
     {
-        public uint m_Packed;
+        public const int MaxLen = 10;
+        private const uint Marker = 0xFFFFFFFF;
+        public Unity.Collections.FixedString32Bytes m_Name;
 
-        public static bool TryPack(string s, out uint packed)
+        public static bool TryParse(string s, out StationCallsign result)
         {
-            packed = 0;
+            result = default;
             s = (s ?? "").Trim().ToUpperInvariant();
-            if (s.Length == 0 || s.Length > 4 || !s.All(c => (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
-            for (int i = 0; i < s.Length; i++) packed |= (uint)s[i] << (8 * i);
+            if (s.Length == 0 || s.Length > MaxLen || !s.All(c => (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return false;
+            result.m_Name = s;
             return true;
         }
 
-        public override string ToString()
-        {
-            var chars = new List<char>();
-            for (int i = 0; i < 4; i++) { var c = (char)((m_Packed >> (8 * i)) & 0xFF); if (c != 0) chars.Add(c); }
-            return new string(chars.ToArray());
-        }
+        public override string ToString() => m_Name.ToString();
 
-        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter => writer.Write(m_Packed);
-        public void Deserialize<TReader>(TReader reader) where TReader : IReader => reader.Read(out m_Packed);
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter { writer.Write(Marker); writer.Write(m_Name.ToString()); }
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader
+        {
+            reader.Read(out uint v);
+            if (v == Marker) { reader.Read(out string s); m_Name = s ?? ""; return; }
+            var chars = new List<char>();
+            for (int i = 0; i < 4; i++) { var c = (char)((v >> (8 * i)) & 0xFF); if (c != 0) chars.Add(c); }
+            m_Name = new string(chars.ToArray());
+        }
     }
 
-    /// <summary>Separate callsign for the ambulances of a fire station (same packing). Own component so old saves stay valid.</summary>
+    /// <summary>Player-set call sign of one vehicle (Operations page); overrides the automatic "RTW 1-01" style name. Saved with the city.</summary>
+    public struct UnitCallsign : IComponentData, ISerializable
+    {
+        public Unity.Collections.FixedString32Bytes m_Name;
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter => writer.Write(m_Name.ToString());
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader { reader.Read(out string s); m_Name = s ?? ""; }
+    }
+
+    /// <summary>Separate callsign for the ambulances of a fire station (same format as StationCallsign). Own component so old saves stay valid.</summary>
     public struct AmbulanceCallsign : IComponentData, ISerializable
     {
-        public uint m_Packed;
-        public override string ToString() => new StationCallsign { m_Packed = m_Packed }.ToString();
-        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter => writer.Write(m_Packed);
-        public void Deserialize<TReader>(TReader reader) where TReader : IReader => reader.Read(out m_Packed);
+        public StationCallsign m_Sign;
+        public override string ToString() => m_Sign.ToString();
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter => m_Sign.Serialize(writer);
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader => m_Sign.Deserialize(reader);
     }
 
     /// <summary>
@@ -85,6 +100,14 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<int>(group, "setNef", v => SetCap(v, NefMax, 1)));
             AddBinding(new TriggerBinding<int>(group, "setCars", v => SetCap(v, CarMax, 2)));
             AddBinding(new TriggerBinding(group, "heliCritical", HeliCritical));
+            AddBinding(new TriggerBinding(group, "generate", () =>
+            {
+                var e = selectedEntity;
+                if (!EntityManager.Exists(e) || !IsStation(EntityManager, e)) return;
+                World.GetOrCreateSystemManaged<UnitNamingSystem>().GenerateFor(e);
+                RequestUpdate();
+            }));
+            AddBinding(new TriggerBinding(group, "generateAll", () => { World.GetOrCreateSystemManaged<UnitNamingSystem>().RenameAll(); RequestUpdate(); }));
         }
 
         // Debug: one patient of this hospital critical -> rescue helicopter transfer (HelicopterSystem.DebugCriticalTransfer).
@@ -182,7 +205,7 @@ namespace RealisticEMS
             var e = selectedEntity;
             if (!EntityManager.Exists(e) || !IsStation(EntityManager, e)) return;
             if (string.IsNullOrWhiteSpace(value)) { if (EntityManager.HasComponent<StationCallsign>(e)) EntityManager.RemoveComponent<StationCallsign>(e); }
-            else if (StationCallsign.TryPack(value, out var packed)) EntityManager.AddComponentData(e, new StationCallsign { m_Packed = packed });
+            else if (StationCallsign.TryParse(value, out var sign) && !World.GetOrCreateSystemManaged<UnitNamingSystem>().Taken(value, e)) EntityManager.AddComponentData(e, sign);
             else return; // UI already restricts input; ignore anything else
             UnitNamingSystem.RenameStation(e);
             RequestUpdate();
@@ -193,7 +216,7 @@ namespace RealisticEMS
             var e = selectedEntity;
             if (!EntityManager.Exists(e) || !EntityManager.HasComponent<Game.Buildings.FireStation>(e)) return;
             if (string.IsNullOrWhiteSpace(value)) { if (EntityManager.HasComponent<AmbulanceCallsign>(e)) EntityManager.RemoveComponent<AmbulanceCallsign>(e); }
-            else if (StationCallsign.TryPack(value, out var packed)) EntityManager.AddComponentData(e, new AmbulanceCallsign { m_Packed = packed });
+            else if (StationCallsign.TryParse(value, out var sign)) EntityManager.AddComponentData(e, new AmbulanceCallsign { m_Sign = sign });
             else return;
             UnitNamingSystem.RenameStation(e);
             RequestUpdate();

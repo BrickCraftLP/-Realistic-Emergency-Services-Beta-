@@ -1,4 +1,4 @@
-using Colossal.Entities;
+﻿using Colossal.Entities;
 using Colossal.UI.Binding;
 using Game.Buildings;
 using Game.Citizens;
@@ -23,6 +23,15 @@ using Transform = Game.Objects.Transform;
 
 namespace RealisticEMS
 {
+    /// <summary>Dispatch statistics history, one int per element; lives on the city entity so it is saved with the city (layout: DispatchUISystem.Persist).</summary>
+    public struct EmsHistory : IBufferElementData, Colossal.Serialization.Entities.ISerializable
+    {
+        public int v;
+        public static implicit operator EmsHistory(int x) => new EmsHistory { v = x };
+        public void Serialize<TWriter>(TWriter writer) where TWriter : Colossal.Serialization.Entities.IWriter => writer.Write(v);
+        public void Deserialize<TReader>(TReader reader) where TReader : Colossal.Serialization.Entities.IReader => reader.Read(out v);
+    }
+
     /// <summary>
     /// Feeds the "Leitstelle" popup (UI/src/mods/ems-panel.tsx). C# builds one JSON snapshot, the UI only renders it.
     /// Bindings: realisticEMS.open (bool), realisticEMS.state (snapshot), realisticEMS.roads (map geometry), triggers realisticEMS.toggle, realisticEMS.debugCall(kind, count).
@@ -30,8 +39,8 @@ namespace RealisticEMS
     public partial class DispatchUISystem : UISystemBase
     {
         private const string Group = "realisticEMS";
-        private ValueBinding<bool> m_Debug, m_Open, m_Intro, m_News, m_NewsBug;
-        private RawValueBinding m_State, m_RoadsBinding, m_Settings, m_BuildingsBinding, m_GroundBinding;
+        private ValueBinding<bool> m_SpotEditor, m_Debug, m_Open, m_Intro, m_News, m_NewsBug;
+        private RawValueBinding m_State, m_RoadsBinding, m_Settings, m_BuildingsBinding, m_GroundBinding, m_Naming;
         private EntityQuery m_Ambulances, m_Hospitals, m_Roads, m_Police, m_Fire, m_Healthy, m_Buildings, m_Trees, m_Parks;
         private int m_RoadCount = -1;
         private bool m_Map3dOpen;
@@ -83,8 +92,31 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<string, int>(Group, "debugCall", DebugCall));
             AddBinding(new TriggerBinding<string>(Group, "debugFire", DebugFire));
             AddBinding(new TriggerBinding(Group, "debugSign", DebugSign));
+            AddBinding(m_SpotEditor = new ValueBinding<bool>(Group, "spotEditor", false));
+            AddBinding(new TriggerBinding(Group, "toggleSpotEditor", () => { SidewalkParkingSystem.Editor = DebugUnlocked && !SidewalkParkingSystem.Editor; m_SpotEditor.Update(SidewalkParkingSystem.Editor); }));
             AddBinding(new TriggerBinding<string>(Group, "debugAccident", DebugAccident));
             AddBinding(new TriggerBinding<int, int>(Group, "jumpTo", JumpTo));
+            AddBinding(new TriggerBinding<int, int, string>(Group, "renameEntity", RenameEntity));
+            AddBinding(new TriggerBinding<int, int, string>(Group, "setStationSign", SetStationSign));
+            AddBinding(new TriggerBinding<int, int>(Group, "generateStationSign", GenerateStationSign));
+            // Callsigns page: one naming rule per station kind (0 police, 1 ambulance, 2 fire) with a live preview
+            AddBinding(m_Naming = new RawValueBinding(Group, "naming", w =>
+            {
+                var units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
+                w.ArrayBegin(3u);
+                for (int k = 0; k < 3; k++)
+                {
+                    w.TypeBegin("NameRule");
+                    w.PropertyName("rule"); w.Write(UnitNamingSystem.RuleOf(k));
+                    w.PropertyName("type"); w.Write(UnitNamingSystem.TypeName(k));
+                    w.PropertyName("preview"); w.Write(units.Preview(k));
+                    w.TypeEnd();
+                }
+                w.ArrayEnd();
+            }));
+            AddBinding(new TriggerBinding<int, string>(Group, "setNameRule", (k, rule) => { UnitNamingSystem.SetRule(k, rule); m_Naming.Update(); }));
+            AddBinding(new TriggerBinding(Group, "refreshNaming", () => m_Naming.Update()));
+            AddBinding(new TriggerBinding(Group, "renameAllStations", () => { World.GetOrCreateSystemManaged<UnitNamingSystem>().RenameAll(); m_State.Update(); }));
             AddBinding(m_Settings = new RawValueBinding(Group, "settings", WriteSettings));
             AddBinding(new TriggerBinding<string, int>(Group, "setSetting", SetSetting));
             // Setup screen (intro.tsx): opens on the first game load, again from the Dashboard.
@@ -162,6 +194,44 @@ namespace RealisticEMS
             cam.orbitCameraController.followedEntity = e;
             cam.orbitCameraController.TryMatchPosition(cam.activeCameraController);
             cam.activeCameraController = cam.orbitCameraController;
+        }
+
+        /// <summary>Operations page: a vehicle gets its own saved call sign (UnitCallsign, empty = automatic again); a building its custom name.</summary>
+        private void RenameEntity(int index, int version, string name)
+        {
+            var e = new Entity { Index = index, Version = version };
+            if (!EntityManager.Exists(e)) return;
+            name = (name ?? "").Trim();
+            if (name.Length > 28) name = name.Substring(0, 28);
+            if (EntityManager.HasComponent<Game.Vehicles.Vehicle>(e))
+            {
+                if (name.Length == 0) { if (EntityManager.HasComponent<UnitCallsign>(e)) EntityManager.RemoveComponent<UnitCallsign>(e); }
+                else EntityManager.AddComponentData(e, new UnitCallsign { m_Name = name.Length > 14 ? name.Substring(0, 14) : name });
+                UnitNamingSystem.RenameUnit(e);
+            }
+            else if (name.Length > 0) World.GetOrCreateSystemManaged<NameSystem>().SetCustomName(e, name);
+            m_State.Update();
+        }
+
+        /// <summary>Operations page: station call sign (same rules as the building panel's StationCallsignSection).</summary>
+        private void SetStationSign(int index, int version, string sign)
+        {
+            var e = new Entity { Index = index, Version = version };
+            if (!EntityManager.Exists(e) || !StationCallsignSection.IsStation(EntityManager, e)) return;
+            if (string.IsNullOrWhiteSpace(sign)) { if (EntityManager.HasComponent<StationCallsign>(e)) EntityManager.RemoveComponent<StationCallsign>(e); }
+            else if (StationCallsign.TryParse(sign, out var parsed) && !World.GetOrCreateSystemManaged<UnitNamingSystem>().Taken(sign, e)) EntityManager.AddComponentData(e, parsed);
+            else return;
+            UnitNamingSystem.RenameStation(e);
+            m_State.Update();
+        }
+
+        /// <summary>Operations page: generated call sign for one station.</summary>
+        private void GenerateStationSign(int index, int version)
+        {
+            var e = new Entity { Index = index, Version = version };
+            if (!EntityManager.Exists(e) || !StationCallsignSection.IsStation(EntityManager, e)) return;
+            World.GetOrCreateSystemManaged<UnitNamingSystem>().GenerateFor(e);
+            m_State.Update();
         }
 
         /// <summary>Opens the dispatch window (FirePlanSystem shows its result there).</summary>
@@ -395,7 +465,7 @@ namespace RealisticEMS
             ApplySign();
             uint now = m_Sim.frameIndex;
             if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); }
-            if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); }
+            if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); Persist(); }
             m_Debug.Update(DebugUnlocked); // live: unlocks without reopening the window
             if (!m_Open.value || ++m_Frame % 30 != 0) return;
             m_State.Update();
@@ -567,6 +637,7 @@ namespace RealisticEMS
             w.TypeBegin("ems.Station");
             Prop(w, "name", Name(building)); Prop(w, "kind", kind); Prop(w, "total", statuses.Count);
             Prop(w, "free", statuses.Count(Available)); Prop(w, "onCall", statuses.Count(OnCall)); Pos(w, building);
+            Prop(w, "id", building.Index); Prop(w, "ver", building.Version); Prop(w, "sign", StationCallsignSection.Of(EntityManager, building) ?? "");
             w.TypeEnd();
         }
 
@@ -621,6 +692,7 @@ namespace RealisticEMS
                 w.TypeBegin("ems.Hospital");
                 Prop(w, "name", Name(h.e)); Prop(w, "used", h.used); Prop(w, "beds", h.beds); Prop(w, "accepts", h.accepts);
                 Prop(w, "ambulances", perOwner.TryGetValue(h.e, out var owned) ? owned : 0); Pos(w, h.e);
+                Prop(w, "id", h.e.Index); Prop(w, "ver", h.e.Version);
                 w.TypeEnd();
             }
             w.ArrayEnd();
@@ -669,6 +741,7 @@ namespace RealisticEMS
             Prop(w, "calls", m_TotalCalls);
             Prop(w, "sampleMinutes", (int)math.round(SampleFrames / OnSceneCareSystem.FramesPerGameMinute));
             w.PropertyName("history"); Ints(w, m_History.SelectMany(x => x).ToList());
+            w.PropertyName("week"); Ints(w, m_Week.SelectMany(x => x).ToList());
             w.PropertyName("levels"); Ints(w, m_CallsByLevel);
             w.PropertyName("response"); Ints(w, m_Response);
             var top = m_Reasons.OrderByDescending(kv => kv.Value).Take(6).ToList();
@@ -682,8 +755,14 @@ namespace RealisticEMS
         // ---- Statistics: a rolling one-day history plus counters since the city was loaded ----
 
         private const uint TrackFrames = 64, SampleFrames = 1024; // 256 samples x 1024 frames = one game day
-        private const int HistoryLength = 256, ResponseLength = 200;
-        private readonly Queue<int[]> m_History = new Queue<int[]>(); // per sample: onCall, returning, total, bedsUsed, bedsTotal, new calls, then new calls per level (E D C B A O)
+        private const int HistoryLength = 256, ResponseLength = 200, WeekStep = 7; // week: 256 samples of 7 day-samples each = 7 game days
+        private const int Hilfsfrist = 15; // game minutes; same target as HILFSFRIST in ems-panel.tsx
+        // per sample: onCall, returning, total, bedsUsed, bedsTotal, new calls, new calls per level (E D C B A O), arrivals within Hilfsfrist, arrivals
+        private readonly Queue<int[]> m_History = new Queue<int[]>();
+        // Saved with the city: Persist() mirrors both histories into an EmsHistory buffer on the city entity, OnGameLoaded reads it back.
+        private readonly Queue<int[]> m_Week = new Queue<int[]>(); // same layout; states averaged, counts summed over WeekStep samples
+        private int[] m_WeekAcc = new int[14];
+        private int m_WeekN, m_SampleOk, m_SampleArrived;
         private readonly Dictionary<Entity, (Entity patient, uint since, bool counted)> m_Dispatch = new Dictionary<Entity, (Entity, uint, bool)>(); // RTW -> current call
         private readonly int[] m_CallsByLevel = new int[6]; // E D C B A O, the order of the UI
         private readonly int[] m_SampleLevels = new int[6]; // same, for the current sample only
@@ -721,6 +800,7 @@ namespace RealisticEMS
         {
             base.OnGamePreload(purpose, mode);
             m_History.Clear(); m_Dispatch.Clear(); m_CallInfo.Clear(); m_CallYear = -1; m_CallCounter = 0; Ampds.Forced.Clear(); m_Reasons.Clear(); m_Response.Clear();
+            m_Week.Clear(); m_WeekAcc = new int[14]; m_WeekN = m_SampleOk = m_SampleArrived = 0;
             System.Array.Clear(m_CallsByLevel, 0, m_CallsByLevel.Length); System.Array.Clear(m_SampleLevels, 0, m_SampleLevels.Length);
             m_TotalCalls = m_SampleCalls = 0;
         }
@@ -751,7 +831,8 @@ namespace RealisticEMS
                 }
                 if (d.since != 0 && OnSceneCareSystem.OnScene(em, e))
                 {
-                    m_Response.Add((int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute));
+                    int min = (int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute);
+                    m_Response.Add(min); m_SampleArrived++; if (min <= Hilfsfrist) m_SampleOk++;
                     if (m_Response.Count > ResponseLength) m_Response.RemoveAt(0);
                     d.since = 0;
                 }
@@ -769,9 +850,46 @@ namespace RealisticEMS
             var (rows, hospitals, _) = Collect();
             var rtws = rows.Where(r => !r.nef).ToList();
             m_History.Enqueue(new[] { rtws.Count(r => OnCall(r.status)), rtws.Count(r => r.status == "Rückfahrt"), rtws.Count,
-                hospitals.Sum(h => h.used), hospitals.Sum(h => h.beds), m_SampleCalls }.Concat(m_SampleLevels).ToArray());
-            m_SampleCalls = 0; System.Array.Clear(m_SampleLevels, 0, m_SampleLevels.Length);
+                hospitals.Sum(h => h.used), hospitals.Sum(h => h.beds), m_SampleCalls }.Concat(m_SampleLevels).Concat(new[] { m_SampleOk, m_SampleArrived }).ToArray());
+            m_SampleCalls = m_SampleOk = m_SampleArrived = 0; System.Array.Clear(m_SampleLevels, 0, m_SampleLevels.Length);
             while (m_History.Count > HistoryLength) m_History.Dequeue();
+            var last = m_History.Last();
+            for (int i = 0; i < last.Length; i++) m_WeekAcc[i] += last[i];
+            if (++m_WeekN < WeekStep) return;
+            for (int i = 0; i < 5; i++) m_WeekAcc[i] = (int)math.round(m_WeekAcc[i] / (float)WeekStep); // states: mean; counts stay summed
+            m_Week.Enqueue(m_WeekAcc); m_WeekAcc = new int[14]; m_WeekN = 0;
+            while (m_Week.Count > HistoryLength) m_Week.Dequeue();
+        }
+
+        // ---- persistence: [version, history count, week count, week step count, 14 week accumulators, history ints, week ints] ----
+        private const int HistoryVersion = 1, Stride = 14;
+        private CitySystem m_CitySys;
+
+        private void Persist()
+        {
+            var city = (m_CitySys ??= World.GetOrCreateSystemManaged<CitySystem>()).City;
+            if (city == Entity.Null || !EntityManager.Exists(city)) return;
+            var buf = EntityManager.HasBuffer<EmsHistory>(city) ? EntityManager.GetBuffer<EmsHistory>(city) : EntityManager.AddBuffer<EmsHistory>(city);
+            buf.Clear();
+            buf.Add(HistoryVersion); buf.Add(m_History.Count); buf.Add(m_Week.Count); buf.Add(m_WeekN);
+            foreach (var v in m_WeekAcc) buf.Add(v);
+            foreach (var row in m_History.Concat(m_Week)) foreach (var v in row) buf.Add(v);
+        }
+
+        protected override void OnGameLoaded(Colossal.Serialization.Entities.Context serializationContext)
+        {
+            base.OnGameLoaded(serializationContext);
+            var city = (m_CitySys ??= World.GetOrCreateSystemManaged<CitySystem>()).City;
+            if (city == Entity.Null || !EntityManager.HasBuffer<EmsHistory>(city)) return;
+            var buf = EntityManager.GetBuffer<EmsHistory>(city);
+            if (buf.Length < 4 + Stride || buf[0].v != HistoryVersion) return; // unknown layout: start empty
+            int nh = buf[1].v, nw = buf[2].v, i = 4 + Stride;
+            if (nh < 0 || nw < 0 || nh > HistoryLength || nw > HistoryLength || buf.Length != i + (nh + nw) * Stride) return;
+            m_WeekN = math.clamp(buf[3].v, 0, WeekStep - 1);
+            for (int k = 0; k < Stride; k++) m_WeekAcc[k] = buf[4 + k].v;
+            int[] Row() { var row = new int[Stride]; for (int k = 0; k < Stride; k++) row[k] = buf[i++].v; return row; }
+            for (int k = 0; k < nh; k++) m_History.Enqueue(Row());
+            for (int k = 0; k < nw; k++) m_Week.Enqueue(Row());
         }
 
         private static void Ints(IJsonWriter w, IList<int> values)

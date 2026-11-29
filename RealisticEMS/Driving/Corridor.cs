@@ -410,7 +410,7 @@ namespace RealisticEMS
                         }
                         m_Settled.Remove(car);
                         m_Sliding.Remove(car);
-                        float metres = cw.CarShift(k, cl.m_CurvePosition.x, m_Frame);
+                        float metres = WithPark(car, cw.CarShift(k, cl.m_CurvePosition.x, m_Frame));
                         float room = math.max(0.1f, cw.Width[k] - VehicleWidth(car));
                         cl.m_LanePosition = Ease(car, cl.m_LanePosition, LanePositionFor(car, cl, metres, cw.Width[k]), LateralStep * 16f / room);
                         em.SetComponentData(car, cl);
@@ -435,7 +435,7 @@ namespace RealisticEMS
                 var cl = valid ? em.GetComponentData<CarCurrentLane>(car) : default;
                 if (!valid || cl.m_Lane != cw.Lanes[k] || cl.m_ChangeLane != Entity.Null || Speed(car) >= 0.1f) { m_Sliding.Remove(car); continue; }
                 m_Visited++;
-                float metres = cw.CarShift(k, cl.m_CurvePosition.x, m_Frame);
+                float metres = WithPark(car, cw.CarShift(k, cl.m_CurvePosition.x, m_Frame));
                 float lateral = SetLateral(car, ref cl, metres, slide: true);
                 em.SetComponentData(car, cl);
                 m_ShiftedAt[car] = m_Frame;

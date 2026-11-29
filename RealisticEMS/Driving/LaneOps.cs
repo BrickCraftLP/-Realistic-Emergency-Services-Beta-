@@ -92,11 +92,11 @@ namespace RealisticEMS
         private Entity Tractor(Entity v) =>
             !EntityManager.HasComponent<Car>(v) && EntityManager.HasComponent<Controller>(v) ? EntityManager.GetComponentData<Controller>(v).m_Controller : v;
 
-        /// <summary>Metres a car can move from its lane centre to the lane edge without leaving it.</summary>
+        /// <summary>Metres a car can move from its lane centre to the lane edge without leaving it; into a free parking space beside it when held.</summary>
         private float EdgeShift(Entity car)
         {
             var cl = EntityManager.GetComponentData<CarCurrentLane>(car);
-            return math.max(0f, LaneWidth(cl.m_Lane) * 0.5f - VehicleWidth(car) * 0.5f - 0.05f);
+            return WithPark(car, math.max(0f, LaneWidth(cl.m_Lane) * 0.5f - VehicleWidth(car) * 0.5f - 0.05f));
         }
 
         /// <summary>Metres left on the current lane in driving direction.</summary>

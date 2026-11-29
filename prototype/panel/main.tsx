@@ -5,10 +5,10 @@ import { EmsPanel } from "../../RealisticEMS/UI/src/mods/ems-panel";
 // ---- fake city: jittered road grid, buildings, units ----
 let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 const roads: number[] = [], N = 9, STEP = 320, O = -(N - 1) * STEP / 2;
-const seg = (ax: number, az: number, bx: number, bz: number) => roads.push(ax, az, ax + (bx - ax) / 3 + rnd() * 20, az + (bz - az) / 3 + rnd() * 20, ax + 2 * (bx - ax) / 3, az + 2 * (bz - az) / 3, bx, bz);
+const seg = (ax: number, az: number, bx: number, bz: number, hw = 0) => roads.push(ax, az, ax + (bx - ax) / 3 + rnd() * 20, az + (bz - az) / 3 + rnd() * 20, ax + 2 * (bx - ax) / 3, az + 2 * (bz - az) / 3, bx, bz, hw ? 24 : 12, hw);
 for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
     const x = O + i * STEP + rnd() * 30, z = O + j * STEP + rnd() * 30;
-    if (i < N - 1) seg(x, z, O + (i + 1) * STEP, z); if (j < N - 1) seg(x, z, x, O + (j + 1) * STEP);
+    if (i < N - 1) seg(x, z, O + (i + 1) * STEP, z, +(j === 4)); if (j < N - 1) seg(x, z, x, O + (j + 1) * STEP, +(i === 4));
 }
 const hospitals = [{ name: "St. Mary", used: 38, beds: 40, accepts: false, ambulances: 2, x: -500, z: 420 }, { name: "Central Hospital", used: 61, beds: 90, accepts: true, ambulances: 3, x: 640, z: -300 }, { name: "East Clinic", used: 12, beds: 30, accepts: true, ambulances: 1, x: 300, z: 700 }];
 const stations = [{ name: "Depot North", total: 5, free: 2, onCall: 3, x: -200, z: 800 }, { name: "Depot South", total: 4, free: 3, onCall: 1, x: 100, z: -800 }];
@@ -16,7 +16,7 @@ const ST = ["Anfahrt", "am Einsatzort", "Transport", "Rückfahrt", "frei", "frei
 const REASONS = [["09E01", "E", "Not breathing"], ["10C01", "C", "Chest pain"], ["17B01", "B", "Falls"], ["26A01", "A", "Sick person"], ["06D01", "D", "Breathing problems"], ["29B01", "B", "Traffic accident"]];
 const vehicles = Array.from({ length: 9 }, (_, i) => {
     const status = ST[i % ST.length], act = ["Anfahrt", "am Einsatzort", "Transport"].includes(status), r = REASONS[i % REASONS.length];
-    return { callsign: `RTW ${i + 1}`, status, station: stations[i % 2].name, code: act ? r[0] : "", level: act ? r[1] : "", reason: act ? r[2] : "", units: act ? "RTW" + (i % 3 ? "" : " + NEF") : "",
+    return { x: (rnd() - .5) * 1700, z: (rnd() - .5) * 1700, callsign: `RTW ${i + 1}`, status, station: stations[i % 2].name, code: act ? r[0] : "", level: act ? r[1] : "", reason: act ? r[2] : "", units: act ? "RTW" + (i % 3 ? "" : " + NEF") : "",
         destination: status === "Transport" ? hospitals[1].name : act ? "Main St " + (10 + i) : "", call: act ? 100 + i : 0, callNo: act ? "R26" + String(100 + i).padStart(4, "0") : "", address: act ? "Main St " + (10 + i) : "", nef: false, x: (rnd() - .5) * 2000, z: (rnd() - .5) * 2000 };
 });
 const police = [{ callsign: "P1", status: "Streife", station: "Police HQ", x: 100, z: 100 }, { callsign: "P2", status: "Anfahrt", station: "Police HQ", x: -400, z: -200 }];

@@ -38,7 +38,9 @@ namespace RealisticEMS
                 var a = em.GetComponentData<Ambulance>(e);
                 bool atCall = CrewHoldSystem.Held.Contains(e) || (a.m_State & (AmbulanceFlags.AtTarget | AmbulanceFlags.Disembarking)) != 0
                               || m_Parking.IsParked(e);
-                if (speed > 0.5f || atCall) { m_Standing.Remove(e); continue; }
+                var target = em.HasComponent<Target>(e) ? em.GetComponentData<Target>(e).m_Target : Entity.Null;
+                // Idle at its depot (no job, e.g. just after a load): waiting, not stuck.
+                if (speed > 0.5f || atCall || a.m_State == 0 && target == Entity.Null) { m_Standing.Remove(e); continue; }
                 int n = m_Standing.TryGetValue(e, out var f) ? f + 1 : 1;
                 m_Standing[e] = n;
                 if (n != StandingFrames) continue;
@@ -47,12 +49,18 @@ namespace RealisticEMS
                 var blocker = em.HasComponent<Blocker>(e) ? em.GetComponentData<Blocker>(e) : default;
                 int pathLen = em.HasBuffer<PathElement>(e) ? em.GetBuffer<PathElement>(e).Length : -1;
                 int nav = em.HasBuffer<CarNavigationLane>(e) ? em.GetBuffer<CarNavigationLane>(e).Length : -1;
-                var target = em.HasComponent<Target>(e) ? em.GetComponentData<Target>(e).m_Target : Entity.Null;
                 var owner = em.HasComponent<Owner>(e) ? em.GetComponentData<Owner>(e).m_Owner : Entity.Null;
                 Log.Warn($"ambulance stuck ambulance={e.Index} state={a.m_State} target={target.Index} depot={owner.Index} lane={lane.m_Lane.Index} pos={lane.m_CurvePosition} " +
                              $"change_lane={lane.m_ChangeLane.Index} lane_flags={lane.m_LaneFlags} blocker={blocker.m_Blocker.Index} blocker_type={blocker.m_Type} " +
                              $"path={po.m_State} path_pos={po.m_ElementIndex}/{pathLen} nav={nav} stopped={em.HasComponent<Game.Objects.Stopped>(e)} " +
                              $"is_nef={NefDispatchSystem.NefByPatient.ContainsValue(e)} on_road={SidewalkParkingSystem.OnRoad.Contains(e)}");
+                // On the way to a call and held up by a vehicle for ~20 s (a jam at the depot exit, a queue of our own units):
+                // drive through the blocker like the deadlock fix above. ponytail: once per standstill; overlaps cars for a moment.
+                if (target != Entity.Null && blocker.m_Blocker != Entity.Null && (lane.m_LaneFlags & CarLaneFlags.IgnoreBlocker) == 0)
+                {
+                    lane.m_LaneFlags |= CarLaneFlags.IgnoreBlocker;
+                    em.SetComponentData(e, lane);
+                }
             }
             if (sweep)
                 foreach (var e in new List<Entity>(m_Standing.Keys)) if (!alive.Contains(e)) m_Standing.Remove(e);

@@ -13,6 +13,10 @@
   <ItemGroup>
     <!-- Source: https://www.einsatzcodes.at/export.php (Einsatzcodes Wien). Edit the CSV to change codes/units. -->
     <EmbeddedResource Include="Data\einsatzcodes.csv" LogicalName="RealisticEMS.Data.einsatzcodes.csv" />
+    <EmbeddedResource Include="Data
+ef_label_de.png" LogicalName="RealisticEMS.Data.nef_label_de.png" />
+    <EmbeddedResource Include="Data
+ef_label_en.png" LogicalName="RealisticEMS.Data.nef_label_en.png" />
   </ItemGroup>
 
   <ItemGroup>

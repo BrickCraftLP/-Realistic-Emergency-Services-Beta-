@@ -3,7 +3,7 @@ import { useLocalization } from "cs2/l10n";
 import { PanelSection, PanelSectionRow } from "cs2/ui";
 import { useEffect, useRef, useState } from "react";
 
-// Rendered for RealisticEMS.StationCallsignSection (C#): station callsign, 1-4 letters/digits, empty = number.
+// Rendered for RealisticEMS.StationCallsignSection (C#): station callsign, 1-8 letters/digits, empty = number.
 // slots > 0 adds the ambulance slider (StationFleetSystem): fire station = ambulances vs. fire engines, depot = ambulances on duty.
 // Material 3 dark scheme, same tokens as .shell.dark in ems-panel.module.scss (the game's info panel is dark).
 const M3 = { primary: "#aac7ff", onPrimary: "#0a305f", track: "#3e4759", ink: "#e2e2e9", ink2: "#c4c6d0", outline: "#8e9099", error: "#ffb4ab", onError: "#690005" };
@@ -13,17 +13,19 @@ const CallsignField = ({ label, value, onSave }: { label: string; value: string;
     const [v, setV] = useState(value);
     const [focus, setFocus] = useState(false);
     useEffect(() => setV(value), [value]);
-    const save = () => { if (v !== value) onSave(v); };
+    const latest = useRef(value); latest.current = value;
+    // C# ignores a callsign another station already has: show the real value again after the round trip
+    const save = () => { if (v !== value) { onSave(v); setTimeout(() => setV(latest.current), 300); } };
     return (
         <div style={{ position: "relative", padding: "10rem 0 6rem" }}>
             <span style={{ position: "absolute", left: "12rem", top: "2rem", padding: "0 4rem", fontSize: "12rem", lineHeight: "16rem",
                 color: focus ? M3.primary : M3.ink2, backgroundColor: "rgba(30,34,39,1)" }}>{label}</span>
-            <input value={v} maxLength={4} placeholder="1-4" aria-label={label}
+            <input value={v} maxLength={10} placeholder="1-10" aria-label={label}
                 style={{ width: "100%", height: "48rem", padding: "0 16rem", borderRadius: "4rem", fontSize: "18rem", fontWeight: 700,
                     letterSpacing: "2rem", textTransform: "uppercase", color: M3.ink, backgroundColor: "transparent",
                     border: focus ? `2rem solid ${M3.primary}` : `1rem solid ${M3.outline}` }}
                 onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); save(); }}
-                onChange={e => setV(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4))}
+                onChange={e => setV(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 10))}
                 onKeyDown={e => e.key === "Enter" && save()} />
         </div>
     );
@@ -38,6 +40,12 @@ export const StationSection = (p: {
     return (
         <PanelSection>
             <CallsignField label={de ? "Funkkennung" : "Callsign"} value={p.callsign} onSave={v => trigger("StationCallsignSection", "set", v)} />
+            <div style={{ display: "flex", gap: "8rem", padding: "2rem 0 6rem" }}>
+                {[["generate", de ? "Kennung erzeugen" : "Generate callsign"], ["generateAll", de ? "Alle Wachen benennen" : "Rename all stations"]].map(([a, l]) =>
+                    <button key={a} onClick={() => trigger("StationCallsignSection", a)}
+                        style={{ flex: 1, height: "36rem", borderRadius: "18rem", border: `1rem solid ${M3.outline}`, fontSize: "14rem", fontWeight: 600,
+                            backgroundColor: "transparent", color: M3.primary }}>{l}</button>)}
+            </div>
             {p.fire && p.slots > 0 && <CallsignField label={de ? "Funkkennung RTW" : "Ambulance callsign"} value={p.ambCallsign}
                 onSave={v => trigger("StationCallsignSection", "setAmb", v)} />}
             {p.slots > 0 && <FleetSlider slots={p.slots} value={p.ambulances} action="setAmbulances"

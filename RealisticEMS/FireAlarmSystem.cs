@@ -1,4 +1,4 @@
-using Colossal.Entities;
+﻿using Colossal.Entities;
 using Colossal.Mathematics;
 using Game;
 using Game.Buildings;
@@ -51,16 +51,19 @@ namespace RealisticEMS
             public readonly List<(Entity node, Entity edge, Entity post)> Cordons = new List<(Entity, Entity, Entity)>();
             public readonly List<Entity> Roads = new List<Entity>(); // closed segments: from the nearest junction on one side to the other
             public Entity EngineLeader; // first engine on scene: the others line up behind it
+            public uint SetupUntil; public float SetupIntensity; // first engine on scene: size-up, water supply, hose lines; the attack starts after
             public uint ControlFrom; public float ControlIntensity; // first engine at work: from then the fire dies down evenly until MinFrames
             public bool EnginesReleased; // controlled period over: held engines back to vanilla to put out the rest
             public uint OutAt; // frame the fire went out (0: still burning); the scene stays until MinHours are over
             public readonly HashSet<Entity> Engines = new HashSet<Entity>(); // engines that worked this fire: held after it is out
             public uint MinFrames => (uint)(MinHours[(int)Level] * 60 * OnSceneCareSystem.FramesPerGameMinute * FireClock); // game frames
-            public uint BurnEnd => Start + (uint)(MinFrames * BurnShare); // the fire is out by then once engines work
+            public uint BurnEnd => Start + (uint)(MinFrames * BurnShare) + SetupFrames; // setup delays the end of the fire
+            public static uint SetupFrames => (uint)(Mod.Setting.FireSetupMinutes * OnSceneCareSystem.FramesPerGameMinute * FireClock); // the fire is out by then once engines work
             public bool Over(uint now) => OutAt != 0 && now - Start >= MinFrames;
             public int Pending; // engines still to hand to a station
             public uint EngineTry; // last SendEngines that came up short (0: none), see RetryFrames
             public Entity Staging; public uint RescueTry; // where the rescue service standby lines up; last top-up
+            public uint PoliceTry; // last road-block police top-up
         }
 
         /// <summary>
@@ -89,7 +92,7 @@ namespace RealisticEMS
         private static readonly float4 ClosedCost = new float4(600f, 2000f, 20f, 50f);
         private bool m_Restore;
         private EntityQuery m_EnginePrefabs, m_Patients, m_Engines, m_EnginesDriving;
-        private readonly Dictionary<Entity, int> m_Waiting = new Dictionary<Entity, int>(); // engine standing near its fire without arriving -> frames
+        private readonly Dictionary<Entity, (int frames, float best)> m_Waiting = new Dictionary<Entity, (int, float)>(); // engine near its fire without arriving -> frames without getting closer, closest distance
         private SidewalkParkingSystem m_Parking;
         private readonly HashSet<Entity> m_Taken = new HashSet<Entity>(); // patients a standby ambulance was reserved for
         private ResponderDispatchSystem m_Responders;
@@ -137,6 +140,7 @@ namespace RealisticEMS
             using var burning = m_Burning.ToEntityArray(Allocator.Temp);
             if (!m_CostRaised && !m_CarPathfind.IsEmptyIgnoreFilter) RaiseClosedCost();
             if (m_Restore) { m_Restore = false; Restore(burning, now); }
+            FireHelisOnlyForWildfires(burning.Length);
             if (!Mod.Setting.EnableFireAlarms) { foreach (var b in new List<Entity>(Scenes.Keys)) End(b); return; }
             var alive = new HashSet<Entity>();
             foreach (var b in burning)
@@ -178,7 +182,7 @@ namespace RealisticEMS
                 foreach (var e in s.Engines)
                     if (em.Exists(e) && !em.HasComponent<Deleted>(e) && em.HasComponent<Game.Objects.TripSource>(e)) em.RemoveComponent<Game.Objects.TripSource>(e); // path end kept: it keeps extinguishing
             }
-            foreach (var kv in Scenes) if (alive.Contains(kv.Key)) SendRescue(kv.Key, kv.Value);
+            foreach (var kv in Scenes) if (alive.Contains(kv.Key)) { SendRescue(kv.Key, kv.Value); SendPolice(kv.Key, kv.Value); }
             foreach (var b in new List<Entity>(Scenes.Keys))
             {
                 var s = Scenes[b];
@@ -196,10 +200,22 @@ namespace RealisticEMS
         {
             s.Pending += engines; // handed to a station by SendEngines
             SendRescue(b, s);
-            // Police only for the road blocks: one car per closed street entry, sent with the first alarm.
-            if (s.Alarm != 1 || !s.Closed || s.Cordons.Count == 0) return;
+            SendPolice(b, s, true);
+        }
+
+        /// <summary>
+        /// Police only for the road blocks: one car per closed street entry. Retried every RescueRetry frames while it
+        /// burns, so a road block that found no free car at the first alarm (or lost its car) still gets one.
+        /// </summary>
+        private void SendPolice(Entity b, Scene s, bool now = false)
+        {
+            if (!s.Closed || s.Cordons.Count == 0) return;
+            uint frame = m_Sim.frameIndex;
+            if (!now && frame - s.PoliceTry < RescueRetry) return;
+            s.PoliceTry = frame;
             var posts = s.Cordons.ConvertAll(c => (c.post != Entity.Null ? c.post : b, c.edge, c.node));
-            m_Responders.DispatchPoliceToFire(b, posts, HoldFrames(s));
+            int sent = m_Responders.DispatchPoliceToFire(b, posts, HoldFrames(s));
+            if (sent > 0) Log.Info($"fire_police building={b.Index} cars={sent} road_blocks={s.Cordons.Count}");
         }
 
 
@@ -213,6 +229,8 @@ namespace RealisticEMS
             if (s.Code == null) return;
             uint frame = m_Sim.frameIndex;
             if (!now && frame - s.RescueTry < RescueRetry) return;
+            // Units keep vanishing on the way (no route to staging): stop; patients fall back to vanilla dispatch.
+            if (ResponderDispatchSystem.StandbyLost.TryGetValue(b, out var lost) && lost >= MaxStandbyLost) return;
             int rtw = math.max(0, s.Code.Rtw - m_Responders.StandbyCount(b, false));
             int nef = Mod.Setting.EnableNef ? math.max(0, s.Code.Nef - m_Responders.StandbyCount(b, true)) : 0;
             if (rtw + nef == 0) return;
@@ -223,6 +241,7 @@ namespace RealisticEMS
         }
 
         private const uint RescueRetry = 512;
+        private const int MaxStandbyLost = 2;
         // Safety ceiling for held police/standby: the minimum scene time plus two hours and 30 min per further alarm.
         private static uint HoldFrames(Scene s) => s.MinFrames + (uint)((120 + 30 * (s.Alarm - 1)) * OnSceneCareSystem.FramesPerGameMinute * FireClock);
 
@@ -302,11 +321,15 @@ namespace RealisticEMS
                 if (!Scenes.ContainsKey(b) || em.HasComponent<Game.Objects.TripSource>(e)) continue;
                 float speed = em.TryGetComponent<Game.Objects.Moving>(e, out var mv) ? math.length(mv.m_Velocity) : 0f;
                 var at = em.GetComponentData<Game.Objects.Transform>(e).m_Position;
-                if (speed > 0.5f || math.distance(at.xz, em.GetComponentData<Game.Objects.Transform>(b).m_Position.xz) > ArriveRadius) continue;
+                float dist = math.distance(at.xz, em.GetComponentData<Game.Objects.Transform>(b).m_Position.xz);
+                if (dist > ArriveRadius) continue;
                 seen.Add(e);
-                int waited = (m_Waiting.TryGetValue(e, out var w) ? w : 0) + 64;
-                m_Waiting[e] = waited;
-                if (waited < ArriveWait) continue;
+                // Not getting closer counts, moving or not: an engine turning around in front of a closed street or a
+                // crash rocks forward and back for ever (vanilla 3-point turn) and never stands still.
+                var w = m_Waiting.TryGetValue(e, out var old) ? old : (frames: 0, best: float.MaxValue);
+                w = dist < w.best - 2f ? (0, dist) : (w.frames + 64, w.best);
+                m_Waiting[e] = w;
+                if (w.frames < (speed > 0.5f ? ManoeuvreWait : ArriveWait)) continue;
                 m_Parking.EndPathHere(e);
                 m_Waiting.Remove(e);
                 Log.Info($"fire_engine={e.Index} stuck behind others at fire={b.Index}, counts as arrived");
@@ -316,6 +339,7 @@ namespace RealisticEMS
 
         private const float ArriveRadius = 90f;
         private const int ArriveWait = 192; // frames standing still near the fire
+        private const int ManoeuvreWait = 768; // frames moving near the fire without getting closer (turning around)
 
         private const int EscalateEngines = 2;
         /// <summary>
@@ -484,9 +508,13 @@ namespace RealisticEMS
                         ResponderDispatchSystem.HoldVehicle(em, e, left + 3600);
                         Log.Info($"fire_engine={e.Index} at work at fire={kv.Key.Index}, held (leader={(s.EngineLeader == Entity.Null ? e : s.EngineLeader).Index})");
                     }
-                if (!kv.Value.Contains(s.EngineLeader)) s.EngineLeader = kv.Value[0];
+                // Stable order: the query's order changes between updates, and a reordered row swaps engines back and forth.
+                kv.Value.Sort((a, c) => a.Index.CompareTo(c.Index));
+                var row = m_Parking.ParkTaughtAtFire(kv.Key, kv.Value); // taught spots first, the rest in a row
+                if (row.Count == 0) continue;
+                if (!row.Contains(s.EngineLeader)) s.EngineLeader = row[0];
                 float queued = 0f;
-                foreach (var f in kv.Value)
+                foreach (var f in row)
                 {
                     if (f == s.EngineLeader) continue;
                     m_Parking.LineUpBehind(f, s.EngineLeader, (m_Parking.VehicleLength(s.EngineLeader) + m_Parking.VehicleLength(f)) * 0.5f + queued);
@@ -637,15 +665,41 @@ namespace RealisticEMS
             Log.Info($"fire: restored scenes={burning.Length} closed_streets={roads.Count} lifted_leftover_lanes={opened}");
         }
 
+        /// <summary>Fire helicopters fly only to wildfires: parked ones are taken out of service (Disabled, so vanilla dispatch
+        /// skips them) while no fire burns outside a building. Off (setting or fire alarms off): all back in service.</summary>
+        // ponytail: a heli already in the air to a building fire is not recalled.
+        private void FireHelisOnlyForWildfires(int buildingFires)
+        {
+            var em = EntityManager;
+            if (m_FireHelis == default)
+            {
+                m_FireHelis = GetEntityQuery(ComponentType.ReadWrite<Game.Vehicles.FireEngine>(), ComponentType.ReadOnly<Game.Vehicles.Helicopter>(), ComponentType.ReadOnly<ParkedCar>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+                m_AllFires = GetEntityQuery(ComponentType.ReadOnly<OnFire>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            }
+            bool wildfire = m_AllFires.CalculateEntityCount() > buildingFires;
+            bool off = Mod.Setting.EnableFireAlarms && Mod.Setting.FireHelisWildfireOnly && !wildfire;
+            using var helis = m_FireHelis.ToEntityArray(Allocator.Temp);
+            foreach (var h in helis)
+            {
+                var f = em.GetComponentData<Game.Vehicles.FireEngine>(h);
+                if (((f.m_State & FireEngineFlags.Disabled) != 0) == off) continue;
+                f.m_State ^= FireEngineFlags.Disabled;
+                em.SetComponentData(h, f);
+            }
+        }
+        private EntityQuery m_FireHelis, m_AllFires;
+
         public Level Classify(Entity b)
         {
             var em = EntityManager;
             if (em.HasComponent<Game.Buildings.Hospital>(b) || em.HasComponent<Game.Buildings.School>(b)) return Level.Public;
+            // High-rise (over ~30 m, about 10 floors): large first alarm whatever the use.
+            if (em.TryGetComponent<ObjectGeometryData>(em.GetComponentData<PrefabRef>(b).m_Prefab, out var geo) && geo.m_Size.y > 30f) return Level.Large;
             if (em.HasComponent<IndustrialProperty>(b) && !em.HasComponent<OfficeProperty>(b)) return Level.Industrial;
             var prefab = em.GetComponentData<PrefabRef>(b).m_Prefab;
             if (em.HasComponent<ResidentialProperty>(b) && em.TryGetComponent<BuildingPropertyData>(prefab, out var props))
                 return props.m_ResidentialProperties <= 2 ? Level.Small : props.m_ResidentialProperties <= 20 ? Level.Medium : Level.Large;
-            // ponytail: lot area as size for commercial/office/other; height would be better for towers.
+            // ponytail: lot area as size for commercial/office/other; towers are caught by height above.
             int area = em.TryGetComponent<BuildingData>(prefab, out var bd) ? bd.m_LotSize.x * bd.m_LotSize.y : 0;
             if (em.HasComponent<OfficeProperty>(b)) return area <= 16 ? Level.Medium : Level.Large;
             return area <= 9 ? Level.Small : area <= 36 ? Level.Medium : Level.Large;
@@ -732,7 +786,15 @@ namespace RealisticEMS
         private static void Control(EntityManager em, Entity b, FireAlarmSystem.Scene s, uint now)
         {
             if (!em.TryGetComponent<OnFire>(b, out var f)) return;
-            if (s.ControlFrom == 0) { s.ControlFrom = now; s.ControlIntensity = math.max(f.m_Intensity, 1f); }
+            if (s.ControlFrom == 0)
+            {
+                // Setup first: the fire keeps its intensity (vanilla extinguishing overridden) until the attack starts.
+                // ponytail: only the first unit's setup counts; later units join an attack already set up.
+                if (s.SetupUntil == 0) { s.SetupUntil = now + FireAlarmSystem.Scene.SetupFrames; s.SetupIntensity = f.m_Intensity; Log.Info($"fire_setup building={b.Index} until={s.SetupUntil}"); }
+                if (now < s.SetupUntil) { f.m_Intensity = math.max(f.m_Intensity, s.SetupIntensity); em.SetComponentData(b, f); return; }
+                s.ControlFrom = now; s.ControlIntensity = math.max(f.m_Intensity, 1f);
+                Log.Info($"fire_attack building={b.Index} intensity={s.ControlIntensity:0.0}");
+            }
             uint end = s.BurnEnd;
             float left = now >= end ? 0f : (float)(end - now) / math.max(1u, end - s.ControlFrom);
             f.m_Intensity = left > 0f ? math.max(0.5f, s.ControlIntensity * left) : 0f; // 0: out

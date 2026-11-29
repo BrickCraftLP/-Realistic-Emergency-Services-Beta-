@@ -818,6 +818,31 @@ $slide: 0.34s $ease-emph;
 // ---- theme: light/dark switch on .shell (class .dark) ----
 .shell { --primary: #415f91; --on-primary: #ffffff; --primary-container: #d6e3ff; --secondary-container: #dae2f9; --on-secondary-container: #131c2c; --ink: #191c20; --ink-2: #44474e; --ink-3: #74777f; --line: #c4c6d0; --surface: #ecedf5; --surface-hi: #e1e2ea; --card: #f3f3fa; --bg: #f9f9ff; --shade: 25,28,32; --bgc: 249,249,255; --hover: #c9d5ec;}
 .shell.dark { --primary: #aac7ff; --on-primary: #0a305f; --primary-container: #284777; --secondary-container: #3e4759; --on-secondary-container: #dae2f9; --ink: #e2e2e9; --ink-2: #c4c6d0; --ink-3: #8e9099; --line: #44474e; --surface: #1e2227; --surface-hi: #2c3036; --card: #191c20; --bg: #111318; --shade: 226,226,233; --bgc: 17,19,24; --hover: #3a4a66; color-scheme: dark; }
+// Accent themes (Appearance page): only the accent tokens change; neutrals stay. Blue = default above.
+// Order: primary, on-primary, primary-container, secondary-container, on-secondary-container, hover.
+$themes: (
+    red:    ((#b42318, #fff, #ffdad6, #f7dcd9, #2d1512, #f0c9c4), (#ffb4a9, #561e19, #73342e, #5c3f3b, #ffdad6, #7a4640)),
+    green:  ((#386a20, #fff, #b7f397, #d7e8cd, #121f0d, #c2d8b5), (#9cd67d, #0b3900, #205107, #3b4b38, #d7e8cd, #46603c)),
+    teal:   ((#006a6a, #fff, #9cf1f0, #cce8e7, #051f1f, #b0d6d5), (#80d5d4, #003737, #004f50, #324b4b, #cce8e7, #2f6567)),
+    purple: ((#6750a4, #fff, #eaddff, #e8def8, #1d192b, #d6c9ee), (#d0bcff, #381e72, #4f378b, #4a4458, #e8def8, #5e4d82)),
+    amber:  ((#8c5000, #fff, #ffddb8, #f1e0cb, #261904, #e8cfa8), (#ffb86a, #4a2800, #6a3c00, #584333, #f3dfd0, #7a5a30)),
+);
+@mixin accent($c) {
+    --primary: #{nth($c, 1)}; --on-primary: #{nth($c, 2)}; --primary-container: #{nth($c, 3)};
+    --secondary-container: #{nth($c, 4)}; --on-secondary-container: #{nth($c, 5)}; --hover: #{nth($c, 6)};
+}
+@each $name, $pair in $themes {
+    .shell.t_#{$name} { @include accent(nth($pair, 1)); }
+    .shell.dark.t_#{$name} { @include accent(nth($pair, 2)); }
+}
+.swatches { display: flex; flex-direction: row; align-items: center; }
+.swatch, .swatchOn { width: 32rem; height: 32rem; margin-left: 12rem; padding: 0; border-radius: 16rem; cursor: pointer; outline: none;
+    border: 2rem solid $line; transition: transform $press, box-shadow $motion;
+    &:hover { transform: scale(1.08); }
+    &:active { transform: scale(0.94); }
+    &:focus-visible { box-shadow: $focus; }
+}
+.swatchOn { border-color: $bg; box-shadow: 0 0 0 3rem $ink; }
 .dark {
     .ptileIcon { background-color: #2c3036; }
     .ptileNote { color: rgba(var(--shade), 0.7); }
@@ -854,3 +879,334 @@ $slide: 0.34s $ease-emph;
 // Fire cover plan: proposed new fire station.
 .mkNewSite { width: 16rem; height: 16rem; border-radius: 4rem; background-color: #f08a24; border: 2rem solid #fff; }
 .planRow { padding: 6rem 0; font-size: 14rem; color: $ink-2; }
+
+// ---- Dashboard widget grid (dashboard-preview/index.html). Positions/sizes are set inline in rem by DashboardTab. ----
+$wg-radius: 28rem;
+.ndHint { margin: 0 0 12rem 0; font-size: 13rem; color: $ink-2; }
+.ndHost { position: relative; }
+.wg { position: absolute; display: flex; flex-direction: column; padding: 12rem 16rem; background-color: $card; border-radius: $wg-radius; overflow: hidden; color: $ink;
+    animation: ems-enter 0.32s $ease-emph both;
+    transition: left 0.4s $ease-emph, top 0.4s $ease-emph, width 0.4s $ease-emph, height 0.4s $ease-emph, box-shadow $motion; }
+.wgDragging { transition: none; z-index: 10; box-shadow: 0 12rem 32rem rgba(var(--shade), 0.35); }
+.editing .wg { border-width: 2rem; border-style: dashed; border-color: $ink-3; }
+.wgHead { display: flex; flex-direction: row; align-items: center; min-height: 24rem; margin-bottom: 6rem;
+    h2 { margin: 0; font-size: 16rem; font-weight: 600; letter-spacing: 0.1rem; color: $ink; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.editing .wgHead { min-height: 40rem; cursor: move; }
+.wgIcon { display: flex; margin-right: 8rem; color: $ink-2; svg { width: 20rem; height: 20rem; } }
+.wgTools { display: flex; flex-direction: row; margin-left: auto; padding-left: 8rem; }
+.wgBtn { height: 36rem; min-width: 36rem; padding: 0 12rem; margin-left: 6rem; border-radius: 18rem; border-width: 1rem; border-style: solid; border-color: $ink-3; background-color: $surface-hi; color: $ink-2; font-size: 13rem; white-space: nowrap; cursor: pointer;
+    transition: transform $press, color $motion; &:hover { color: $ink; } &:active { transform: scale(0.94); } }
+.wgResize { position: absolute; right: 8rem; bottom: 8rem; width: 16rem; height: 16rem; border-right-width: 3rem; border-right-style: solid; border-right-color: $ink-3; border-bottom-width: 3rem; border-bottom-style: solid; border-bottom-color: $ink-3; border-radius: 0 0 6rem 0; cursor: nwse-resize; z-index: 5; }
+.wgBody { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+// full-bleed (map): no padding; header floats on top while editing
+.wgBleed { padding: 0;
+    .wgHead { position: absolute; left: 12rem; right: 12rem; top: 10rem; z-index: 6; margin: 0; padding: 0 8rem; border-radius: 24rem; background-color: rgba(var(--bgc), 0.88); }
+    .map { border-radius: 0; } }
+.wgLegend { position: absolute; left: 12rem; bottom: 12rem; z-index: 2; display: flex; flex-direction: row; padding: 6rem 12rem; border-radius: 16rem; background-color: rgba(var(--bgc), 0.88); }
+
+// widget content atoms
+.dBig { font-weight: 600; line-height: 1; color: $ink; font-variant-numeric: tabular-nums; }
+.dRing { position: relative; flex: none; align-self: center; }
+.lbl { font-size: 13rem; color: $ink-2; }
+.lblCtr { font-size: 13rem; color: $ink-2; text-align: center; margin-top: 6rem; }
+.mWrap { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; > * { margin-bottom: 8rem; } }
+.mWrapTight { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: space-around; }
+.mWide { flex: 1; min-height: 0; display: flex; flex-direction: row; align-items: center; .dRing { margin-right: 20rem; } }
+.mText { min-width: 0; display: flex; flex-direction: column; .dBig { margin-bottom: 6rem; } }
+.mCol { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+.fillBox { flex: 1; min-height: 0; position: relative; }
+.nTiles { flex: 1; display: flex; flex-direction: row; }
+.nTile { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 12rem; margin-left: 10rem; border-radius: 24rem; background-color: $surface-hi; &:first-child { margin-left: 0; } }
+.nv { font-size: 26rem; font-weight: 600; line-height: 1.1; color: $ink; font-variant-numeric: tabular-nums; }
+.pillCol { flex: 1; min-height: 0; display: flex; flex-direction: column; .ptile { flex: 1; min-height: 0; margin-bottom: 8rem; &:last-child { margin-bottom: 0; } } }
+.lrow { display: flex; flex-direction: row; justify-content: space-between; align-items: center; flex: 1; border-top-width: 1rem; border-top-style: solid; border-top-color: $line; font-size: 14rem; color: $ink;
+    &:first-child { border-top: none; } b { font-size: 18rem; font-weight: 500; font-variant-numeric: tabular-nums; } }
+.wlist { flex: 1; min-height: 0; }
+.cRow { display: flex; flex-direction: row; align-items: center; min-height: 36rem; border-top-width: 1rem; border-top-style: solid; border-top-color: $line; font-size: 14rem; color: $ink; cursor: pointer;
+    &:first-child { border-top: none; } > * { margin-right: 12rem; } .clip { flex: 1; } &:hover { background-color: rgba(var(--shade), 0.06); } }
+.chipsWrap { display: flex; flex-direction: row; flex-wrap: wrap; }
+.cChip { display: flex; flex-direction: row; align-items: center; margin: 0 8rem 8rem 0; padding: 4rem 10rem 4rem 4rem; border-radius: 16rem; background-color: $surface-hi; font-size: 13rem; color: $ink; b { margin-left: 6rem; } }
+.barsBox { flex: 1; min-height: 0; display: flex; flex-direction: row; align-items: flex-end; margin-top: 8rem;
+    > div { flex: 1; margin: 0 2rem; border-radius: 4rem 4rem 0 0; background-color: $primary; transition: height 0.5s $ease-emph; } }
+.hRow { display: flex; flex-direction: row; align-items: center; min-height: 40rem; font-size: 14rem; color: $ink; .clip { width: 34%; } .num { width: 40rem; text-align: right; } }
+.hbar { flex: 1; margin: 0 12rem; }
+.hCards { flex: 1; display: flex; flex-direction: row; }
+.hCard { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; margin-left: 8rem; padding: 8rem; border-radius: 22rem; background-color: $surface-hi; border-top: 4rem solid; text-align: center;
+    &:first-child { margin-left: 0; } .lbl { max-width: 100%; } }
+.aRow { display: flex; flex-direction: row; align-items: center; padding: 6rem 0; border-top-width: 1rem; border-top-style: solid; border-top-color: $line; &:first-child { border-top: none; } }
+.aDot { flex: none; width: 10rem; height: 10rem; margin-right: 12rem; border-radius: 5rem; }
+.aBody { min-width: 0; flex: 1; }
+.aT { font-size: 14rem; font-weight: 500; color: $ink; }
+.aX { font-size: 12rem; color: $ink-2; }
+.emptyW { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: $ink-2;
+    svg { width: 32rem; height: 32rem; margin-bottom: 4rem; color: $ink-3; } b { font-size: 15rem; font-weight: 600; color: $ink; } span { margin-top: 4rem; font-size: 13rem; max-width: 240rem; } }
+
+// Edit / Add split button + round reset/done, left of the time-window pill
+.dashTools { position: absolute; right: 280rem; top: 0; display: flex; flex-direction: row; align-items: center; animation: ems-sub-in 0.24s $ease-out both; }
+.dEdit { display: flex; flex-direction: row; align-items: center; height: 40rem; padding: 0 18rem 0 14rem; border: none; border-radius: 20rem; background-color: $secondary-container; color: $on-secondary-container; cursor: pointer; outline: none;
+    font-size: 14rem; transition: border-radius 0.3s $ease-emph, background-color $motion, transform $press;
+    svg { width: 18rem; height: 18rem; margin-right: 8rem; } b { font-weight: 500; }
+    &:active { transform: scale(0.97); } &:focus-visible { box-shadow: $focus; } }
+.dEditOn { background-color: $primary; color: $on-primary; border-radius: 8rem; }
+.dRound { display: flex; align-items: center; justify-content: center; width: 40rem; height: 40rem; margin: 0 3rem; padding: 0; border: none; border-radius: 20rem; background-color: $primary; color: $on-primary; cursor: pointer; outline: none;
+    animation: ems-pop 0.28s $ease-out both; transition: transform $press; svg { width: 20rem; height: 20rem; } &:active { transform: scale(0.94); } &:focus-visible { box-shadow: $focus; } }
+
+// "Add a widget" picker: covers the shell
+.creator { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; padding: 24rem 48rem; background-color: $bg; color: $ink; text-align: center;
+    animation: ems-enter 0.3s $ease-emph both;
+    h2 { margin: 24rem 0 8rem 0; font-size: 36rem; line-height: 44rem; font-weight: 500; } p { margin: 0 0 24rem 0; font-size: 16rem; color: $ink-2; } }
+.crBack { position: absolute; left: 24rem; top: 24rem; width: 48rem; height: 48rem; padding: 0; border: none; border-radius: 24rem; background-color: $secondary-container; color: $on-secondary-container; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; transition: transform $press; svg { width: 24rem; height: 24rem; } &:active { transform: scale(0.92); } }
+.crGrid { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: center; width: 100%; }
+.crTile { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 220rem; height: 190rem; margin: 8rem; padding: 12rem; border: none; border-radius: 32rem; color: $ink; cursor: pointer; outline: none;
+    animation: ems-enter 0.32s $ease-emph both; transition: transform $press;
+    svg { width: 36rem; height: 36rem; padding: 10rem; margin-bottom: 10rem; border-radius: 28rem; background-color: rgba(255, 255, 255, 0.7); }
+    b { font-size: 17rem; font-weight: 600; } span { margin-top: 6rem; font-size: 12rem; line-height: 16rem; color: $ink-2; }
+    &:active { transform: scale(0.97); } &:focus-visible { box-shadow: $focus; } &:disabled { opacity: 0.4; cursor: default; } }
+.crTone0 { background-color: #cdf5ef; } .crTone1 { background-color: #ece0fb; } .crTone2 { background-color: #fbdcd8; }
+.crTone3 { background-color: #fde8c8; } .crTone4 { background-color: #d8e6fb; } .crTone5 { background-color: #d6f0d4; }
+.dark { .crTone0 { background-color: #123a35; } .crTone1 { background-color: #33264a; } .crTone2 { background-color: #4a2420; }
+    .crTone3 { background-color: #4a3512; } .crTone4 { background-color: #1c3350; } .crTone5 { background-color: #1c3a1f; } .crTile svg { background-color: rgba(0, 0, 0, 0.25); } }
+// style carousel: current style big, direct neighbours squeezed, the rest collapsed
+.carRow { display: flex; flex-direction: row; align-items: center; justify-content: center; width: 100%; }
+.carNav { flex: none; display: flex; align-items: center; justify-content: center; width: 48rem; height: 48rem; margin: 0 6rem; padding: 0; border: none; border-radius: 24rem; background-color: $secondary-container; color: $on-secondary-container; cursor: pointer;
+    transition: transform $press, opacity $motion; svg { width: 24rem; height: 24rem; } &:active { transform: scale(0.92); } &:disabled { opacity: 0.38; cursor: default; } }
+.cItem { position: relative; flex: none; width: 0; height: 380rem; margin: 0; border-radius: 32rem; overflow: hidden; background-color: $surface-hi; opacity: 0; cursor: pointer;
+    transition: width 0.5s $ease-emph, margin 0.5s $ease-emph, opacity 0.25s $ease-out; }
+.cItemNear { width: 120rem; margin: 0 6rem; opacity: 1; }
+.cItemCur { width: 700rem; margin: 0 6rem; opacity: 1; }
+.cPrev { position: absolute; left: 0; top: 0; width: 700rem; height: 100%; display: flex; align-items: center; justify-content: center; }
+.pv { position: relative; display: flex; flex-direction: column; flex: none; overflow: hidden; padding: 12rem 16rem; background-color: $card; border-radius: $wg-radius; text-align: left; }
+.cName { position: absolute; left: 16rem; bottom: 14rem; padding: 6rem 14rem; border-radius: 14rem; background-color: $secondary-container; color: $on-secondary-container; font-size: 14rem; font-weight: 500; animation: ems-label-in 0.3s $ease-out both; }
+.mapPrev { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 20rem; background-color: #AADAFF; color: #191c20; svg { width: 40rem; height: 40rem; margin-bottom: 8rem; } }
+.dots { display: flex; flex-direction: row; justify-content: center; margin-top: 14rem; > i { width: 8rem; height: 8rem; margin: 0 3rem; border-radius: 4rem; background-color: $ink-3; opacity: 0.4; transition: width 0.3s $ease-emph, opacity 0.2s; } }
+.dots > i.dotOn { width: 24rem; opacity: 1; background-color: $primary; }
+.crAdd { display: flex; flex-direction: row; align-items: center; height: 56rem; margin-top: 20rem; padding: 0 28rem 0 20rem; border: none; border-radius: 28rem; background-color: $primary; color: $on-primary; font-size: 16rem; font-weight: 500; cursor: pointer;
+    transition: transform $press, border-radius 0.3s $ease-emph; svg { width: 24rem; height: 24rem; margin-right: 8rem; } &:active { transform: scale(0.97); border-radius: 20rem; } }
+// "Show all": every style as a tile; the carousel's collapsed items open up
+.carAll { flex-wrap: wrap; .cItem { width: 340rem; height: 240rem; margin: 6rem; opacity: 1; } .cPrev { width: 100%; } }
+.carBar { display: flex; flex-direction: row; align-items: center; justify-content: space-between; width: 100%; max-width: 1100rem; margin-top: 10rem; > * { flex: 1; } .dots { margin-top: 0; } .link { flex: none; } }
+
+// =====================================================================================================
+// dashboard-preview/index.html: Material 3 Expressive shell, Operations, Settings, Map pages.
+// Gameface limits: no grid/gap/calc(%+rem)/aspect-ratio; border shorthands with var() are dropped, so
+// borders are written as width/style/color.
+// =====================================================================================================
+$spring: cubic-bezier(0.34, 1.36, 0.64, 1); // stands in for the preview's linear() spring
+$r-card: 28rem;
+
+// preview palette (M3 baseline purple) + tile colours; accent themes (.t_*) still override the accent tokens
+.shell { --primary: #6750a4; --on-primary: #ffffff; --primary-container: #eaddff; --secondary-container: #e8def8; --on-secondary-container: #1d192b;
+    --ink: #1d1b20; --ink-2: #49454f; --ink-3: #79747e; --line: #cac4d0; --surface: #f3edf7; --surface-hi: #e6e0e9; --card: #f7f2fa; --bg: #fef7ff;
+    --shade: 29,27,32; --bgc: 254,247,255; --hover: #d9cfef; --seg-off: #e8def8; --seg-on: #6750a4; --on-seg: #ffffff;
+    --tile-a: #ffb0ff; --on-tile-a: #5a2a60; --tile-b: #84468a; }
+.shell.dark { --primary: #d0bcff; --on-primary: #381e72; --primary-container: #4f378b; --secondary-container: #4a4458; --on-secondary-container: #e8def8;
+    --ink: #e6e0e9; --ink-2: #cac4d0; --ink-3: #938f99; --line: #49454f; --surface: #211f26; --surface-hi: #36343b; --card: #1d1b20; --bg: #141218;
+    --shade: 230,224,233; --bgc: 20,18,24; --hover: #5a5270; --seg-off: #3a3548; --seg-on: #d0bcff; --on-seg: #381e72;
+    --tile-a: #6d3a73; --on-tile-a: #ffd6ff; --tile-b: #a15fa8; }
+.shell.t_blue { --primary: #415f91; --on-primary: #fff; --primary-container: #d6e3ff; --secondary-container: #dae2f9; --on-secondary-container: #131c2c; --hover: #c9d5ec; --seg-on: #415f91; --seg-off: #dae2f9; }
+.shell.dark.t_blue { --primary: #aac7ff; --on-primary: #0a305f; --primary-container: #284777; --secondary-container: #3e4759; --on-secondary-container: #dae2f9; --hover: #3a4a66; --seg-on: #aac7ff; --seg-off: #3e4759; --on-seg: #0a305f; }
+@each $name, $pair in $themes { .shell.t_#{$name} { --seg-on: #{nth(nth($pair, 1), 1)}; --seg-off: #{nth(nth($pair, 1), 4)}; } .shell.dark.t_#{$name} { --seg-on: #{nth(nth($pair, 2), 1)}; --seg-off: #{nth(nth($pair, 2), 4)}; --on-seg: #{nth(nth($pair, 2), 2)}; } }
+
+// expressive shapes + type
+.card, .block { border-radius: $r-card; }
+.cardHead h2 { font-size: 18rem; font-weight: 600; }
+.block h2 { font-size: 16rem; font-weight: 600; }
+.pageHead { margin-bottom: 16rem; animation: ems-enter 0.28s $ease-emph both;
+    h1 { margin: 0 16rem 0 0; font-size: 32rem; line-height: 40rem; font-weight: 500; } }
+.page { animation-timing-function: $spring; }
+.pageFit { height: 100%; }
+
+// ---- top bar ----
+.topRow { min-height: 52rem; }
+.topRowBack { padding-left: 64rem; min-height: 64rem; }
+.titleRow { display: flex; flex-direction: row; align-items: center; }
+.topRight { position: absolute; right: 0; top: 2rem; z-index: 20; display: flex; flex-direction: row; align-items: center; }
+.backBtn { position: absolute; left: 0; top: 2rem; z-index: 20; display: flex; align-items: center; justify-content: center; width: 48rem; height: 48rem; padding: 0; border: none; border-radius: 24rem;
+    background-color: $secondary-container; color: $on-secondary-container; cursor: pointer; outline: none; animation: ems-pop 0.35s $spring both;
+    transition: border-radius 0.3s $spring, transform $press, background-color $motion;
+    svg { width: 24rem; height: 24rem; } &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); border-radius: 16rem; } }
+.cogTile { display: flex; align-items: center; justify-content: center; width: 48rem; height: 48rem; margin-left: 8rem; padding: 0; border: none; border-radius: 16rem;
+    background-color: var(--tile-b); color: #ffffff; cursor: pointer; outline: none; transition: border-radius 0.3s $spring, transform $press;
+    svg { width: 24rem; height: 24rem; animation: ems-pop 0.35s $spring both; } &:active { transform: scale(0.94); border-radius: 14rem; } &:focus-visible { box-shadow: $focus; } }
+
+// connected button group: selected = full pill, neighbours keep tight inner corners
+.seg { display: flex; flex-direction: row; }
+.segBtn { display: flex; flex-direction: row; align-items: center; justify-content: center; height: 40rem; margin-left: 2rem; padding: 0 16rem 0 12rem; border: none; border-radius: 8rem;
+    background-color: var(--seg-off); color: $ink; font-size: 14rem; font-weight: 500; letter-spacing: 0.1rem; white-space: nowrap; cursor: pointer; outline: none;
+    transition: border-radius 0.3s $ease-emph, background-color 0.25s $ease-out, color 0.25s $ease-out, transform $press;
+    svg { width: 18rem; height: 18rem; margin-right: 8rem; }
+    &:first-child { margin-left: 0; border-radius: 20rem 8rem 8rem 20rem; } &:last-child { border-radius: 8rem 20rem 20rem 8rem; }
+    &:hover { background-color: var(--hover); } &:active { transform: scale(0.97); } &:disabled { opacity: 0.45; cursor: default; } }
+.segOn, .segOn:first-child, .segOn:last-child { border-radius: 20rem; background-color: var(--seg-on); color: var(--on-seg); &:hover { background-color: var(--seg-on); } }
+.winSeg { animation: ems-sub-in 0.24s $spring both; }
+.subBtn { white-space: nowrap; }
+
+// dashboard Edit split button (overrides the first version)
+.dashTools { position: relative; right: auto; top: auto; display: flex; flex-direction: row; align-items: center; animation: none; }
+.dEdit { justify-content: center; width: 120rem; height: 48rem; padding: 0; border-radius: 24rem; background-color: var(--tile-a); color: var(--on-tile-a); font-size: 16rem;
+    transition: width 0.5s $spring, border-radius 0.5s $spring, transform $press; svg { width: 20rem; height: 20rem; } }
+.dEditOn { width: 112rem; border-radius: 8rem; background-color: var(--tile-a); color: var(--on-tile-a); }
+.dRound { width: 56rem; height: 48rem; margin: 0 0 0 3rem; border-radius: 8rem 24rem 24rem 8rem; background-color: var(--tile-b); color: #ffffff; animation: ems-pop 0.3s $spring both;
+    svg { width: 24rem; height: 24rem; } &:first-child { margin: 0 3rem 0 0; border-radius: 24rem 8rem 8rem 24rem; } }
+.ndHint { margin-bottom: 12rem; }
+
+// ---- two-pane pages (Operations, Settings) ----
+.sx { display: flex; flex-direction: row; height: 100%; }
+.sxL { flex: none; width: 380rem; height: 100%; margin-right: 20rem; padding: 20rem; border-radius: 36rem; background-color: $surface; }
+.sxR { flex: 1; min-width: 0; height: 100%; border-radius: 36rem; background-color: $surface; }
+.sxRIn { padding: 40rem 48rem 0 48rem; }
+.sxSearch { display: flex; flex-direction: row; align-items: center; height: 64rem; padding: 0 24rem; border-radius: 32rem; background-color: $bg; color: $ink-2; cursor: text;
+    svg { width: 24rem; height: 24rem; margin-right: 12rem; flex: none; }
+    input { flex: 1; min-width: 0; height: 100%; background: none; border: none; outline: none; color: $ink; font-size: 17rem; } }
+.sxGroup { display: flex; flex-direction: column; margin-top: 20rem; }
+.sxGHead { margin: 0 0 6rem 16rem; font-size: 13rem; font-weight: 600; letter-spacing: 0.4rem; text-transform: uppercase; color: $primary; }
+.sxItem { display: flex; flex-direction: row; align-items: center; width: 100%; margin-top: 3rem; padding: 12rem 16rem; border: none; border-radius: 8rem; background-color: $card; color: $ink; text-align: left; cursor: pointer; outline: none;
+    animation: ems-enter 0.45s $spring both; transition: background-color $motion, border-radius 0.5s $spring, transform $press;
+    &:hover { background-color: $secondary-container; } &:active { transform: scale(0.99); } }
+.sxGHead + .sxItem, .sxGroup > .sxItem:first-child { border-radius: 28rem 28rem 8rem 8rem; }
+.sxItem:last-child { border-radius: 8rem 8rem 28rem 28rem; }
+.sxGHead + .sxItem:last-child, .sxGroup > .sxItem:only-child { border-radius: 28rem; }
+.sxItemOn, .sxItemOn:last-child, .sxGHead + .sxItemOn, .sxGroup > .sxItemOn:first-child { background-color: $primary-container; border-radius: 32rem; &:hover { background-color: $primary-container; } }
+.sxItemText { display: flex; flex-direction: column; min-width: 0; margin-left: 16rem;
+    b { font-size: 17rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } small { margin-top: 2rem; font-size: 13rem; color: $ink-2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.sxItemOn .sxItemText b { font-weight: 600; }
+.sxIc { display: flex; align-items: center; justify-content: center; flex: none; width: 48rem; height: 48rem; border-radius: 16rem; background-color: $secondary-container; color: $on-secondary-container;
+    font-style: normal; transition: border-radius 0.5s $spring;
+    svg { width: 24rem; height: 24rem; } b { font-size: 18rem; font-weight: 600; } }
+.sxItemOn .sxIc { border-radius: 24rem; }
+.sxTitle { display: flex; flex-direction: row; align-items: center; margin: 0 0 28rem 0; font-size: 52rem; line-height: 58rem; font-weight: 500; letter-spacing: -0.5rem; color: $ink;
+    animation: ems-enter 0.5s $spring both; }
+.tName { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.prefSec { display: flex; flex-direction: column; margin-top: 28rem; animation: ems-enter 0.5s $spring both; &:first-child { margin-top: 0; } }
+.sxTitle + .prefSec { margin-top: 0; }
+.prefHead { margin: 0 0 8rem 20rem; font-size: 14rem; font-weight: 600; letter-spacing: 0.4rem; text-transform: uppercase; color: $primary; }
+.pref { display: flex; flex-direction: row; align-items: center; min-height: 72rem; margin-top: 3rem; padding: 14rem 20rem; border-radius: 8rem; background-color: $card; color: $ink;
+    transition: background-color $motion; > .status { margin-left: 12rem; } }
+.prefHead + .pref { margin-top: 0; border-radius: 28rem 28rem 8rem 8rem; }
+.pref:last-child { border-radius: 8rem 8rem 28rem 28rem; }
+.prefHead + .pref:last-child { border-radius: 28rem; }
+.prefText { flex: 1; min-width: 0; padding-right: 20rem; }
+.settingLabel { font-size: 17rem; font-weight: 500; }
+.prefVal { display: flex; flex-direction: row; align-items: center; font-size: 15rem; color: $ink-2; > * { margin-left: 8rem; } }
+.prefLink { width: 100%; border: none; text-align: left; cursor: pointer; outline: none; &:hover { background-color: $secondary-container; } &:active { transform: scale(0.995); } }
+.chev { margin-left: 8rem; font-size: 24rem; line-height: 24rem; color: $ink-3; }
+.prefInfo { display: flex; flex-direction: row; align-items: flex-start; margin: 32rem 20rem 0 20rem; font-size: 13rem; color: $ink-2; svg { width: 24rem; height: 24rem; margin-right: 16rem; flex: none; } }
+.sxR .block { background-color: $card; border-radius: $r-card; }
+.emptyBox { display: flex; flex-direction: column; min-height: 240rem; }
+
+// M3 switch (larger, as in the preview's settings)
+.sw { flex: none; width: 60rem; height: 36rem; padding: 0; border-width: 2rem; border-style: solid; border-color: $ink-3; border-radius: 18rem; background-color: $surface-hi; cursor: pointer; outline: none;
+    transition: background-color $motion, border-color $motion;
+    > span { display: block; width: 18rem; height: 18rem; margin: 7rem; border-radius: 9rem; background-color: $ink-3;
+        transition: transform 0.4s $spring, width 0.3s $spring, height 0.3s $spring, margin 0.3s $spring, background-color $motion; }
+    &:active > span { transform: scale(1.15); } }
+.swOn { background-color: $primary; border-color: $primary;
+    > span { width: 28rem; height: 28rem; margin: 2rem; border-radius: 14rem; background-color: $on-primary; transform: translateX(24rem); }
+    &:active > span { transform: translateX(24rem) scale(1.1); } }
+.stepBtn { flex: none; width: 44rem; height: 44rem; padding: 0; border: none; border-radius: 22rem; background-color: $secondary-container; color: $on-secondary-container; font-size: 22rem; cursor: pointer;
+    transition: border-radius 0.3s $spring, transform $press, opacity $motion; &:active { border-radius: 14rem; transform: scale(0.94); } &:disabled { opacity: 0.38; cursor: default; } }
+.pref .stepValue { width: 52rem; font-size: 20rem; font-weight: 600; }
+.pref .stepper .chip { width: 44rem; height: 44rem; padding: 0; margin: 0; border: none; border-radius: 22rem; background-color: $secondary-container; color: $on-secondary-container; font-size: 22rem; }
+
+// ---- Callsigns: Scratch-style naming blocks (M3 tonal roles: type = primary, place = secondary container,
+// number = primary container, text = surface-highest with outline) ----
+.nbCard { display: flex; flex-direction: column; padding: 16rem 20rem 20rem 20rem; border-radius: 28rem; background-color: $card; color: $ink; }
+.nbPreview { display: flex; flex-direction: row; align-items: center; min-height: 56rem; padding: 0 8rem 0 20rem; border-radius: 16rem; background-color: $surface-hi;
+    b { flex: 1; min-width: 0; margin-left: 12rem; font-size: 24rem; font-weight: 700; letter-spacing: 2rem; color: $ink; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.nbPrevLabel { font-size: 12rem; font-weight: 600; letter-spacing: 0.5rem; text-transform: uppercase; color: $ink-2; }
+.nbReset { display: flex; align-items: center; justify-content: center; flex: none; width: 40rem; height: 40rem; padding: 0; border: none; border-radius: 20rem; background-color: transparent; color: $ink-2; cursor: pointer;
+    transition: background-color $motion, transform $press; svg { width: 22rem; height: 22rem; } &:hover { background-color: $secondary-container; } &:active { transform: rotate(-30deg); } }
+.nbScript { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; min-height: 72rem; margin-top: 12rem; padding: 10rem 12rem; border-radius: 16rem;
+    border: 2rem dashed $line; }
+.nbHat { margin-right: 12rem; font-size: 14rem; font-weight: 600; color: $ink-2; }
+.nbEmpty { font-size: 14rem; color: $ink-3; }
+// Block: rounded body + a jigsaw tab on the right that sits over the next block's edge.
+.nb { position: relative; display: flex; flex-direction: row; align-items: center; height: 44rem; margin: 4rem 10rem 4rem 0; padding: 0 4rem 0 14rem; border-radius: 12rem;
+    font-size: 15rem; font-weight: 600; cursor: grab; transition: transform 0.3s $spring, box-shadow $motion;
+    &::after { content: ""; position: absolute; right: -8rem; top: 50%; width: 12rem; height: 16rem; margin-top: -8rem; border-radius: 0 8rem 8rem 0; background-color: inherit; z-index: 1; }
+    &:last-of-type::after { display: none; }
+    &:hover { transform: translateY(-1rem); } }
+.nbLift { transform: translateY(-4rem) scale(1.06); box-shadow: $shadow; cursor: grabbing; z-index: 2; &:hover { transform: translateY(-4rem) scale(1.06); } }
+.nb_type { background-color: $primary; color: $on-primary; }
+.nb_place { background-color: $secondary-container; color: $on-secondary-container; }
+.nb_num { background-color: $primary-container; color: $ink; }
+.nb_text { background-color: $surface-hi; color: $ink; box-shadow: inset 0 0 0 1rem $ink-3; }
+.nbLabel { white-space: nowrap; }
+.nbArg { display: flex; flex-direction: row; align-items: center; margin-left: 8rem; padding: 0 2rem; height: 32rem; border-radius: 16rem; background-color: rgba(var(--shade), 0.1);
+    b { min-width: 18rem; text-align: center; font-size: 14rem; font-variant-numeric: tabular-nums; }
+    button { width: 28rem; height: 28rem; padding: 0; border: none; border-radius: 14rem; background: none; color: inherit; font-size: 17rem; cursor: pointer;
+        &:hover { background-color: rgba(var(--shade), 0.12); } &:disabled { opacity: 0.38; cursor: default; } } }
+.nbInput { width: 64rem; height: 32rem; margin-left: 8rem; padding: 0 8rem; border: none; border-radius: 8rem; background-color: $bg; color: $ink; font-size: 15rem; font-weight: 700;
+    letter-spacing: 1rem; text-align: center; outline: none; &:focus { box-shadow: $focus; } }
+.nbX { display: flex; align-items: center; justify-content: center; width: 32rem; height: 32rem; margin-left: 4rem; padding: 0; border: none; border-radius: 16rem; background: none; color: inherit; opacity: 0.7; cursor: pointer;
+    svg { width: 18rem; height: 18rem; } &:hover { opacity: 1; background-color: rgba(var(--shade), 0.12); } }
+.nbPalette { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 12rem; }
+.nbChip { display: flex; flex-direction: row; align-items: center; height: 36rem; margin: 4rem 8rem 4rem 0; padding: 0 14rem 0 8rem; border: none; border-radius: 10rem; font-size: 14rem; font-weight: 600; cursor: pointer;
+    transition: border-radius 0.3s $spring, transform $press, opacity $motion;
+    svg { width: 18rem; height: 18rem; margin-right: 6rem; } &:active { border-radius: 18rem; transform: scale(0.95); } &:disabled { opacity: 0.38; cursor: default; } }
+.nbApply { flex: none; height: 40rem; padding: 0 24rem; border: none; border-radius: 20rem; background-color: $primary; color: $on-primary; font-size: 14rem; font-weight: 600; cursor: pointer;
+    transition: border-radius 0.3s $spring, transform $press; &:active { border-radius: 12rem; transform: scale(0.96); } }
+
+// ---- Operations ----
+.opSeg { width: 100%; margin-top: 16rem; .segBtn { flex: 1; height: 44rem; padding: 0 10rem; } }
+.opCnt { margin-left: 6rem; font-style: normal; font-size: 12rem; opacity: 0.7; }
+.opLegend { display: flex; flex-direction: row; flex-wrap: wrap; margin: 12rem 8rem 0 8rem; font-size: 12rem; color: $ink-2;
+    > span { display: flex; flex-direction: row; align-items: center; margin: 0 14rem 4rem 0; white-space: nowrap; }
+    i { width: 10rem; height: 10rem; margin-right: 6rem; border-radius: 5rem; flex: none; } }
+.opCard { display: flex; flex-direction: column; padding: 16rem 20rem; border-radius: $r-card; background-color: $card; }
+.opCardTop { display: flex; flex-direction: row; align-items: center; > .lbl { margin: 0 14rem; white-space: nowrap; } }
+.opBig { font-size: 34rem; line-height: 34rem; font-weight: 600; color: $ink; font-variant-numeric: tabular-nums; }
+.opBar { flex: 1; min-width: 60rem; }
+.opStats { display: flex; flex-direction: row; margin-top: 14rem;
+    > div { flex: 1; display: flex; flex-direction: column; margin-left: 8rem; padding: 8rem 14rem; border-radius: 20rem; background-color: $surface-hi; &:first-child { margin-left: 0; } }
+    b { font-size: 22rem; font-weight: 600; line-height: 26rem; color: $ink; font-variant-numeric: tabular-nums; } span { font-size: 12rem; color: $ink-2; } }
+.inl { width: 200rem; height: 44rem; padding: 0 14rem; border: none; border-radius: 16rem; background-color: $surface-hi; color: $ink; font-size: 15rem; outline: none; box-shadow: 0 0 0 2rem $primary; animation: ems-pop 0.25s $spring both; }
+.titleInp { flex: 1; min-width: 0; height: 64rem; padding: 0 18rem; border: none; border-radius: 24rem; background-color: $surface-hi; color: $ink; font-size: 44rem; outline: none; box-shadow: 0 0 0 2rem $primary; animation: ems-pop 0.25s $spring both; }
+.inlRow { display: flex; flex-direction: row; align-items: center; min-width: 0; }
+.inlText { font-size: 15rem; color: $ink; font-variant-numeric: tabular-nums; }
+.settingLabel .inlText { font-size: 17rem; font-weight: 500; }
+.penBtn { flex: none; display: flex; align-items: center; justify-content: center; width: 44rem; height: 44rem; margin-left: 14rem; padding: 0; border: none; border-radius: 22rem;
+    background-color: $secondary-container; color: $on-secondary-container; cursor: pointer; outline: none; transition: border-radius 0.3s $spring, transform $press, background-color $motion;
+    svg { width: 22rem; height: 22rem; } &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); border-radius: 14rem; } }
+.penSm { width: 32rem; height: 32rem; margin-left: 10rem; border-radius: 16rem; svg { width: 16rem; height: 16rem; } }
+.goBtn { flex: none; display: flex; align-items: center; justify-content: center; width: 40rem; height: 40rem; margin-left: 8rem; padding: 0; border: none; border-radius: 20rem;
+    background-color: $secondary-container; color: $on-secondary-container; font-size: 22rem; cursor: pointer; transition: border-radius 0.3s $spring, transform $press;
+    &:active { transform: scale(0.92); border-radius: 14rem; } }
+
+// ---- Map, fire cover, depot planner: full-bleed map with floating controls ----
+.mapFull { position: relative; height: 100%; min-height: 360rem; overflow: hidden; border-radius: 36rem; background-color: #F1F3F4; box-shadow: 0 2rem 12rem rgba(var(--shade), 0.14);
+    > .map { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; } }
+.mapPlan { height: 540rem; margin-bottom: 28rem; }
+.planMap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.map3dWrap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; }
+.mapEmpty { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 3; display: flex; flex-direction: column; background-color: rgba(var(--bgc), 0.7); }
+.mapBar { position: absolute; left: 20rem; top: 20rem; z-index: 4; display: flex; flex-direction: row; align-items: center; }
+.mapSeg { padding: 4rem; margin-right: 10rem; border-radius: 26rem; background-color: rgba(var(--bgc), 0.92); box-shadow: 0 2rem 10rem rgba(var(--shade), 0.2); }
+.mapPill { display: flex; flex-direction: row; align-items: center; height: 52rem; margin-right: 10rem; padding: 0 22rem 0 16rem; border: none; border-radius: 26rem;
+    background-color: $primary-container; color: $on-secondary-container; font-size: 15rem; font-weight: 600; cursor: pointer; outline: none; box-shadow: 0 2rem 10rem rgba(var(--shade), 0.2);
+    transition: border-radius 0.3s $spring, transform $press, background-color $motion;
+    svg { width: 22rem; height: 22rem; margin-right: 8rem; } &:active { transform: scale(0.96); border-radius: 16rem; } }
+.mapPillSolid { background-color: $primary; color: $on-primary; }
+.mapKey { position: absolute; right: 20rem; top: 20rem; z-index: 4; display: flex; flex-direction: row; flex-wrap: wrap; max-width: 420rem; padding: 14rem 18rem 6rem 18rem; border-radius: 28rem;
+    background-color: rgba(var(--bgc), 0.92); box-shadow: 0 2rem 10rem rgba(var(--shade), 0.2); font-size: 13rem; color: $ink-2;
+    > span { display: flex; flex-direction: row; align-items: center; margin: 0 16rem 8rem 0; white-space: nowrap; > i { margin-right: 7rem; } }
+    > b { width: 100%; margin-bottom: 8rem; color: $ink; font-size: 15rem; font-weight: 600; } }
+.dotk { width: 12rem; height: 12rem; border-radius: 6rem; flex: none; }
+.mapFull .mapControls { right: 20rem; top: 50%; bottom: auto; transform: translateY(-50%); z-index: 4;
+    > button { width: 56rem; height: 56rem; margin: 10rem 0 0 0; border-radius: 20rem; font-size: 24rem; background-color: $primary-container; color: $on-secondary-container;
+        transition: border-radius 0.3s $spring, transform $press, background-color $motion; &:active { border-radius: 28rem; transform: scale(0.94); } } }
+// bolder markers with a white ring
+.marker { transform: translate(-8rem, -8rem); }
+.mkRtw { width: 16rem; height: 16rem; border-radius: 8rem; border-width: 2.5rem; border-style: solid; border-color: #ffffff; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.4); }
+.mkNef { width: 12rem; height: 12rem; margin: 2rem; border-width: 2rem; border-style: solid; border-color: #ffffff; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.4); }
+.mkHospital, .mkHospitalFull { width: 16rem; height: 16rem; border-radius: 5rem; border-width: 3rem; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.35); }
+.mkStation { width: 16rem; height: 16rem; border-radius: 5rem; border-width: 3rem; border-style: solid; border-color: #191c20; background-color: #ffffff; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.35); }
+.mkPolice { width: 11rem; height: 11rem; margin: 3rem; border-width: 2rem; border-radius: 3rem; transform: none; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.4); }
+.mkNewSite { width: 18rem; height: 18rem; border-radius: 6rem; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.4); }
+.markerLabel { margin-left: 6rem; padding: 2rem 8rem; border-radius: 10rem; background-color: rgba(var(--bgc), 0.94); color: $ink; font-size: 11rem; font-weight: 600; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.25); }
+.mapKey .mkRtw, .mapKey .mkNef, .mapKey .mkHospital, .mapKey .mkStation, .mapKey .mkPolice, .mapKey .mkNewSite { box-shadow: none; }
+
+// creator tiles: alternating expressive shapes
+.crTile:nth-child(even) { border-radius: 48rem 28rem 48rem 28rem; }
+.crTile:nth-child(3n) { border-radius: 28rem 48rem 28rem 48rem; }

@@ -1,6 +1,8 @@
 using Colossal.Entities;
 using Colossal.UI.Binding;
 using Game.Common;
+using Game.Net;
+using Game.Pathfind;
 using Game.Objects;
 using Game.Tools;
 using Game.UI.InGame;
@@ -78,7 +80,19 @@ namespace RealisticEMS
             return Entity.Null;
         }
 
+        private static readonly Dictionary<string, string> StatusEn = new()
+        {
+            ["frei"] = "free", ["alarmiert"] = "alerted", ["Anfahrt"] = "en route", ["am Einsatzort"] = "on scene", ["Transport"] = "transporting",
+            ["Rückfahrt"] = "returning", ["ausser Dienst"] = "out of service", ["Streife"] = "patrol", ["unterwegs"] = "on the move",
+        };
+
         private string StatusOf(Entity e)
+        {
+            var s = RawStatusOf(e);
+            return !Mod.German && StatusEn.TryGetValue(s, out var en) ? en : s;
+        }
+
+        private string RawStatusOf(Entity e)
         {
             var em = EntityManager;
             if (StationFleetSystem.Alerted(em, e)) return "alarmiert"; // volunteer station: crew not there yet
@@ -144,7 +158,7 @@ namespace RealisticEMS
             else { m_Phase = Mod.T("Nachlöscharbeiten / Brandwache", "Overhaul / fire watch"); m_Progress = math.saturate((float)(now - s.Start) / s.MinFrames); }
             m_Times = Mod.T("Seit Alarmierung: ", "Since dispatch: ") + Min(FireAlarmSystem.FireFrames(now - s.Start));
             m_List.Clear();
-            foreach (var u in units) m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u)));
+            foreach (var u in units) m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u) + Eta(u)));
         }
 
         private static string LevelName(FireAlarmSystem.Level l) => l switch
@@ -205,7 +219,29 @@ namespace RealisticEMS
             Timeline(patient, units);
 
             m_List.Clear();
-            foreach (var u in units) m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u)));
+            foreach (var u in units) m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u) + Eta(u)));
+        }
+
+        /// <summary>" · ~X min" for a driving unit: remaining route length at each lane's speed limit.</summary>
+        // ponytail: free-flow time, ignores jams and red lights; use live lane speeds if it reads too optimistic.
+        private string Eta(Entity v)
+        {
+            var em = EntityManager;
+            if (em.HasComponent<ParkedCar>(v) || ResponderDispatchSystem.HeldAt.ContainsKey(v)
+                || !em.TryGetComponent<CarCurrentLane>(v, out var cur) || !em.TryGetComponent<PathOwner>(v, out var po)) return "";
+            float secs = 0f;
+            void Add(Entity lane, float fromCurve)
+            {
+                if (!em.TryGetComponent<Curve>(lane, out var c)) return;
+                float limit = em.TryGetComponent<Game.Net.CarLane>(lane, out var cl) ? math.max(1f, cl.m_SpeedLimit) : 14f;
+                secs += c.m_Length * (1f - math.saturate(fromCurve)) / limit;
+            }
+            Add(cur.m_Lane, cur.m_CurvePosition.x);
+            if (em.TryGetBuffer<CarNavigationLane>(v, true, out var nav)) foreach (var n in nav) Add(n.m_Lane, 0f);
+            if (em.TryGetBuffer<PathElement>(v, true, out var path)) for (int i = po.m_ElementIndex; i < path.Length; i++) Add(path[i].m_Target, 0f);
+            if (secs < 1f) return "";
+            float min = secs * 60f / OnSceneCareSystem.FramesPerGameMinute; // 60 frames per simulated second
+            return $" · ~{math.max(1f, math.round(min)):0} min";
         }
 
         private static string Min(uint frames) => $"{frames / OnSceneCareSystem.FramesPerGameMinute:0} min";

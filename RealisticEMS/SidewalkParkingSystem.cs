@@ -1,4 +1,4 @@
-using Colossal.Collections;
+﻿using Colossal.Collections;
 using Colossal.Mathematics;
 using Game;
 using Game.Common;
@@ -103,12 +103,15 @@ namespace RealisticEMS
             base.OnCreate();
             m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
             m_Search = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
+            m_Prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
+            m_Raycast = World.GetOrCreateSystemManaged<Game.Tools.ToolRaycastSystem>();
+            m_Info = World.GetOrCreateSystemManaged<Game.UI.InGame.SelectedInfoUISystem>();
         }
 
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            OnRoad.Clear(); m_LotSlot.Clear(); m_Parked.Clear(); m_Spots.Clear(); m_Anchors.Clear(); m_Leader.Clear(); m_ParkLane.Clear(); m_Joined.Clear(); m_InTree.Clear();
+            OnRoad.Clear(); m_LotSlot.Clear(); m_Parked.Clear(); m_Spots.Clear(); m_Taught.Clear(); m_Anchors.Clear(); m_Leader.Clear(); m_ParkLane.Clear(); m_Joined.Clear(); m_InTree.Clear();
         }
 
         /// <summary>Vehicles standing in a car lane on scene; EmergencyLaneSystem moves the cars behind them to another lane.</summary>
@@ -142,7 +145,7 @@ namespace RealisticEMS
             foreach (var kv in groups) foreach (var v in kv.Value) ArriveIfQueued(v, kv.Key);
 
             foreach (var e in new List<Entity>(m_Parked.Keys))
-                if (!parking || !members.Contains(e) || !em.Exists(e) || em.HasComponent<Deleted>(e) || em.HasComponent<Moving>(e)) Restore(e);
+                if (!parking || !members.Contains(e) && !AtFire(e, out _) || !em.Exists(e) || em.HasComponent<Deleted>(e) || em.HasComponent<Moving>(e)) Restore(e);
             foreach (var location in new List<Entity>(m_Leader.Keys))
                 if (!groups.TryGetValue(location, out var g) || !g.Contains(m_Leader[location])) m_Leader.Remove(location);
 
@@ -153,7 +156,7 @@ namespace RealisticEMS
                 // Fire standby (ambulances/NEFs at the staging address): one row at the kerb, never on the lot.
                 bool standby = kv.Value.TrueForAll(ResponderDispatchSystem.Standby.Contains);
                 // Lot first (ambulances, doctor, one police car); everyone else parks by the road as before.
-                var group = parking && !standby ? ParkOnLot(kv.Key, kv.Value) : kv.Value;
+                var group = parking && !standby ? ParkOnLot(kv.Key, ParkTaught(kv.Key, kv.Value)) : kv.Value;
                 if (m_Leader.TryGetValue(kv.Key, out var leader) && !group.Contains(leader)) m_Leader.Remove(kv.Key);
                 if (!m_Leader.TryGetValue(kv.Key, out leader))
                 {
@@ -237,6 +240,348 @@ namespace RealisticEMS
         }
 
         private EntityQuery m_Blocked;
+
+        // ---- Taught spots (SceneSpots): the user shows where a vehicle type stands at a building prefab ----
+        private PrefabSystem m_Prefabs;
+        private Game.Tools.ToolRaycastSystem m_Raycast;
+        private Game.UI.InGame.SelectedInfoUISystem m_Info;
+        private Game.Input.ProxyAction m_TeachKey, m_RotateKey, m_ForgetKey;
+        private readonly Dictionary<Entity, SceneSpots.Spot> m_Taught = new Dictionary<Entity, SceneSpots.Spot>(); // vehicle -> spot it stands on
+
+        private int Kind(Entity v) => EntityManager.HasComponent<Ambulance>(v) ? (NefDispatchSystem.IsNef(EntityManager, v) ? 1 : 0) : EntityManager.HasComponent<Game.Vehicles.PoliceCar>(v) ? 2 : 3;
+        private string PrefabName(Entity building) => m_Prefabs.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(building)).name;
+
+        /// <summary>First rung: vehicles of a kind the call's building prefab has taught spots for stand on them, in order.
+        /// Returns the rest for the lot/roadside chain. A spot taken by another of our parked vehicles is skipped.</summary>
+        private List<Entity> ParkTaught(Entity location, List<Entity> group)
+        {
+            var em = EntityManager;
+            if (SceneSpots.All.Count == 0 || !em.HasComponent<Game.Buildings.Building>(location)) return group;
+            string prefab = PrefabName(location);
+            var b = em.GetComponentData<Transform>(location);
+            var rest = new List<Entity>();
+            foreach (var v in group)
+            {
+                if (m_Taught.ContainsKey(v)) continue;
+                bool placed = false;
+                if ((Ready(v) || AtFire(v, out _)) && !em.HasComponent<Game.Vehicles.Helicopter>(v))
+                    foreach (var spot in SceneSpots.For(prefab, Kind(v)))
+                    {
+                        if (m_Taught.ContainsValue(spot)) continue; // ponytail: spot identity, not per location; two calls at copies of one prefab share nothing anyway
+                        var (pos, rot) = SceneSpots.ToWorld(spot, b.m_Position, b.m_Rotation);
+                        if (m_Spots.Any(kv => kv.Key != v && kv.Value.length > 0f && math.distance(kv.Value.spot.xz, pos.xz) < 2f)) continue;
+                        if (m_Parked.ContainsKey(v)) Restore(v);
+                        Place(v, pos, rot, Length(v));
+                        m_Taught[v] = spot;
+                        Log.Debug($"unit={m_Units.CallsignOf(v)} parking taught spot at {prefab}");
+                        placed = true;
+                        break;
+                    }
+                if (!placed) rest.Add(v);
+            }
+            return rest;
+        }
+
+        /// <summary>Spot editor on (Debug tab, not saved): the teach keys work and the drag box is drawn.</summary>
+        public static bool Editor;
+        private Entity m_EditVehicle, m_EditLocation; // vehicle being dragged (teach key held)
+        private float m_EditYaw; private float3 m_EditPos; private bool m_EditValid;
+        private Game.Rendering.OverlayRenderSystem m_Overlay;
+
+        private Entity LocationOf(Entity v) { foreach (var kv in m_Groups) if (kv.Value.Contains(v)) return kv.Key; return AtFire(v, out var fire) ? fire : Entity.Null; }
+
+        /// <summary>Engine working a fire in its controlled period (FireAlarmSystem holds and lines these up, not Tick).</summary>
+        private bool AtFire(Entity v, out Entity fire)
+        {
+            fire = Entity.Null;
+            if (!EntityManager.HasComponent<Game.Vehicles.FireEngine>(v) || !EntityManager.HasComponent<Target>(v)) return false;
+            fire = EntityManager.GetComponentData<Target>(v).m_Target;
+            return FireAlarmSystem.Scenes.TryGetValue(fire, out var s) && !s.EnginesReleased && s.Engines.Contains(v) && EntityManager.HasComponent<Stopped>(v);
+        }
+
+        /// <summary>FireAlarmSystem.LineUpEngines: engines with a taught spot at the burning building's prefab stand there;
+        /// returns the rest, which line up as before.</summary>
+        public List<Entity> ParkTaughtAtFire(Entity building, List<Entity> engines)
+            => Mod.Setting.ParkOnSidewalk ? ParkTaught(building, engines) : engines;
+        private bool Teachable(Entity v, out Entity location)
+        {
+            location = LocationOf(v);
+            return location != Entity.Null && EntityManager.HasComponent<Game.Buildings.Building>(location) && EntityManager.HasComponent<Stopped>(v);
+        }
+
+        /// <summary>Mouse ray hits the horizontal plane at height <paramref name="y"/>: never the vehicle itself or a roof.</summary>
+        private static bool Cursor(float y, out float3 pos)
+        {
+            pos = default;
+            var cam = UnityEngine.Camera.main;
+            if (cam == null) return false;
+            var ray = cam.ScreenPointToRay(Game.Input.InputManager.instance.mousePosition);
+            if (math.abs(ray.direction.y) < 1e-4f) return false;
+            float k = (y - ray.origin.y) / ray.direction.y;
+            if (k <= 0f) return false;
+            pos = (float3)(ray.origin + ray.direction * k);
+            return true;
+        }
+
+        /// <summary>
+        /// Every frame, paused too (SpotEditorSystem, tool phase). Hold the teach key: a glowing box the size of the
+        /// selected on-scene vehicle (or, with none selected, the nearest one to the mouse) follows the mouse; the rotate
+        /// key turns it 15 degrees; releasing teaches the spot. The vehicle is never clicked. Rotate/forget alone act on
+        /// the selected vehicle's taught spot.
+        /// </summary>
+        internal void Teach()
+        {
+            if (m_TeachKey == null)
+            {
+                m_TeachKey = Mod.Setting.GetAction(Setting.TeachSpotAction); m_RotateKey = Mod.Setting.GetAction(Setting.RotateSpotAction); m_ForgetKey = Mod.Setting.GetAction(Setting.ForgetSpotAction);
+                m_Overlay = World.GetOrCreateSystemManaged<Game.Rendering.OverlayRenderSystem>();
+            }
+            m_TeachKey.shouldBeEnabled = m_RotateKey.shouldBeEnabled = m_ForgetKey.shouldBeEnabled = Editor;
+            if (!Editor) { m_EditVehicle = Entity.Null; return; }
+            var em = EntityManager;
+            if (m_TeachKey.IsPressed())
+            {
+                if (m_EditVehicle == Entity.Null || !em.Exists(m_EditVehicle))
+                {
+                    m_EditVehicle = Pick(out m_EditLocation);
+                    if (m_EditVehicle == Entity.Null) return;
+                    float3 f = math.forward(em.GetComponentData<Transform>(m_EditVehicle).m_Rotation);
+                    m_EditYaw = math.atan2(f.x, f.z);
+                    m_EditValid = false;
+                }
+                if (m_RotateKey.WasPerformedThisFrame()) m_EditYaw += math.radians(15f);
+                if (Cursor(em.GetComponentData<Transform>(m_EditVehicle).m_Position.y, out var pos)) { m_EditPos = pos; m_EditValid = true; }
+                if (m_EditValid) DrawBox(m_EditVehicle, m_EditPos, m_EditYaw);
+                return;
+            }
+            if (m_EditVehicle != Entity.Null)
+            {
+                var v = m_EditVehicle; m_EditVehicle = Entity.Null;
+                if (m_EditValid && em.Exists(v) && Cordon.IsCordon(v)) { MoveCordon(v, m_EditPos, quaternion.RotateY(m_EditYaw)); return; }
+                if (m_EditValid && em.Exists(v) && Teachable(v, out var loc) && loc == m_EditLocation)
+                    TeachAt(v, loc, m_EditPos, quaternion.RotateY(m_EditYaw));
+                return;
+            }
+            bool rotate = m_RotateKey.WasPerformedThisFrame(), forget = m_ForgetKey.WasPerformedThisFrame();
+            if (!rotate && !forget) return;
+            var sel = m_Info.selectedEntity;
+            if (!m_Taught.TryGetValue(sel, out var spot) || !Teachable(sel, out var location)) return;
+            if (forget)
+            {
+                SceneSpots.All.Remove(spot); SceneSpots.Save(); m_Taught.Remove(sel);
+                Log.Info($"teach spot: forgot spot at {spot.Prefab}");
+                return;
+            }
+            var t = em.GetComponentData<Transform>(sel);
+            TeachAt(sel, location, t.m_Position, math.mul(quaternion.RotateY(math.radians(15f)), t.m_Rotation));
+        }
+
+        /// <summary>The selected vehicle if it stands on scene at a building, else the on-scene vehicle nearest the mouse (60 m).</summary>
+        private Entity Pick(out Entity location)
+        {
+            var em = EntityManager;
+            var sel = m_Info.selectedEntity;
+            if (em.Exists(sel) && Teachable(sel, out location)) return sel;
+            if (em.Exists(sel) && Cordon.IsCordon(sel)) { location = Entity.Null; return sel; }
+            Entity best = Entity.Null; location = Entity.Null; float bestD = 60f;
+            foreach (var kv in m_Groups)
+            {
+                if (!em.HasComponent<Game.Buildings.Building>(kv.Key)) continue;
+                foreach (var v in kv.Value)
+                {
+                    if (!em.Exists(v) || !em.HasComponent<Stopped>(v)) continue;
+                    var p = em.GetComponentData<Transform>(v).m_Position;
+                    if (!Cursor(p.y, out var c)) continue;
+                    float d = math.distance(c.xz, p.xz);
+                    if (d < bestD) { bestD = d; best = v; location = kv.Key; }
+                }
+            }
+            foreach (var kv in FireAlarmSystem.Scenes)
+                foreach (var v in kv.Value.Engines)
+                {
+                    if (!em.Exists(v) || !AtFire(v, out var fire) || fire != kv.Key) continue;
+                    var p = em.GetComponentData<Transform>(v).m_Position;
+                    if (!Cursor(p.y, out var c)) continue;
+                    float d = math.distance(c.xz, p.xz);
+                    if (d < bestD) { bestD = d; best = v; location = kv.Key; }
+                }
+            foreach (var v in Cordon.Cars)
+            {
+                if (!em.Exists(v) || em.HasComponent<Deleted>(v)) continue;
+                var p = em.GetComponentData<Transform>(v).m_Position;
+                if (!Cursor(p.y, out var c)) continue;
+                float d = math.distance(c.xz, p.xz);
+                if (d < bestD) { bestD = d; best = v; location = Entity.Null; }
+            }
+            if (best == Entity.Null) Log.Info("teach spot: no vehicle on scene at a building near the mouse");
+            return best;
+        }
+
+        /// <summary>Glowing box: vehicle footprint plus 0.5 m each side, as one wide overlay line along its heading.</summary>
+        private void DrawBox(Entity v, float3 pos, float yaw)
+        {
+            var prefab = EntityManager.GetComponentData<PrefabRef>(v).m_Prefab;
+            var size = EntityManager.HasComponent<ObjectGeometryData>(prefab) ? EntityManager.GetComponentData<ObjectGeometryData>(prefab).m_Size : new float3(2.2f, 2f, 6f);
+            float3 fwd = math.forward(quaternion.RotateY(yaw)) * (size.z * 0.5f + 0.5f);
+            var buffer = m_Overlay.GetBuffer(out var deps);
+            deps.Complete();
+            var glow = new UnityEngine.Color(0.2f, 0.9f, 1f, 0.9f);
+            var fill = new UnityEngine.Color(0.2f, 0.9f, 1f, 0.25f);
+            buffer.DrawLine(glow, fill, 0.35f, 0, new Line3.Segment(pos - fwd, pos + fwd), size.x + 1f, new float2(0f, 0f));
+            m_Overlay.AddBufferWriter(default);
+        }
+
+        private static string J(string s) => "\"" + (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        private static string N(float f) => f.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        private string Name(Entity e) => EntityManager.HasComponent<PrefabRef>(e) ? m_Prefabs.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(e)).name : "";
+
+        /// <summary>
+        /// Snapshot of a taught spot as one JSON object: building (prefab, use, lot size), each road next to it (the
+        /// building's front road and the one the vehicle came on): prefab, width, car lanes per direction, parking and
+        /// pedestrian lanes, side flags (ParkingSpaces, WideSidewalk, PrimaryBeautification = grass/trees strip, ...),
+        /// which side and how far from the centre line the spot is, nearest lane and its kind, distance to both
+        /// junctions and whether they have traffic lights; and every static object within 20 m (parked cars, trees,
+        /// traffic lights, street lamps, bus stops, props such as postboxes by prefab name) relative to the spot,
+        /// flagged when inside the vehicle's footprint.
+        /// </summary>
+        private string Context(Entity v, Entity location, SceneSpots.Spot spot, float3 pos, quaternion rot)
+        {
+            var em = EntityManager;
+            var sb = new System.Text.StringBuilder("{");
+            float3 fwd = math.forward(rot); fwd.y = 0f; fwd = math.normalizesafe(fwd, new float3(0, 0, 1));
+            float3 right = new float3(fwd.z, 0f, -fwd.x);
+            float length = Length(v) - 1.5f, width = VehicleWidth(v);
+            sb.Append($"\"time\":{J(System.DateTime.UtcNow.ToString("o"))},\"kind\":{spot.Kind},\"vehicle\":{J(Name(v))},\"length\":{N(length)},\"width\":{N(width)}");
+            sb.Append($",\"local\":[{N(spot.Local.x)},{N(spot.Local.y)},{N(spot.Local.z)}],\"yaw\":{N(math.degrees(spot.Yaw))}");
+
+            // Building
+            var bp = em.GetComponentData<PrefabRef>(location).m_Prefab;
+            string use = em.HasComponent<Game.Buildings.ResidentialProperty>(location) ? "residential" : em.HasComponent<Game.Buildings.CommercialProperty>(location) ? "commercial"
+                : em.HasComponent<Game.Buildings.IndustrialProperty>(location) ? "industrial" : em.HasComponent<Game.Buildings.OfficeProperty>(location) ? "office" : "other";
+            if (em.HasComponent<Game.Buildings.ResidentialProperty>(location) && em.HasComponent<Game.Buildings.CommercialProperty>(location)) use = "mixed";
+            sb.Append($",\"building\":{{\"prefab\":{J(spot.Prefab)},\"use\":{J(use)}");
+            if (em.HasComponent<BuildingData>(bp)) { var lot = em.GetComponentData<BuildingData>(bp).m_LotSize; sb.Append($",\"lot\":[{lot.x},{lot.y}]"); }
+            if (em.HasComponent<ObjectGeometryData>(bp)) { var sz = em.GetComponentData<ObjectGeometryData>(bp).m_Size; sb.Append($",\"size\":[{N(sz.x)},{N(sz.y)},{N(sz.z)}]"); }
+            sb.Append($",\"distance\":{N(math.distance(pos.xz, em.GetComponentData<Transform>(location).m_Position.xz))}}}");
+
+            // Roads
+            var edges = new List<(Entity edge, string why)>();
+            if (em.HasComponent<Game.Buildings.Building>(location)) edges.Add((em.GetComponentData<Game.Buildings.Building>(location).m_RoadEdge, "front"));
+            if (em.HasComponent<CarCurrentLane>(v))
+            {
+                var came = Edge(em.GetComponentData<CarCurrentLane>(v).m_Lane); // parking aside keeps the road lane
+                if (came != Entity.Null && !edges.Exists(x => x.edge == came)) edges.Add((came, "arrival"));
+            }
+            sb.Append(",\"roads\":[");
+            bool firstRoad = true;
+            foreach (var (edge, why) in edges)
+            {
+                if (edge == Entity.Null || !em.HasComponent<Curve>(edge) || !em.HasComponent<Edge>(edge)) continue;
+                var curve = em.GetComponentData<Curve>(edge);
+                float d = MathUtils.Distance(curve.m_Bezier.xz, pos.xz, out float et);
+                float3 tan = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, et) * new float3(1, 0, 1));
+                float3 off = pos - MathUtils.Position(curve.m_Bezier, et);
+                bool rightSide = tan.x * off.z - tan.z * off.x < 0f;
+                if (!firstRoad) sb.Append(','); firstRoad = false;
+                sb.Append($"{{\"why\":{J(why)},\"prefab\":{J(Name(edge))},\"length\":{N(curve.m_Length)},\"fromCentre\":{N(d)},\"side\":{J(rightSide ? "right" : "left")},\"heading\":{N(math.degrees(math.acos(math.clamp(math.abs(math.dot(tan, fwd)), 0f, 1f))))}");
+                if (em.HasComponent<Composition>(edge) && em.HasComponent<NetCompositionData>(em.GetComponentData<Composition>(edge).m_Edge))
+                {
+                    var c = em.GetComponentData<NetCompositionData>(em.GetComponentData<Composition>(edge).m_Edge);
+                    sb.Append($",\"width\":{N(c.m_Width)},\"general\":{J(c.m_Flags.m_General.ToString())},\"leftFlags\":{J(c.m_Flags.m_Left.ToString())},\"rightFlags\":{J(c.m_Flags.m_Right.ToString())}");
+                }
+                int forward = 0, backward = 0, parkingLanes = 0, walkLanes = 0;
+                string nearest = "none"; float nearestD = float.MaxValue, nearestW = 0f;
+                if (em.HasBuffer<SubLane>(edge))
+                    foreach (var sub in em.GetBuffer<SubLane>(edge, true))
+                    {
+                        var l = sub.m_SubLane;
+                        if (!em.HasComponent<Curve>(l)) continue;
+                        var lb = em.GetComponentData<Curve>(l).m_Bezier;
+                        string k = em.HasComponent<Game.Net.ParkingLane>(l) ? "parking" : em.HasComponent<PedestrianLane>(l) ? "pedestrian"
+                            : em.HasComponent<Game.Net.CarLane>(l) ? "car" : em.HasComponent<Game.Net.TrackLane>(l) ? "track" : null;
+                        if (k == null) continue;
+                        if (k == "car") { if (math.dot(MathUtils.Tangent(lb, 0.5f), MathUtils.Tangent(curve.m_Bezier, 0.5f)) >= 0f) forward++; else backward++; }
+                        else if (k == "parking") parkingLanes++;
+                        else if (k == "pedestrian") walkLanes++;
+                        float ld = MathUtils.Distance(lb.xz, pos.xz, out _);
+                        if (ld < nearestD)
+                        {
+                            nearestD = ld; nearest = k;
+                            var lp = em.GetComponentData<PrefabRef>(l).m_Prefab;
+                            nearestW = em.HasComponent<NetLaneData>(lp) ? em.GetComponentData<NetLaneData>(lp).m_Width : 0f;
+                        }
+                    }
+                sb.Append($",\"carLanesForward\":{forward},\"carLanesBackward\":{backward},\"parkingLanes\":{parkingLanes},\"pedestrianLanes\":{walkLanes},\"nearestLane\":{J(nearest)},\"nearestLaneDistance\":{N(nearestD)},\"nearestLaneWidth\":{N(nearestW)}");
+                var ends = em.GetComponentData<Edge>(edge);
+                foreach (var (node, label) in new[] { (ends.m_Start, "start"), (ends.m_End, "end") })
+                {
+                    if (!em.HasComponent<Game.Net.Node>(node)) continue;
+                    float nd = math.distance(em.GetComponentData<Game.Net.Node>(node).m_Position.xz, pos.xz);
+                    int roads = em.HasBuffer<ConnectedEdge>(node) ? em.GetBuffer<ConnectedEdge>(node, true).Length : 0;
+                    sb.Append($",\"{label}\":{{\"distance\":{N(nd)},\"roads\":{roads},\"trafficLights\":{(em.HasComponent<Game.Net.TrafficLights>(node) ? "true" : "false")}}}");
+                }
+                sb.Append('}');
+            }
+            sb.Append(']');
+
+            // Objects around the spot
+            const float reach = 20f;
+            var it = new Near { Box = new Bounds2(pos.xz - reach, pos.xz + reach), Found = new List<Entity>() };
+            var tree = m_Search.GetStaticSearchTree(readOnly: true, out var deps);
+            deps.Complete();
+            tree.Iterate(ref it);
+            var objects = new List<(float dist, string text)>();
+            foreach (var o in it.Found)
+            {
+                if (!em.Exists(o) || em.HasComponent<Deleted>(o) || !em.HasComponent<Transform>(o) || o == location || em.HasComponent<Game.Buildings.Building>(o)) continue;
+                float3 dd = em.GetComponentData<Transform>(o).m_Position - pos;
+                float dist = math.length(dd.xz);
+                if (dist > reach) continue;
+                string cat = em.HasComponent<ParkedCar>(o) ? "parkedCar" : em.HasComponent<Game.Objects.Tree>(o) ? "tree" : em.HasComponent<Game.Objects.TrafficLight>(o) ? "trafficLight"
+                    : em.HasComponent<Game.Objects.StreetLight>(o) ? "streetLight" : em.HasComponent<Game.Routes.BusStop>(o) ? "busStop" : "prop";
+                float along = math.dot(dd, fwd), side = math.dot(dd, right);
+                var op = em.GetComponentData<PrefabRef>(o).m_Prefab;
+                var osz = em.HasComponent<ObjectGeometryData>(op) ? em.GetComponentData<ObjectGeometryData>(op).m_Size : new float3(0.5f);
+                bool inside = math.abs(along) < length * 0.5f + osz.z * 0.5f && math.abs(side) < width * 0.5f + osz.x * 0.5f;
+                objects.Add((dist, $"{{\"type\":{J(cat)},\"prefab\":{J(Name(o))},\"along\":{N(along)},\"side\":{N(side)},\"distance\":{N(dist)},\"inFootprint\":{(inside ? "true" : "false")}}}"));
+            }
+            objects.Sort((a, b) => a.dist.CompareTo(b.dist));
+            sb.Append(",\"objects\":[").Append(string.Join(",", objects.Take(60).Select(x => x.text))).Append("]}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Cordon car dragged in the editor: moved for this fire only, not saved as a spot (a cordon belongs to a
+        /// junction, not to a building type). Its snapshot (kind "cordon", local = offset from where the mod put it, in
+        /// the car's own frame) goes to the context file, so cordon placement rules can be learned from it later.
+        /// </summary>
+        private void MoveCordon(Entity v, float3 pos, quaternion rot)
+        {
+            var em = EntityManager;
+            var before = em.GetComponentData<Transform>(v);
+            var fire = ResponderDispatchSystem.HeldAt.TryGetValue(v, out var l) ? l : Entity.Null;
+            var (local, yaw) = SceneSpots.ToLocal(pos, rot, before.m_Position, before.m_Rotation);
+            var spot = new SceneSpots.Spot { Prefab = fire != Entity.Null && em.Exists(fire) ? PrefabName(fire) : "", Kind = 5, Local = local, Yaw = yaw };
+            try { if (fire != Entity.Null && em.Exists(fire)) SceneSpots.AppendContext(Context(v, fire, spot, pos, rot)); }
+            catch (System.Exception ex) { Log.Warn(ex, "teach spot: cordon context failed"); }
+            Cordon.Move(em, v, pos, rot);
+            Log.Info($"teach spot: cordon car={v.Index} moved by {local} yaw {math.degrees(yaw):0} (not saved as a spot)");
+        }
+
+        private void TeachAt(Entity v, Entity location, float3 pos, quaternion rot)
+        {
+            var em = EntityManager;
+            var b = em.GetComponentData<Transform>(location);
+            if (!m_Taught.TryGetValue(v, out var spot)) { spot = new SceneSpots.Spot { Prefab = PrefabName(location), Kind = Kind(v) }; SceneSpots.All.Add(spot); }
+            (spot.Local, spot.Yaw) = SceneSpots.ToLocal(pos, rot, b.m_Position, b.m_Rotation);
+            SceneSpots.Save();
+            try { SceneSpots.AppendContext(Context(v, location, spot, pos, rot)); } // before Place: what stood there before us
+            catch (System.Exception ex) { Log.Warn(ex, "teach spot: context failed"); }
+            if (m_Parked.ContainsKey(v)) Restore(v);
+            Place(v, pos, rot, Length(v));
+            m_Taught[v] = spot;
+            Log.Info($"teach spot: {spot.Prefab} kind {spot.Kind} at {spot.Local} yaw {math.degrees(spot.Yaw):0}");
+        }
 
         /// <summary>
         /// A vehicle parked beside the road must never hold up traffic. Seen in game: an ambulance driving past one on the
@@ -473,7 +818,7 @@ namespace RealisticEMS
             var em = EntityManager;
             var t = m_Parked[e];
             bool moved = m_Spots.TryGetValue(e, out var s) && s.length > 0f;
-            m_Parked.Remove(e); m_Spots.Remove(e); m_Anchors.Remove(e); OnRoad.Remove(e); m_LotSlot.Remove(e);
+            m_Parked.Remove(e); m_Spots.Remove(e); m_Anchors.Remove(e); OnRoad.Remove(e); m_LotSlot.Remove(e); m_Taught.Remove(e);
             if (m_ParkLane.TryGetValue(e, out var parkLane))
             {
                 m_ParkLane.Remove(e);
@@ -778,7 +1123,7 @@ namespace RealisticEMS
         /// pavement and the rear inside the parking lane, so nothing sticks out into traffic.
         /// <paramref name="forward"/> is the parking direction along the lane, <paramref name="outward"/> points to the pavement.
         /// </summary>
-        private bool TryParkingSlot(Entity parkingLane, Bezier4x3 bez, float t, float3 outward, float3 forward, Entity e, out CornerSpot spot)
+        private bool TryParkingSlot(Entity parkingLane, Bezier4x3 bez, float t, float3 outward, float3 forward, Entity e, out CornerSpot spot, float search = 6f)
         {
             spot = default;
             float laneLength = math.max(1f, MathUtils.Length(bez));
@@ -791,9 +1136,10 @@ namespace RealisticEMS
             bool hasEdge = em.HasComponent<Curve>(edge) && em.HasComponent<Composition>(edge)
                 && em.HasComponent<NetCompositionData>(em.GetComponentData<Composition>(edge).m_Edge);
             float roadHalf = hasEdge ? em.GetComponentData<NetCompositionData>(em.GetComponentData<Composition>(edge).m_Edge).m_Width * 0.5f : 0f;
-            foreach (float shift in new[] { 0f, 3f, -3f, 6f, -6f })
+            // Nearest gap first: 0, +3, -3, +6, -6 ... up to search metres either way (a lane lined with parked cars has few gaps).
+            for (int i = 0; i <= 2 * (int)(search / 3f); i++)
             {
-                float ct = t + shift / laneLength;
+                float ct = t + (i == 0 ? 0f : (i % 2 == 1 ? 1f : -1f) * ((i + 1) / 2) * 3f) / laneLength;
                 if (ct < 0.02f || ct > 0.98f) continue;
                 var (before, after) = ParkingGap(parkingLane, ct, laneLength);
                 float gap = before + after;
@@ -853,7 +1199,7 @@ namespace RealisticEMS
             float3 forward = math.forward(tr.m_Rotation); forward.y = 0f;
             float3 laneDir = MathUtils.Tangent(bestBez, bestT); laneDir.y = 0f;
             laneDir = math.normalizesafe(laneDir) * math.sign(math.dot(laneDir, forward) + 1e-4f); // keep the own heading
-            return TryParkingSlot(best, bestBez, bestT, math.normalizesafe(outward), laneDir, e, out spot);
+            return TryParkingSlot(best, bestBez, bestT, math.normalizesafe(outward), laneDir, e, out spot, 18f); // 10 m advance + 18 m stays under MaxJump
         }
 
         private float VehicleWidth(Entity e)
@@ -891,6 +1237,9 @@ namespace RealisticEMS
         /// <paramref name="pos"/> facing <paramref name="fwd"/>. Footprints are axis-aligned to the vehicle.
         /// ponytail: parked cars are treated as parallel to us; an angled one is approximated by its own box.
         /// </summary>
+        /// <summary>For EmergencyLaneSystem.ParkAside: a bus stop, tree or parked car in that footprint.</summary>
+        public bool SpotBlocked(float3 pos, float length, float3 fwd, float width) => Obstructed(pos, length, fwd, width);
+
         private bool Obstructed(float3 pos, float length, float3 fwd, float width)
         {
             var em = EntityManager;
@@ -973,5 +1322,13 @@ namespace RealisticEMS
         private SidewalkParkingSystem m_Parking;
         protected override void OnCreate() { base.OnCreate(); m_Parking = World.GetOrCreateSystemManaged<SidewalkParkingSystem>(); }
         protected override void OnUpdate() => m_Parking.SyncSearchTree();
+    }
+
+    /// <summary>Spot editor (SidewalkParkingSystem.Teach) in the tool phase: runs paused and draws into this frame's overlay.</summary>
+    public partial class SpotEditorSystem : GameSystemBase
+    {
+        private SidewalkParkingSystem m_Parking;
+        protected override void OnCreate() { base.OnCreate(); m_Parking = World.GetOrCreateSystemManaged<SidewalkParkingSystem>(); }
+        protected override void OnUpdate() => m_Parking.Teach();
     }
 }

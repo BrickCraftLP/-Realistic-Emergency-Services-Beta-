@@ -38,7 +38,7 @@ namespace RealisticEMS
             var parts = new List<string>();
             string rtw = Mod.T("RTW", "AMB"), police = Mod.T("Polizei", "Police");
             if (Rtw > 0) parts.Add(Rtw > 1 ? $"{Rtw} {rtw}" : rtw);
-            if (Nef > 0) parts.Add(Mod.T("NEF", "DOC"));
+            if (Nef > 0 && Mod.Setting.EnableNef) parts.Add(Mod.T("NEF", "DOC"));
             if (Aed > 0) parts.Add("AED");
             if (Police > 0) parts.Add(Police > 1 ? $"{Police} {police}" : police);
             if (Fire > 0) parts.Add(Mod.T("Feuerwehr", "Fire"));
