@@ -3,6 +3,7 @@ import { bindValue, trigger, useValue } from "cs2/api";
 import styles from "./map3d.module.scss";
 import pro from "./map3d-pro.module.scss";
 import { Cam, camera } from "./map3d";
+import { tr as trText, useLang } from "./i18n";
 
 // Experimental "3D Beta" map (Setting.EnableMap3dPro). Data from Map3dProSystem.cs; the classic map3d.tsx is untouched.
 // The game UI has no WebGL, so this is a Canvas 2D low-poly renderer: painter-sorted flat-shaded shapes, Apple-Maps palette.
@@ -332,8 +333,8 @@ const draw = (ctx: CanvasRenderingContext2D, sc: Scene, now: number) => {
     }
 };
 
-export const Map3DPro = ({ de }: { de: boolean }) => {
-    const t = (a: string, b: string) => (de ? a : b);
+export const Map3DPro = () => {
+    const lang = useLang(), t = (a: string, b: string) => trText(lang, a, b);
     const sb = useValue(b$), stt = useValue(t$), sr = useValue(r$), sw = useValue(w$), sg = useValue(g$);
     const status = useValue(status$), live = useValue(live$), s = useValue(state$);
     const canvas = useRef<HTMLCanvasElement>(null);
@@ -427,8 +428,8 @@ export const Map3DPro = ({ de }: { de: boolean }) => {
                         </div>
                     )}
                     <div className={styles.rail} onMouseDown={e => e.stopPropagation()}>
-                        <button className={styles.iconBtn} onClick={() => zoom(0.8)} title="Zoom in">+</button>
-                        <button className={styles.iconBtn} onClick={() => zoom(1.25)} title="Zoom out">−</button>
+                        <button className={styles.iconBtn} onClick={() => zoom(0.8)} title={t("Vergrößern", "Zoom in")}>+</button>
+                        <button className={styles.iconBtn} onClick={() => zoom(1.25)} title={t("Verkleinern", "Zoom out")}>−</button>
                         <button className={styles.iconBtn} onClick={() => setCam({ ...cam, yaw: 0 })} title={t("Norden", "North up")}>
                             <span className={styles.compass} style={{ transform: `rotate(${cam.yaw}deg)` }}>N</span>
                         </button>

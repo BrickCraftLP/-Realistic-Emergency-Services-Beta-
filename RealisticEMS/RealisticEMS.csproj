@@ -13,10 +13,10 @@
   <ItemGroup>
     <!-- Source: https://www.einsatzcodes.at/export.php (Einsatzcodes Wien). Edit the CSV to change codes/units. -->
     <EmbeddedResource Include="Data\einsatzcodes.csv" LogicalName="RealisticEMS.Data.einsatzcodes.csv" />
-    <EmbeddedResource Include="Data
-ef_label_de.png" LogicalName="RealisticEMS.Data.nef_label_de.png" />
-    <EmbeddedResource Include="Data
-ef_label_en.png" LogicalName="RealisticEMS.Data.nef_label_en.png" />
+    <!-- French/Spanish texts keyed by the English text; the UI imports the same files (src/mods/i18n.ts). -->
+    <EmbeddedResource Include="Data\lang\fr.json" LogicalName="RealisticEMS.Data.lang.fr.json" />
+    <EmbeddedResource Include="Data\lang\es.json" LogicalName="RealisticEMS.Data.lang.es.json" />
+    <EmbeddedResource Include="Icons\PoliceLine.svg" LogicalName="RealisticEMS.Icons.PoliceLine.svg" />
   </ItemGroup>
 
   <ItemGroup>
@@ -30,6 +30,7 @@ ef_label_en.png" LogicalName="RealisticEMS.Data.nef_label_en.png" />
     <Reference Include="Colossal.Logging" Private="false" />
     <Reference Include="Colossal.IO.AssetDatabase" Private="false" />
     <Reference Include="Colossal.Localization" Private="false" />
+    <Reference Include="Newtonsoft.Json" Private="false" />
     <Reference Include="Colossal.UI.Binding" Private="false" />
     <Reference Include="Colossal.UI" Private="false" />
     <Reference Include="Colossal.Mathematics" Private="false" />

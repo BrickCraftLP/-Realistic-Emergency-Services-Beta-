@@ -35,6 +35,7 @@ namespace RealisticEMS
             foreach (var e in events)
             {
                 var ev = EntityManager.GetComponentData<Game.Events.AddHealthProblem>(e);
+                if (Ampds.Forced.ContainsKey(ev.m_Target)) continue; // crime victim / debug call: always comes through
                 bool call = (ev.m_Flags & (HealthProblemFlags.Sick | HealthProblemFlags.Injured)) != 0 && (ev.m_Flags & HealthProblemFlags.Dead) == 0;
                 if (call && ++m_Seen % keep != 0) EntityManager.DestroyEntity(e);
             }

@@ -1,14 +1,15 @@
 import { Entity, selectedInfo } from "cs2/bindings";
 import { PanelSection, PanelSectionRow } from "cs2/ui";
 import styles from "./ems-panel.module.scss";
+import { tr, useLang } from "./i18n";
 
 type Unit = { entity: Entity; callsign: string; status: string; self: boolean };
 type Props = { code: string; level: string; info: string; phase: string; times: string; progress: number; units: Unit[] };
 
 // Rendered for RealisticEMS.CallInfoSection (C#) in the selected-vehicle panel.
-export const CallSection = (p: Props) => (<>
+export const CallSection = (p: Props) => { const lang = useLang(); return (<>
     <PanelSection>
-        <PanelSectionRow left="Einsatzcode" right={<span className={styles["lv" + p.level]} style={{ padding: "2rem 8rem", borderRadius: "3rem", fontWeight: 700 }}>{p.code}</span>} />
+        <PanelSectionRow left={tr(lang, "Einsatzcode", "Call code")} right={<span className={styles["lv" + p.level]} style={{ padding: "2rem 8rem", borderRadius: "3rem", fontWeight: 700 }}>{p.code}</span>} />
         <div style={{ whiteSpace: "pre-line", padding: "6rem 0", opacity: 0.85 }}>{p.info}</div>
         <PanelSectionRow left={p.phase} right={p.progress >= 0 ? `${Math.round(p.progress * 100)} %` : ""} />
         {p.progress >= 0 && <div role="progressbar" aria-valuenow={Math.round(p.progress * 100)} aria-valuemin={0} aria-valuemax={100}
@@ -27,4 +28,4 @@ export const CallSection = (p: Props) => (<>
             return <PanelSectionRow key={line} left={label} right={value} />;
         })}
     </PanelSection>}
-</>);
+</>); };

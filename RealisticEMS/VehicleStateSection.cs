@@ -40,6 +40,8 @@ namespace RealisticEMS
                 else Log.Warn("VehiclesSection not found, building panel shows vanilla vehicle states");
                 CallInfoSection.Install(world, sections);
                 StationCallsignSection.Install(world, sections);
+                if (Mod.PoliceOverhaul) PolicePostSection.Install(world, sections);
+                if (Mod.PoliceOverhaul) PatrolRouteSection.Install(world, sections);
                 BedDisplaySection.Install(world);
             }
             catch (Exception ex) { Log.Error(ex, "VehicleStateSection.Install failed"); }

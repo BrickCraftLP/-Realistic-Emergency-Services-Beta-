@@ -74,6 +74,7 @@ namespace RealisticEMS
             m_Roads = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Game.Net.Curve>(), ComponentType.ReadOnly<Game.Net.Road>(), ComponentType.ReadOnly<PrefabRef>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(m_State = new RawValueBinding(Group, "state", Write));
+            CreatePolice(); // POL app: polState + setApp (PoliceBoard.cs)
             AddBinding(m_RoadsBinding = new RawValueBinding(Group, "roads", WriteRoads));
             AddBinding(m_Debug = new ValueBinding<bool>(Group, "debug", false));
             // 3D map (map3d.tsx): every building as a block. Only recomputed when the user presses Refresh.
@@ -171,7 +172,8 @@ namespace RealisticEMS
             // Fixed URLs only: the UI cannot ask for an arbitrary address.
             AddBinding(new TriggerBinding(Group, "openIssues", () => UnityEngine.Application.OpenURL("https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues")));
             AddBinding(new TriggerBinding(Group, "openReleases", () => UnityEngine.Application.OpenURL("https://github.com/BrickCraftLP/Realistic-EMS-CS2/releases")));
-            AddBinding(new TriggerBinding(Group, "openDiscord", () => UnityEngine.Application.OpenURL("https://discord.gg/hvhxPs7CCA")));
+            AddBinding(new TriggerBinding(Group, "openBugDiscord", () => UnityEngine.Application.OpenURL("https://discord.gg/X8JASANhVV")));
+            AddBinding(new TriggerBinding(Group, "openDiscord",() => UnityEngine.Application.OpenURL("https://discord.gg/hvhxPs7CCA")));
             VehicleStateSection.Install(World);
         }
 
@@ -464,11 +466,11 @@ namespace RealisticEMS
             }
             ApplySign();
             uint now = m_Sim.frameIndex;
-            if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); }
-            if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); Persist(); }
+            if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); PolTrack(now); }
+            if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); PolSample(); Persist(); }
             m_Debug.Update(DebugUnlocked); // live: unlocks without reopening the window
             if (!m_Open.value || ++m_Frame % 30 != 0) return;
-            m_State.Update();
+            if (m_App == "pol") m_PolState.Update(); else m_State.Update();
             // ponytail: road count as change signal; a moved road with same count is missed until the panel is reopened.
             int roads = m_Roads.CalculateEntityCount();
             if (roads != m_RoadCount) { m_RoadCount = roads; m_RoadsBinding.Update(); }
@@ -573,6 +575,7 @@ namespace RealisticEMS
         /// <summary>Same status words as Status() where they mean the same, plus "Streife" for patrol.</summary>
         internal static string PoliceStatus(EntityManager em, Entity e, PoliceCar p, bool parked)
         {
+            if (em.HasComponent<PoliceInjured>(e)) return "verletzt"; // crew hurt: out for a shift (PoliceDispatchSystem)
             if (parked) return (p.m_State & PoliceCarFlags.Disabled) != 0 ? "ausser Dienst" : "frei";
             if (ResponderDispatchSystem.HeldAt.ContainsKey(e)) return "am Einsatzort"; // vanilla already marked it returning before the hold
             if ((p.m_State & PoliceCarFlags.Returning) != 0) return "Rückfahrt";
@@ -737,38 +740,15 @@ namespace RealisticEMS
             }
             w.ArrayEnd();
 
-            w.PropertyName("stats"); w.TypeBegin("ems.Stats");
-            Prop(w, "calls", m_TotalCalls);
-            Prop(w, "sampleMinutes", (int)math.round(SampleFrames / OnSceneCareSystem.FramesPerGameMinute));
-            w.PropertyName("history"); Ints(w, m_History.SelectMany(x => x).ToList());
-            w.PropertyName("week"); Ints(w, m_Week.SelectMany(x => x).ToList());
-            w.PropertyName("levels"); Ints(w, m_CallsByLevel);
-            w.PropertyName("response"); Ints(w, m_Response);
-            var top = m_Reasons.OrderByDescending(kv => kv.Value).Take(6).ToList();
-            w.PropertyName("reasons"); w.ArrayBegin((uint)top.Count);
-            foreach (var kv in top) { w.TypeBegin("ems.Reason"); Prop(w, "reason", kv.Key); Prop(w, "n", kv.Value); w.TypeEnd(); }
-            w.ArrayEnd();
-            w.TypeEnd();
+            w.PropertyName("stats"); m_Ems.Write(w);
             w.TypeEnd();
         }
 
-        // ---- Statistics: a rolling one-day history plus counters since the city was loaded ----
+        // ---- Statistics: a rolling one-day history plus counters since the city was loaded (StatLog, PoliceBoard.cs) ----
 
         private const uint TrackFrames = 64, SampleFrames = 1024; // 256 samples x 1024 frames = one game day
-        private const int HistoryLength = 256, ResponseLength = 200, WeekStep = 7; // week: 256 samples of 7 day-samples each = 7 game days
         private const int Hilfsfrist = 15; // game minutes; same target as HILFSFRIST in ems-panel.tsx
-        // per sample: onCall, returning, total, bedsUsed, bedsTotal, new calls, new calls per level (E D C B A O), arrivals within Hilfsfrist, arrivals
-        private readonly Queue<int[]> m_History = new Queue<int[]>();
-        // Saved with the city: Persist() mirrors both histories into an EmsHistory buffer on the city entity, OnGameLoaded reads it back.
-        private readonly Queue<int[]> m_Week = new Queue<int[]>(); // same layout; states averaged, counts summed over WeekStep samples
-        private int[] m_WeekAcc = new int[14];
-        private int m_WeekN, m_SampleOk, m_SampleArrived;
         private readonly Dictionary<Entity, (Entity patient, uint since, bool counted)> m_Dispatch = new Dictionary<Entity, (Entity, uint, bool)>(); // RTW -> current call
-        private readonly int[] m_CallsByLevel = new int[6]; // E D C B A O, the order of the UI
-        private readonly int[] m_SampleLevels = new int[6]; // same, for the current sample only
-        private readonly Dictionary<string, int> m_Reasons = new Dictionary<string, int>();
-        private readonly List<int> m_Response = new List<int>(); // game minutes from alarm to on scene, most recent last
-        private int m_TotalCalls, m_SampleCalls;
 
         // Call number R<yy><counter>: in-game year, counter 0001..1000, restarts every in-game year. Assigned once per patient while the call is active.
         // ponytail: the counter is not saved, so after loading a save it restarts at 0001 for the current year.
@@ -799,10 +779,8 @@ namespace RealisticEMS
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_History.Clear(); m_Dispatch.Clear(); m_CallInfo.Clear(); m_CallYear = -1; m_CallCounter = 0; Ampds.Forced.Clear(); m_Reasons.Clear(); m_Response.Clear();
-            m_Week.Clear(); m_WeekAcc = new int[14]; m_WeekN = m_SampleOk = m_SampleArrived = 0;
-            System.Array.Clear(m_CallsByLevel, 0, m_CallsByLevel.Length); System.Array.Clear(m_SampleLevels, 0, m_SampleLevels.Length);
-            m_TotalCalls = m_SampleCalls = 0;
+            m_Ems.Clear(); m_Dispatch.Clear(); m_CallInfo.Clear(); m_CallYear = -1; m_CallCounter = 0; Ampds.Forced.Clear();
+            ClearPolice();
         }
 
         /// <summary>Counts each new RTW dispatch and measures the game time until it stands on scene.</summary>
@@ -819,21 +797,18 @@ namespace RealisticEMS
                 if (!m_Dispatch.TryGetValue(e, out var d) || d.patient != a.m_TargetPatient)
                 {
                     d = (a.m_TargetPatient, now, false);
-                    m_TotalCalls++; m_SampleCalls++;
+                    m_Ems.NewCall();
                     CallInfo(a.m_TargetPatient);
                 }
                 // UnitNamingSystem assigns the code a few frames after the dispatch.
                 if (!d.counted && m_Units.TryGetCode(e, out var code) && code != null)
                 {
-                    m_CallsByLevel[(int)AmpdsLevel.Echo - (int)code.Level]++; m_SampleLevels[(int)AmpdsLevel.Echo - (int)code.Level]++;
-                    m_Reasons[code.Reason] = (m_Reasons.TryGetValue(code.Reason, out var n) ? n : 0) + 1;
+                    m_Ems.Coded((int)AmpdsLevel.Echo - (int)code.Level, code.Reason);
                     d.counted = true;
                 }
                 if (d.since != 0 && OnSceneCareSystem.OnScene(em, e))
                 {
-                    int min = (int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute);
-                    m_Response.Add(min); m_SampleArrived++; if (min <= Hilfsfrist) m_SampleOk++;
-                    if (m_Response.Count > ResponseLength) m_Response.RemoveAt(0);
+                    m_Ems.Arrived((int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute), Hilfsfrist);
                     d.since = 0;
                 }
                 m_Dispatch[e] = d;
@@ -849,47 +824,16 @@ namespace RealisticEMS
         {
             var (rows, hospitals, _) = Collect();
             var rtws = rows.Where(r => !r.nef).ToList();
-            m_History.Enqueue(new[] { rtws.Count(r => OnCall(r.status)), rtws.Count(r => r.status == "Rückfahrt"), rtws.Count,
-                hospitals.Sum(h => h.used), hospitals.Sum(h => h.beds), m_SampleCalls }.Concat(m_SampleLevels).Concat(new[] { m_SampleOk, m_SampleArrived }).ToArray());
-            m_SampleCalls = m_SampleOk = m_SampleArrived = 0; System.Array.Clear(m_SampleLevels, 0, m_SampleLevels.Length);
-            while (m_History.Count > HistoryLength) m_History.Dequeue();
-            var last = m_History.Last();
-            for (int i = 0; i < last.Length; i++) m_WeekAcc[i] += last[i];
-            if (++m_WeekN < WeekStep) return;
-            for (int i = 0; i < 5; i++) m_WeekAcc[i] = (int)math.round(m_WeekAcc[i] / (float)WeekStep); // states: mean; counts stay summed
-            m_Week.Enqueue(m_WeekAcc); m_WeekAcc = new int[14]; m_WeekN = 0;
-            while (m_Week.Count > HistoryLength) m_Week.Dequeue();
+            m_Ems.Sample(rtws.Count(r => OnCall(r.status)), rtws.Count(r => r.status == "Rückfahrt"), rtws.Count, hospitals.Sum(h => h.used), hospitals.Sum(h => h.beds));
         }
 
-        // ---- persistence: [version, history count, week count, week step count, 14 week accumulators, history ints, week ints] ----
-        private const int HistoryVersion = 1, Stride = 14;
+        // ---- persistence: StatLog.Save layouts in the EmsHistory / PolHistory buffers on the city entity (Persist, PoliceBoard.cs) ----
         private CitySystem m_CitySys;
-
-        private void Persist()
-        {
-            var city = (m_CitySys ??= World.GetOrCreateSystemManaged<CitySystem>()).City;
-            if (city == Entity.Null || !EntityManager.Exists(city)) return;
-            var buf = EntityManager.HasBuffer<EmsHistory>(city) ? EntityManager.GetBuffer<EmsHistory>(city) : EntityManager.AddBuffer<EmsHistory>(city);
-            buf.Clear();
-            buf.Add(HistoryVersion); buf.Add(m_History.Count); buf.Add(m_Week.Count); buf.Add(m_WeekN);
-            foreach (var v in m_WeekAcc) buf.Add(v);
-            foreach (var row in m_History.Concat(m_Week)) foreach (var v in row) buf.Add(v);
-        }
 
         protected override void OnGameLoaded(Colossal.Serialization.Entities.Context serializationContext)
         {
             base.OnGameLoaded(serializationContext);
-            var city = (m_CitySys ??= World.GetOrCreateSystemManaged<CitySystem>()).City;
-            if (city == Entity.Null || !EntityManager.HasBuffer<EmsHistory>(city)) return;
-            var buf = EntityManager.GetBuffer<EmsHistory>(city);
-            if (buf.Length < 4 + Stride || buf[0].v != HistoryVersion) return; // unknown layout: start empty
-            int nh = buf[1].v, nw = buf[2].v, i = 4 + Stride;
-            if (nh < 0 || nw < 0 || nh > HistoryLength || nw > HistoryLength || buf.Length != i + (nh + nw) * Stride) return;
-            m_WeekN = math.clamp(buf[3].v, 0, WeekStep - 1);
-            for (int k = 0; k < Stride; k++) m_WeekAcc[k] = buf[4 + k].v;
-            int[] Row() { var row = new int[Stride]; for (int k = 0; k < Stride; k++) row[k] = buf[i++].v; return row; }
-            for (int k = 0; k < nh; k++) m_History.Enqueue(Row());
-            for (int k = 0; k < nw; k++) m_Week.Enqueue(Row());
+            LoadHistories();
         }
 
         private static void Ints(IJsonWriter w, IList<int> values)

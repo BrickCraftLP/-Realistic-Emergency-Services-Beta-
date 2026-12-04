@@ -127,6 +127,33 @@ $slide: 0.34s $ease-emph;
     &:active { transform: scale(0.94); }
     outline: none;
 }
+// Home button: the search button's twin on the left of the dock (tablet home key).
+.homeBtn { left: auto; right: 100%; margin-left: 0; margin-right: 12rem; }
+
+// ---- Tablet home screen: app icons (AMB, POL, FIRE coming soon) + global settings ----
+.home { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 28rem;
+    background-image: linear-gradient(to bottom, $primary-container, $bg); animation: ems-enter 0.4s $ease-emph both; }
+.homeHead { display: flex; flex-direction: column; align-items: center; margin-bottom: 48rem;
+    h1 { margin: 0; font-size: 44rem; line-height: 52rem; font-weight: 500; color: $ink; }
+    .note { margin-top: 8rem; font-size: 16rem; color: $ink-2; } }
+.homeGrid { display: flex; flex-direction: row; align-items: flex-start; justify-content: center; }
+.appTile { position: relative; display: flex; flex-direction: column; align-items: center; width: 176rem; margin: 0 16rem; padding: 12rem 0; border: none; border-radius: 28rem;
+    background: none; color: $ink; cursor: pointer; outline: none; animation: ems-pop 0.45s cubic-bezier(0.34, 1.36, 0.64, 1) both; transition: transform $press, background-color $motion;
+    b { margin-top: 14rem; font-size: 20rem; line-height: 26rem; font-weight: 700; letter-spacing: 1rem; }
+    small { margin-top: 2rem; font-size: 14rem; color: $ink-2; }
+    &:nth-child(2) { animation-delay: 0.04s; } &:nth-child(3) { animation-delay: 0.08s; } &:nth-child(4) { animation-delay: 0.12s; }
+    &:hover { background-color: rgba(var(--shade), 0.06); .appIcon { transform: translateY(-4rem); } }
+    &:active { transform: scale(0.95); }
+    &:focus-visible { box-shadow: $focus; } }
+.appIcon { position: relative; display: flex; align-items: center; justify-content: center; width: 120rem; height: 120rem; border-radius: 36rem; color: #ffffff;
+    box-shadow: $shadow; transition: transform 0.3s cubic-bezier(0.34, 1.36, 0.64, 1);
+    svg { width: 60rem; height: 60rem; } }
+.appIconSettings { background-color: $surface-hi; color: $ink-2; }
+.appBadge { position: absolute; top: -6rem; right: -6rem; min-width: 32rem; height: 32rem; padding: 0 8rem; border-radius: 16rem; background-color: #ba1a1a; color: #ffffff;
+    font-size: 16rem; line-height: 32rem; font-weight: 600; text-align: center; animation: ems-pop 0.3s cubic-bezier(0.34, 1.36, 0.64, 1) both; }
+.appChip { margin-top: 8rem; padding: 4rem 12rem; border-radius: 12rem; background-color: $secondary-container; color: $on-secondary-container; font-size: 12rem; font-weight: 600; }
+.appSoon { cursor: default; .appIcon { opacity: 0.45; box-shadow: none; }
+    &:hover { background: none; .appIcon { transform: none; } } &:active { transform: none; } }
 .searchPill { align-items: center; height: 64rem; width: 452rem; padding: 0 24rem; border-radius: 32rem; background-color: $secondary-container; color: $ink-2; transform-origin: 100% 50%; animation: ems-search-in 0.3s $ease-emph both;
     svg { flex: none; width: 24rem; height: 24rem; margin-right: 12rem; }
     input { flex: 1; height: 100%; background: none; border: none; outline: none; color: $ink; font-size: 16rem; letter-spacing: 0.15rem; }
@@ -152,7 +179,8 @@ $slide: 0.34s $ease-emph;
     min-width: 16rem; height: 16rem; padding: 0 4rem; border-radius: 8rem; background-color: #ba1a1a; color: #fff;
     font-size: 11rem; line-height: 16rem; text-align: center; font-weight: 500; }
 
-.main { flex: none; padding: 24rem 24rem 0 24rem; }
+// fixed height so home, dashboards and sub-pages share one window size; .content fills what the top row leaves
+.main { flex: none; box-sizing: border-box; height: 780rem; display: flex; flex-direction: column; padding: 24rem 24rem 0 24rem; }
 
 // headline-small + body-medium
 .pageHead {
@@ -174,7 +202,7 @@ $slide: 0.34s $ease-emph;
 }
 
 .content {
-    height: 680rem;
+    flex: 1; min-height: 0;
     padding: 0 6rem 12rem 2rem;
 }
 

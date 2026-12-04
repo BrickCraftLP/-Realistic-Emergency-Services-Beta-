@@ -27,7 +27,15 @@ namespace RealisticEMS
         // Response: only RTW, NEF and AED count. KTW/NKT/1450 become one non-urgent RTW (the game always transports).
         public int Rtw, Nef, Aed;
         // Police cars sent by ResponderDispatchSystem. Psychiatry (25): 1 for O/A up to 4 for D/E. AED (First Responder): 2.
-        public int Police => Protocol == 25 ? Math.Max(1, Math.Min(4, (int)Level)) : Aed > 0 || (Protocol == 11 && Level >= AmpdsLevel.Delta) ? 2 : 0; // choking D/E: 2 too
+        public int Police => P0 ? 3 : Protocol == 25 ? Math.Max(1, Math.Min(4, (int)Level)) : Aed > 0 || (Protocol == 11 && Level >= AmpdsLevel.Delta) ? 2 : 0; // choking D/E: 2 too
+        /// <summary>
+        /// Police priority P0 (Setting.PoliceDispatch): the 3 nearest police cars, even off P2-P4 calls. Cardiac arrest 09 D/E,
+        /// fresh stab / gunshot wounds 27 (attacker may still be there; not 27A01 / 27B01, wounds older than 6 h) and assault / acute attack 04 D/E.
+        /// </summary>
+        public bool P0 => (Mod.PoliceOverhaul && (Mod.Setting?.PoliceDispatch ?? false))
+            && (Protocol == 9 && Level >= AmpdsLevel.Delta
+                || Protocol == 27 && Level >= AmpdsLevel.Bravo && !(Level == AmpdsLevel.Bravo && Determinant == 1)
+                || Protocol == 4 && Level >= AmpdsLevel.Delta);
         public int Fire => Aed > 0 ? 1 : 0; // fire brigade as First Responder with the AED
         public bool Urgent => Level >= AmpdsLevel.Charlie;
 
@@ -126,7 +134,7 @@ namespace RealisticEMS
         public static int[] WeightsFor(int health, bool dead, CallMix mix) =>
             dead ? DeadMix : Mix[(int)mix][health < 15 ? 0 : health < 40 ? 1 : health < 60 ? 2 : 3];
 
-        public static int[] PoolFor(HealthProblemFlags flags, CallCause cause, CitizenAge age, bool female, int seed)
+        public static int[] PoolFor(HealthProblemFlags flags, CallCause cause, CitizenAge age, bool female, int seed, int health = 100)
         {
             if ((flags & HealthProblemFlags.Dead) != 0) return new[] { 9 };
             switch (cause)
@@ -137,6 +145,7 @@ namespace RealisticEMS
                 case CallCause.Flood: return new[] { 14 };
                 case CallCause.Destruction: return new[] { 22 };
             }
+            if ((flags & HealthProblemFlags.Injured) == 0 && health < 15 && seed % 4 == 0) return new[] { 9 }; // living cardiac arrest (D/E by health)
             if ((flags & HealthProblemFlags.Injured) != 0) return age == CitizenAge.Elderly ? ElderlyInjuryPool : InjuryPool;
             if (age == CitizenAge.Child || age == CitizenAge.Teen) return SickChildPool;
             if (female && age == CitizenAge.Adult && seed % 10 == 0) return PregnancyPool;
@@ -147,8 +156,16 @@ namespace RealisticEMS
         public static AmpdsCode Pick(HealthProblemFlags flags, CallCause cause, CitizenAge age, bool female, int health, int seed, CallMix mix = CallMix.Realistic)
         {
             var rnd = new Random(seed);
-            var pool = PoolFor(flags, cause, age, female, seed);
-            int protocol = pool[rnd.Next(pool.Length)];
+            var pool = PoolFor(flags, cause, age, female, seed, health);
+            return PickLevel(rnd, pool[rnd.Next(pool.Length)], flags, health, mix);
+        }
+
+        /// <summary>A code of a fixed protocol (crime victims: 04 assault, 27 stab/gunshot), level from health like Pick.</summary>
+        public static AmpdsCode PickIn(int protocol, int health, int seed) =>
+            PickLevel(new Random(seed), protocol, HealthProblemFlags.Injured, health, Mod.Setting?.CallMix ?? CallMix.Realistic);
+
+        private static AmpdsCode PickLevel(Random rnd, int protocol, HealthProblemFlags flags, int health, CallMix mix)
+        {
             if (!s_ByProtocol.TryGetValue(protocol, out var all)) return null;
             var w = WeightsFor(health, (flags & HealthProblemFlags.Dead) != 0, mix);
             // Only levels this protocol has; weights of missing levels drop out.
@@ -167,6 +184,12 @@ namespace RealisticEMS
             var candidates = all.Where(c => (int)c.Level == level).ToList();
             return candidates[rnd.Next(candidates.Count)];
         }
+
+        /// <summary>Cardiac arrest survival when the first ambulance arrives: -10 %/min, -5 %/min with bystander CPR.</summary>
+        public static float ArrestSurvival(float minutes, bool cpr) => Math.Max(0f, Math.Min(1f, 1f - minutes * (cpr ? 0.05f : 0.10f)));
+
+        /// <summary>Response time target: 15 min in town, 20 min rural.</summary>
+        public static float TargetMinutes(bool urban) => urban ? 15f : 20f;
 
         /// <summary>Debug tab: code a patient gets on its next call instead of the situation pick. Consumed by Classify.</summary>
         public static readonly Dictionary<Entity, AmpdsCode> Forced = new Dictionary<Entity, AmpdsCode>();
@@ -204,6 +227,9 @@ namespace RealisticEMS
             Expect(Codes.Count > 500, $"code count {Codes.Count}");
             var arrest = Pick(HealthProblemFlags.Dead, CallCause.None, CitizenAge.Adult, false, 0, 1);
             Expect(arrest != null && arrest.Protocol == 9 && arrest.Level >= AmpdsLevel.Delta, "dead -> 09 D/E");
+            Expect(Math.Abs(ArrestSurvival(5, false) - 0.5f) < 1e-4f && Math.Abs(ArrestSurvival(5, true) - 0.75f) < 1e-4f && ArrestSurvival(15, false) == 0f, "arrest survival per minute");
+            var living = Enumerable.Range(0, 400).Select(i => Pick(HealthProblemFlags.Sick, CallCause.None, CitizenAge.Adult, false, 5, i)).Where(x => x?.Protocol == 9).ToList();
+            Expect(living.Count > 0 && living.All(x => x.Level >= AmpdsLevel.Delta), "living arrest -> 09 D/E");
             var crash = Pick(HealthProblemFlags.Injured, CallCause.TrafficAccident, CitizenAge.Adult, false, 80, 7);
             Expect(crash != null && crash.Protocol == 29, "traffic -> 29");
             int Deltas(CallMix m) => Enumerable.Range(0, 1000).Count(s => Pick(HealthProblemFlags.Sick, CallCause.None, CitizenAge.Adult, false, 30, s, m)?.Level >= AmpdsLevel.Delta);

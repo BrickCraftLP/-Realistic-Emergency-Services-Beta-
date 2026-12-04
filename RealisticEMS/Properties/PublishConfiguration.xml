@@ -6,7 +6,7 @@
 	<LongDescription>
 Realistic EMS reworks how ambulances work, modelled on Vienna's emergency medical service.
 
-**BETA:** Back up your saves. Please report bugs and issues on GitHub: https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues - attach the log: turn on "Debug logging" in the options, then press "Export log" and attach the new folder from Logs/.
+**BETA:** Back up your saves. Please report bugs and issues on GitHub: https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues or on Discord: https://discord.gg/X8JASANhVV - attach the log: turn on "Debug logging" in the options, then press "Export log" and attach the new folder from Logs/.
 
 **Setup screen:** on your first game load a short setup screen lets you pick the options that matter most. You can open it again any time from the Dashboard of the EMS panel.
 
@@ -44,7 +44,7 @@ Every feature can be switched off in Options. German and English.
 
 Bug reports: the "What's new" screen can send a report straight to the developer. Nothing is sent unless you tick "I agree to sending reports" in Options and press Send. A report contains a summary of the mod's log (file paths removed), the mod version, your note and the screenshots you picked. If other mods look involved, you are asked first whether to name them. It goes to a Google Form, without any account.
 
-AI disclosure: the logo, layout and illustrations of the preview images were designed with AI. The photos are traced from my own in-game screenshots.
+AI disclosure: the layout, icons and logo lettering of the preview images were designed with AI. The photos are my own unmodified in-game screenshots. The images carry an "AI modified" label (the last one is a blurred teaser) in line with Article 50 of the EU AI Act (Regulation (EU) 2024/1689).
 	</LongDescription>
 	<Thumbnail Value="Properties/Thumbnail.png" />
 	<Screenshot Value="Properties/Screenshot0.jpg" />
@@ -55,14 +55,33 @@ AI disclosure: the logo, layout and illustrations of the preview images were des
 	<Screenshot Value="Properties/Screenshot5.jpg" />
 	<Screenshot Value="Properties/Screenshot6.jpg" />
 	<Screenshot Value="Properties/Screenshot7.jpg" />
+	<Screenshot Value="Properties/Screenshot8.jpg" />
 	<Tag Value="Code Mod" />
 	<Tag Value="UIFire &amp; Rescue" />
 	<Tag Value="UIHealthcare" />
 	<Tag Value="UIPolice" />
 	<ForumLink Value="" />
-	<ModVersion Value="26.0.4b" />
+	<ModVersion Value="26.0.5b" />
 	<GameVersion Value="1.*" />
 	<ChangeLog>
+26.0.5b
+New
+- Realistic Emergency Services: the mod has a new name. Ambulance, police and fire brigade in one system.
+- Fire: setup time at fires, 0 to 15 minutes of size-up and hose lines before the attack. High-rises get a large first alarm.
+- Fire: option "Closest station responds": stations ignore districts, the nearest one rolls.
+- Fire: option "Fire helicopters only for wildfires": they stay at base unless a forest burns.
+- Ambulance: nearest fitting hospital, chosen by drive time. Critical patients still reach a big one.
+- Interface: your own dashboard. Drag, resize and restyle widgets in edit mode, add new ones from a carousel with live previews.
+- Interface: operations page with calls, units and places in one place, cross-linked.
+- Interface: every mod option now lives inside the EMS panel. Accent colour in six palettes, light and dark.
+- Interface: callsign builder. Snap blocks together, one button names every station.
+- Traffic: cars park aside. Stopped cars pull into free spaces and drive on afterwards.
+
+Fixed
+- Ambulance: the helicopter flies along as backup for Delta/Echo calls and lands in parks or on a closed road.
+- Ambulance: locked doors wait. No care until police and fire have opened the door.
+- Ambulance: no jam at the depot. A unit held up by a car drives on after about 20 s.
+
 26.0.4b
 New
 - Volunteer fire brigade: make any fire station volunteer. Crews drive in first, the roof siren sounds, upkeep drops. Its ambulances still leave at once.

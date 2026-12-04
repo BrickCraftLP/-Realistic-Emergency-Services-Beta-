@@ -5,12 +5,16 @@ import { EmsNews } from "mods/news";
 import { EmsCrash } from "mods/crash";
 import { CallSection } from "mods/call-section";
 import { StationSection } from "mods/station-section";
+import { PolicePostSection } from "mods/police-post-section";
+import { PatrolSection } from "mods/patrol-section";
+import { PatrolTool } from "mods/patrol-tool";
 
 const register: ModRegistrar = (moduleRegistry) => {
     moduleRegistry.append("GameTopLeft", EmsButton);
     moduleRegistry.append("Game", EmsPanel);
     moduleRegistry.append("Game", EmsIntro);
     moduleRegistry.append("Game", EmsNews);
+    moduleRegistry.append("Game", PatrolTool);
     moduleRegistry.append("Game", EmsCrash); // last: drawn above the other popups
     // Sections are picked by C# type name: render VehicleStateSection (replaces VehiclesSection) with the vanilla component.
     moduleRegistry.extend("game-ui/game/components/selected-info-panel/selected-info-sections/selected-info-sections.tsx",
@@ -19,6 +23,8 @@ const register: ModRegistrar = (moduleRegistry) => {
             components["RealisticEMS.BedDisplaySection"] = components["Game.UI.InGame.HealthcareSection"];
             components["RealisticEMS.CallInfoSection"] = CallSection;
             components["RealisticEMS.StationCallsignSection"] = StationSection;
+            components["RealisticEMS.PolicePostSection"] = PolicePostSection;
+            components["RealisticEMS.PatrolRouteSection"] = PatrolSection;
             return components;
         });
 };

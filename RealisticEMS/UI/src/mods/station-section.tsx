@@ -1,12 +1,12 @@
 import { trigger } from "cs2/api";
-import { useLocalization } from "cs2/l10n";
+import { tr, useLang } from "./i18n";
 import { PanelSection, PanelSectionRow } from "cs2/ui";
 import { useEffect, useRef, useState } from "react";
 
 // Rendered for RealisticEMS.StationCallsignSection (C#): station callsign, 1-8 letters/digits, empty = number.
 // slots > 0 adds the ambulance slider (StationFleetSystem): fire station = ambulances vs. fire engines, depot = ambulances on duty.
 // Material 3 dark scheme, same tokens as .shell.dark in ems-panel.module.scss (the game's info panel is dark).
-const M3 = { primary: "#aac7ff", onPrimary: "#0a305f", track: "#3e4759", ink: "#e2e2e9", ink2: "#c4c6d0", outline: "#8e9099", error: "#ffb4ab", onError: "#690005" };
+export const M3 = { primary: "#aac7ff", onPrimary: "#0a305f", track: "#3e4759", ink: "#e2e2e9", ink2: "#c4c6d0", outline: "#8e9099", error: "#ffb4ab", onError: "#690005" };
 
 // M3 outlined text field: label notched into the top border, primary outline while focused.
 const CallsignField = ({ label, value, onSave }: { label: string; value: string; onSave: (v: string) => void }) => {
@@ -36,35 +36,35 @@ export const StationSection = (p: {
     bedMax: number; beds: number; nefMax: number; nef: number; carMax: number; cars: number;
     heliDebug: boolean; heliStatus: string;
 }) => {
-    const de = useLocalization().translate("RealisticEMS.Lang") === "de";
+    const lang = useLang(), t = (de: string, en: string, fr?: string, es?: string) => tr(lang, de, en, fr, es);
     return (
         <PanelSection>
-            <CallsignField label={de ? "Funkkennung" : "Callsign"} value={p.callsign} onSave={v => trigger("StationCallsignSection", "set", v)} />
+            <CallsignField label={t("Funkkennung", "Callsign")} value={p.callsign} onSave={v => trigger("StationCallsignSection", "set", v)} />
             <div style={{ display: "flex", gap: "8rem", padding: "2rem 0 6rem" }}>
-                {[["generate", de ? "Kennung erzeugen" : "Generate callsign"], ["generateAll", de ? "Alle Wachen benennen" : "Rename all stations"]].map(([a, l]) =>
+                {[["generate", t("Kennung erzeugen", "Generate callsign")], ["generateAll", t("Alle Wachen benennen", "Rename all stations")]].map(([a, l]) =>
                     <button key={a} onClick={() => trigger("StationCallsignSection", a)}
                         style={{ flex: 1, height: "36rem", borderRadius: "18rem", border: `1rem solid ${M3.outline}`, fontSize: "14rem", fontWeight: 600,
                             backgroundColor: "transparent", color: M3.primary }}>{l}</button>)}
             </div>
-            {p.fire && p.slots > 0 && <CallsignField label={de ? "Funkkennung RTW" : "Ambulance callsign"} value={p.ambCallsign}
+            {p.fire && p.slots > 0 && <CallsignField label={t("Funkkennung RTW", "Ambulance callsign")} value={p.ambCallsign}
                 onSave={v => trigger("StationCallsignSection", "setAmb", v)} />}
             {p.slots > 0 && <FleetSlider slots={p.slots} value={p.ambulances} action="setAmbulances"
-                labels={de ? ["Rettungswagen", p.fire ? "Löschfahrzeuge" : "Außer Dienst"] : ["Ambulances", p.fire ? "Fire engines" : "Off duty"]} />}
+                labels={[t("Rettungswagen", "Ambulances"), p.fire ? t("Löschfahrzeuge", "Fire engines") : t("Außer Dienst", "Off duty")]} />}
             {p.bedMax > 0 && <FleetSlider slots={p.bedMax} value={p.beds} action="setBeds" h={28}
-                labels={de ? ["Betten", "Gesperrt"] : ["Beds", "Closed"]} />}
+                labels={[t("Betten", "Beds"), t("Gesperrt", "Closed")]} />}
             {p.nefMax > 0 && <FleetSlider slots={p.nefMax} value={p.nef} action="setNef"
-                labels={de ? ["Notarzt (NEF)", "Außer Dienst"] : ["Emergency doctors", "Off duty"]} />}
+                labels={[t("Notarzt (NEF)", "Emergency doctors"), t("Außer Dienst", "Off duty")]} />}
             {p.carMax > 0 && <FleetSlider slots={p.carMax} value={p.cars} action="setCars"
-                labels={de ? ["Streifenwagen", "Außer Dienst"] : ["Patrol cars", "Off duty"]} />}
-            {p.fire && <PanelSectionRow left={de ? "Freiwillige Feuerwehr" : "Volunteer fire station"}
-                right={<Switch on={p.volunteer} label={de ? "Freiwillige Feuerwehr" : "Volunteer fire station"}
+                labels={[t("Streifenwagen", "Patrol cars"), t("Außer Dienst", "Off duty")]} />}
+            {p.fire && <PanelSectionRow left={t("Freiwillige Feuerwehr", "Volunteer fire station")}
+                right={<Switch on={p.volunteer} label={t("Freiwillige Feuerwehr", "Volunteer fire station")}
                     onClick={() => trigger("StationCallsignSection", "setVolunteer", !p.volunteer)} />} />}
             {p.fire && p.volunteer && <div style={{ fontSize: "14rem", opacity: 0.8, padding: "0 0 8rem" }}>
-                {de ? `Unterhalt −${p.volunteerCut} % · rückt verzögert aus` : `Upkeep −${p.volunteerCut}% · delayed turnout`}
-                {p.ambCost > 0 && <div>{de ? `RTW hauptamtlich: je +${p.ambCost} % Unterhalt, rückt sofort aus`
-                    : `Ambulances have paid crews: +${p.ambCost}% upkeep each, leave at once`}</div>}</div>}
-            {p.slots > 0 && p.fire && <PanelSectionRow left={de ? "RTW in Feuerwehr-Rot (Beta)" : "Fire brigade red ambulances (beta)"}
-                right={<Switch on={p.livery} label={de ? "RTW in Feuerwehr-Rot (Beta)" : "Fire brigade red ambulances (beta)"}
+                {t(`Unterhalt −${p.volunteerCut} % · rückt verzögert aus`, `Upkeep −${p.volunteerCut}% · delayed turnout`, `Entretien −${p.volunteerCut} % · départ retardé`, `Mantenimiento −${p.volunteerCut} % · salida retrasada`)}
+                {p.ambCost > 0 && <div>{t(`RTW hauptamtlich: je +${p.ambCost} % Unterhalt, rückt sofort aus`, `Ambulances have paid crews: +${p.ambCost}% upkeep each, leave at once`,
+                    `Ambulances avec équipages salariés : +${p.ambCost} % d'entretien chacune, départ immédiat`, `Ambulancias con dotación profesional: +${p.ambCost} % de mantenimiento cada una, salen al momento`)}</div>}</div>}
+            {p.slots > 0 && p.fire && <PanelSectionRow left={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
+                right={<Switch on={p.livery} label={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
                     onClick={() => trigger("StationCallsignSection", "setLivery", !p.livery)} />} />}
             {p.nawOk && <PanelSectionRow left="NAW (Notarzt-RTW)"
                 right={<Switch on={p.naw === 1} label="NAW (Notarzt-RTW)"
@@ -76,7 +76,7 @@ export const StationSection = (p: {
                 <button onClick={() => trigger("StationCallsignSection", "heliCritical")}
                     style={{ width: "100%", height: "40rem", borderRadius: "20rem", border: "none", fontSize: "16rem", fontWeight: 700,
                         backgroundColor: M3.error, color: M3.onError }}>
-                    {de ? "Debug: Patient kritisch → RTH-Verlegung" : "Debug: patient critical → helicopter transfer"}
+                    {t("Debug: Patient kritisch → RTH-Verlegung", "Debug: patient critical → helicopter transfer")}
                 </button>
                 {p.heliStatus && <div style={{ fontSize: "14rem", opacity: 0.8, marginTop: "6rem" }}>{p.heliStatus}</div>}
             </div>}
@@ -136,7 +136,7 @@ const FleetSlider = ({ slots, value, labels, action, h = 40 }: { slots: number; 
 };
 
 // Material 3 switch: primary track + on-primary handle when on, outlined when off.
-const Switch = ({ on, label, onClick }: { on: boolean; label: string; onClick: () => void }) => (
+export const Switch = ({ on, label, onClick }: { on: boolean; label: string; onClick: () => void }) => (
     <div role="switch" aria-checked={on} aria-label={label} onClick={onClick}
         style={{ width: "52rem", height: "32rem", borderRadius: "16rem", display: "flex", alignItems: "center",
             justifyContent: on ? "flex-end" : "flex-start", padding: "0 4rem",

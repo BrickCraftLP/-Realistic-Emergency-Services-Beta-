@@ -89,7 +89,7 @@ namespace RealisticEMS
         private string StatusOf(Entity e)
         {
             var s = RawStatusOf(e);
-            return !Mod.German && StatusEn.TryGetValue(s, out var en) ? en : s;
+            return StatusEn.TryGetValue(s, out var en) ? Mod.T(s, en) : s;
         }
 
         private string RawStatusOf(Entity e)
@@ -148,8 +148,9 @@ namespace RealisticEMS
                 s.Code != null ? $"{s.Code.Level}: {s.Code.Complaint}" : "",
                 s.Code?.Reason ?? "",
                 s.Code != null ? Mod.T("Alarmiert: ", "Dispatched: ") + s.Code.UnitsText() : "",
-                Mod.T("Gebäudebrand: ", "Building fire: ") + LevelName(s.Level) + Mod.T($", Alarmstufe {s.Alarm}", $", alarm {s.Alarm}"),
-                Mod.T($"Im Einsatz: {engines} Löschfahrzeuge, {rtws} RTW, {nefs} NEF, {police} Polizei", $"Responding: {engines} engines, {rtws} AMB, {nefs} DOC, {police} police"),
+                Mod.T("Gebäudebrand: ", "Building fire: ") + LevelName(s.Level) + Mod.T($", Alarmstufe {s.Alarm}", $", alarm {s.Alarm}", $", alarme {s.Alarm}", $", alarma {s.Alarm}"),
+                Mod.T($"Im Einsatz: {engines} Löschfahrzeuge, {rtws} RTW, {nefs} NEF, {police} Polizei", $"Responding: {engines} engines, {rtws} AMB, {nefs} DOC, {police} police",
+                    $"Engagés : {engines} engins incendie, {rtws} AMB, {nefs} SMUR, {police} police", $"En servicio: {engines} autobombas, {rtws} AMB, {nefs} SVA, {police} policía"),
             };
             if (s.Closed) lines.Add(Mod.T("Strasse gesperrt, Umleitung aktiv", "Street closed, detour active"));
             m_Info = string.Join("\n", lines.Where(l => l != ""));

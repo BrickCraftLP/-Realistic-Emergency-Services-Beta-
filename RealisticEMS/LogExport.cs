@@ -96,16 +96,15 @@ namespace RealisticEMS
 
                 var names = new List<string>();
                 foreach (var s in sus) names.Add(s.Name);
-                bool de = Mod.German;
                 var L = (Func<string, Game.UI.Localization.LocalizedString>)Game.UI.Localization.LocalizedString.Value;
                 var dialog = new Game.UI.ConfirmationDialog(
                     L("Realistic EMS"),
-                    L((de ? "Diese Mods tauchen in den Fehlern zusammen mit Realistic EMS auf: " : "These mods show up in the errors together with Realistic EMS: ")
+                    L(Mod.T("Diese Mods tauchen in den Fehlern zusammen mit Realistic EMS auf: ", "These mods show up in the errors together with Realistic EMS: ")
                       + string.Join(", ", names)
-                      + (de ? ". Ihre Namen, Versionen und Ladefehler zum Bericht hinzufügen?" : ". Add their names, versions and load errors to the report?")),
-                    L(de ? "Hinzufügen und senden" : "Add and send"),
-                    L(de ? "Abbrechen" : "Cancel"),
-                    new[] { L(de ? "Ohne senden" : "Send without") });
+                      + Mod.T(". Ihre Namen, Versionen und Ladefehler zum Bericht hinzufügen?", ". Add their names, versions and load errors to the report?")),
+                    L(Mod.T("Hinzufügen und senden", "Add and send")),
+                    L(Mod.T("Abbrechen", "Cancel")),
+                    new[] { L(Mod.T("Ohne senden", "Send without")) });
                 // game UI: 0 = confirm, 1 = cancel/close, 2+ = otherActions
                 Game.SceneFlow.GameManager.instance.userInterface.appBindings.ShowConfirmationDialog(dialog, choice =>
                 {

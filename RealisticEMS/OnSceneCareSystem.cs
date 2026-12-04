@@ -1,3 +1,4 @@
+using Colossal.Entities;
 using Game;
 using Game.Common;
 using Game.Pathfind;
@@ -124,6 +125,10 @@ namespace RealisticEMS
             m_Sim = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
             m_Responders = World.GetOrCreateSystemManaged<ResponderDispatchSystem>();
+            m_Search = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
+            m_Stats = World.GetOrCreateSystemManaged<CityStatisticsSystem>();
+            m_Triggers = World.GetOrCreateSystemManaged<Game.Triggers.TriggerSystem>();
+            m_Citizens = GetEntityQuery(ComponentType.ReadWrite<Game.Citizens.Citizen>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Ambulances = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<PathOwner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
         }
 
@@ -132,6 +137,7 @@ namespace RealisticEMS
             base.OnGamePreload(purpose, mode);
             m_Care.Clear();
             m_Silenced.Clear();
+            m_CityScore = 0; m_CityNext = 0;
             CrewHoldSystem.Held.Clear();
         }
 
@@ -177,6 +183,7 @@ namespace RealisticEMS
                 if (c.Arrive == 0)
                 {
                     c.Arrive = now;
+                    Outcome(p, rtw, now - c.Dispatch);
                     if (!nefInvolved && !doorShut) c.Start = now;
                     Log.Debug($"unit={unit} on scene, {(doorShut ? "door locked, waiting for police and fire" : nefInvolved ? "waiting for doctor car" : $"treating patient minutes={Mod.Setting.OnSceneMinutes}")}");
                 }
@@ -207,6 +214,24 @@ namespace RealisticEMS
             CrewHoldSystem.Held.UnionWith(held);
             SilenceSirens(quiet);
             foreach (var p in new List<Entity>(m_Care.Keys)) if (!seen.Contains(p)) m_Care.Remove(p);
+            CityWellbeing(now);
+        }
+
+        /// <summary>Once per game hour: the hour's response balance nudges every citizen's wellbeing by up to +-3.</summary>
+        private void CityWellbeing(uint now)
+        {
+            if (m_CityNext == 0) m_CityNext = now + (uint)(60 * FramesPerGameMinute);
+            if (now < m_CityNext) return;
+            m_CityNext = now + (uint)(60 * FramesPerGameMinute);
+            int delta = (int)math.clamp(math.round(m_CityScore / 10f), -3f, 3f);
+            m_CityScore = 0;
+            if (delta == 0 || !Mod.Setting.ResponseWellbeing) return;
+            var all = m_Citizens.ToComponentDataArray<Game.Citizens.Citizen>(Allocator.Temp);
+            for (int i = 0; i < all.Length; i++) { var c = all[i]; c.m_WellBeing = (byte)math.clamp(c.m_WellBeing + delta, 0, 100); all[i] = c; }
+            m_Citizens.CopyFromComponentDataArray(all);
+            int n = all.Length;
+            all.Dispose();
+            Log.Debug($"city wellbeing {delta:+0;-0} from response times, citizens={n}");
         }
 
         // ponytail: fixed 60 game min en route (4x the 15 min Hilfsfrist); make it a setting if players want it tunable.
@@ -237,6 +262,93 @@ namespace RealisticEMS
         }
 
         public IEnumerable<Entity> Patients => m_Care.Keys;
+
+        private Game.Objects.SearchSystem m_Search;
+        private EntityQuery m_Citizens;
+        private CityStatisticsSystem m_Stats;
+        private Game.Triggers.TriggerSystem m_Triggers;
+        private float m_CityScore; // sum of this hour's per-call wellbeing deltas
+        private uint m_CityNext;
+
+        /// <summary>
+        /// First ambulance on scene. Response time vs target (15 min town, 20 min rural): the patient's household gains
+        /// wellbeing when on time and loses it per minute late. Cardiac arrest (09 D/E): survival drops 10 %/min,
+        /// 5 %/min with bystander CPR; a failed roll kills the patient the way vanilla DeathCheckSystem does.
+        /// </summary>
+        private void Outcome(Entity p, Entity rtw, uint frames)
+        {
+            var em = EntityManager;
+            float minutes = frames / FramesPerGameMinute;
+            bool urban = Urban(em.GetComponentData<Game.Objects.Transform>(rtw).m_Position);
+            float late = minutes - Ampds.TargetMinutes(urban);
+            int delta = !Mod.Setting.ResponseWellbeing ? 0 : late <= 0 ? 5 : -(int)math.min(20f, 2f + late);
+            m_CityScore += delta;
+            if (delta != 0 && em.TryGetComponent<Game.Citizens.HouseholdMember>(p, out var hm) && em.HasBuffer<Game.Citizens.HouseholdCitizen>(hm.m_Household))
+            {
+                using var members = em.GetBuffer<Game.Citizens.HouseholdCitizen>(hm.m_Household, true).ToNativeArray(Allocator.Temp);
+                foreach (var m in members) AddWellBeing(m.m_Citizen, delta);
+            }
+            else AddWellBeing(p, delta);
+            string unit = m_Units.CallsignOf(rtw);
+            Log.Debug($"unit={unit} response minutes={minutes:0.0} target={Ampds.TargetMinutes(urban):0} {(urban ? "urban" : "rural")} wellbeing={delta:+0;-0}");
+
+            if (!Mod.Setting.ArrestSurvival || !m_Units.TryGetCode(rtw, out var code) || code == null || code.Protocol != 9 || code.Level < AmpdsLevel.Delta) return;
+            if (!em.TryGetComponent<Game.Citizens.HealthProblem>(p, out var hp) || (hp.m_Flags & Game.Citizens.HealthProblemFlags.Dead) != 0) return;
+            var rnd = new Unity.Mathematics.Random((uint)(p.Index * 7919) ^ frames | 1u);
+            bool cpr = rnd.NextFloat() * 100f < Mod.Setting.BystanderCprPercent;
+            float chance = Ampds.ArrestSurvival(minutes, cpr);
+            bool lives = rnd.NextFloat() < chance;
+            Log.Info($"unit={unit} cardiac arrest minutes={minutes:0.0} bystander_cpr={cpr} survival={chance:P0} {(lives ? "resuscitated" : "died")}");
+            if (lives) return;
+            Die(p, hp);
+        }
+
+        /// <summary>Same as vanilla DeathCheckSystem.Die: flags, death triggers and statistics, leaves school.</summary>
+        private void Die(Entity p, Game.Citizens.HealthProblem hp)
+        {
+            var em = EntityManager;
+            hp.m_Timer = 0;
+            hp.m_Flags = (hp.m_Flags & ~(Game.Citizens.HealthProblemFlags.Sick | Game.Citizens.HealthProblemFlags.Injured))
+                | Game.Citizens.HealthProblemFlags.Dead | Game.Citizens.HealthProblemFlags.RequireTransport;
+            em.SetComponentData(p, hp);
+            var household = em.TryGetComponent<Game.Citizens.HouseholdMember>(p, out var hm) ? hm.m_Household : Entity.Null;
+            var stats = m_Stats.GetStatisticsEventQueue(out var deps);
+            deps.Complete();
+            var triggers = m_Triggers.CreateActionBuffer();
+            var members = GetBufferLookup<Game.Citizens.HouseholdCitizen>(true);
+            DeathCheckSystem.PerformAfterDeathActions(p, household, triggers.AsParallelWriter(), stats.AsParallelWriter(), ref members);
+            m_Stats.AddWriter(default);
+            m_Triggers.AddActionBufferWriter(default);
+            if (em.TryGetComponent<Game.Citizens.Student>(p, out var st))
+            {
+                if (em.HasBuffer<Game.Buildings.Student>(st.m_School)) em.AddComponent<Game.Buildings.StudentsRemoved>(st.m_School);
+                em.RemoveComponent<Game.Citizens.Student>(p);
+            }
+        }
+
+        private void AddWellBeing(Entity citizen, int delta)
+        {
+            if (!EntityManager.TryGetComponent<Game.Citizens.Citizen>(citizen, out var c)) return;
+            c.m_WellBeing = (byte)math.clamp(c.m_WellBeing + delta, 0, 100);
+            EntityManager.SetComponentData(citizen, c);
+        }
+
+        private struct Buildings : Colossal.Collections.INativeQuadTreeIterator<Entity, Game.Common.QuadTreeBoundsXZ>
+        {
+            public Colossal.Mathematics.Bounds2 Box; public EntityManager Em; public int Count;
+            public bool Intersect(Game.Common.QuadTreeBoundsXZ b) => Colossal.Mathematics.MathUtils.Intersect(b.m_Bounds.xz, Box);
+            public void Iterate(Game.Common.QuadTreeBoundsXZ b, Entity e) { if (Intersect(b) && Em.HasComponent<Game.Buildings.Building>(e)) Count++; }
+        }
+
+        // ponytail: urban = 30+ buildings within 300 m; a district/zone check if this misjudges suburbs.
+        private bool Urban(float3 pos)
+        {
+            var it = new Buildings { Box = new Colossal.Mathematics.Bounds2(pos.xz - 300f, pos.xz + 300f), Em = EntityManager };
+            var tree = m_Search.GetStaticSearchTree(readOnly: true, out var deps);
+            deps.Complete();
+            tree.Iterate(ref it);
+            return it.Count >= 30;
+        }
     }
 
     /// <summary>

@@ -954,7 +954,8 @@ namespace RealisticEMS
         /// <summary>Says whether no base was found at all (detection) or all are busy with RTH missions.</summary>
         private string NoBaseMessage() => m_BasesSeen == 0
             ? Mod.T("Kein Spital mit Rettungshelikopter erkannt (auch nicht über Ausbauten)", "No hospital with a medical helicopter found (upgrades included)")
-            : Mod.T($"Alle {m_BasesSeen} Helikopter-Basen sind im Einsatz", $"All {m_BasesSeen} helicopter bases are on missions");
+            : Mod.T($"Alle {m_BasesSeen} Helikopter-Basen sind im Einsatz", $"All {m_BasesSeen} helicopter bases are on missions",
+                $"Les {m_BasesSeen} bases d'hélicoptère sont toutes en intervention", $"Las {m_BasesSeen} bases de helicóptero están todas en misión");
 
         /// <summary>Starts a transfer flight; null on success, else why not (shown by the debug button).</summary>
         private string StartTransfer(Entity clinic, Entity patient, Entity dest, string why)
@@ -993,7 +994,8 @@ namespace RealisticEMS
             var c = em.GetComponentData<Citizen>(pick);
             c.m_Health = 10;
             em.SetComponentData(pick, c);
-            return StartTransfer(hospital, pick, dest, "debug: patient critical") ?? Mod.T($"RTH alarmiert für Patient {pick.Index}", $"Helicopter dispatched for patient {pick.Index}");
+            return StartTransfer(hospital, pick, dest, "debug: patient critical") ?? Mod.T($"RTH alarmiert für Patient {pick.Index}", $"Helicopter dispatched for patient {pick.Index}",
+                $"Hélicoptère engagé pour le patient {pick.Index}", $"Helicóptero enviado para el paciente {pick.Index}");
         }
 
         /// <summary>Delivered: the patient now lies in the destination hospital.</summary>

@@ -2,6 +2,7 @@
 using Colossal.IO.AssetDatabase;
 using Game.Input;
 using Game.Modding;
+using Game.SceneFlow;
 using Game.Settings;
 using System.Collections.Generic;
 
@@ -13,12 +14,12 @@ namespace RealisticEMS
     [SettingsUIKeyboardAction(RotateSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ForgetSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUITabOrder(Dispatch, Scene, Driving, General, Logs)]
-    [SettingsUIGroupOrder(Hospitals, Depots, Calls, Volunteer, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
-    [SettingsUIShowGroupName(Hospitals, Depots, Calls, Volunteer, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
+    [SettingsUIGroupOrder(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
+    [SettingsUIShowGroupName(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
     public class Setting : ModSetting
     {
         public const string Dispatch = "Dispatch", Scene = "Scene", Driving = "Driving", General = "General";
-        public const string Hospitals = "Hospitals", Depots = "Depots", Calls = "Calls", Volunteer = "Volunteer";
+        public const string Hospitals = "Hospitals", Depots = "Depots", Calls = "Calls", Volunteer = "Volunteer", Police = "Police";
         public const string Care = "Care", Doctor = "Doctor", Parking = "Parking";
         public const string WayAhead = "WayAhead", Lanes = "Lanes", Corridor = "Corridor", Siren = "Siren";
         public const string About = "About", Beta = "Beta";
@@ -119,12 +120,101 @@ namespace RealisticEMS
         [SettingsUISection(Dispatch, Volunteer)]
         public bool VolunteerSiren { get; set; }
 
+        // ---- Police (PoliceDispatchSystem) ----
+
+        /// <summary>Police and crime overhaul switched off (Mod.PoliceOverhaul): its options are hidden callers check Mod.PoliceOverhaul.</summary>
+        [SettingsUIHidden] public bool PoliceOff => !Mod.PoliceOverhaul;
+
+        /// <summary>Police calls get priorities P0-P4 and the mod picks the cars: P1/P2 patrol + free, P3/P4 free only (P4 without blue lights), P0 pulls from P2-P4 calls.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        public bool PoliceDispatch { get; set; }
+
+        /// <summary>12 hour shifts: an injured crew is back after 12 instead of 24 game hours, but each car needs 8 instead of 6 officers.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public bool PoliceShift12h { get; set; }
+
+        /// <summary>Chance per car and P0/P1 call that an officer gets hurt, in per mille.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 0, max = 50, step = 1)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public int PoliceInjuryPermille { get; set; }
+
+        /// <summary>An arrest on scene calls a prison van (EU/US by city theme) from the nearest prison: it takes the prisoner to the station and the patrol car is free.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public bool PoliceTransporter { get; set; }
+
+        /// <summary>Crime scenes become shoplifting, burglary, assault, vandalism... by building and hour (CrimeTypes), with victims and damage.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public bool CrimeTypes { get; set; }
+
+        /// <summary>Police personnel costs, charged every game hour: base upkeep per station plus a cost per officer (both per game day).</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        public bool PolicePersonnelCosts { get; set; }
+
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 0, max = 10000, step = 250)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PolicePersonnelCosts), true)]
+        public int PoliceStationUpkeep { get; set; }
+
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 0, max = 1000, step = 10)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PolicePersonnelCosts), true)]
+        public int PoliceOfficerCost { get; set; }
+
+        /// <summary>Patrol routes per police station (PatrolRouteSystem); only route cars patrol.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        public bool PatrolRoutes { get; set; }
+
+        /// <summary>Extra crime on top of vanilla (CrimePressureSystem).</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        public CrimeDifficulty CrimeDifficulty { get; set; }
+
+        /// <summary>Upkeep per patrol route and game day.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 0, max = 5000, step = 100)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PatrolRoutes), true)]
+        public int PatrolRouteUpkeep { get; set; }
+
+        /// <summary>Cost per route car and game hour on the road (fuel, overtime).</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 0, max = 500, step = 10)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PatrolRoutes), true)]
+        public int PatrolCarHourCost { get; set; }
+
         // ---- On scene ----
 
         /// <summary>Game minutes an ambulance cares for the patient on scene before loading. 0 = vanilla.</summary>
         [SettingsUISection(Scene, Care)]
         [SettingsUISlider(min = 0, max = 180, step = 5)]
         public int OnSceneMinutes { get; set; }
+
+        /// <summary>Response time (15 min town / 20 min rural) affects household and city wellbeing.</summary>
+        [SettingsUISection(Scene, Care)]
+        public bool ResponseWellbeing { get; set; }
+
+        /// <summary>Cardiac arrest calls: survival drops per minute until the first ambulance arrives.</summary>
+        [SettingsUISection(Scene, Care)]
+        public bool ArrestSurvival { get; set; }
+
+        [SettingsUISection(Scene, Care)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(ArrestSurvival), true)]
+        [SettingsUISlider(min = 0, max = 100, step = 5, unit = Game.UI.Unit.kPercentage)]
+        public int BystanderCprPercent { get; set; }
 
         /// <summary>Experimental emergency doctor cars from hospitals.</summary>
         [SettingsUISection(Scene, Doctor)]
@@ -238,6 +328,15 @@ namespace RealisticEMS
         public int Map3dQuality { get; set; }
 
         /// <summary>Read-only; shown as text in Options.</summary>
+        /// <summary>Text language of the mod; Game follows the game language. Also picked on the setup screen (intro.tsx).</summary>
+        [SettingsUISection(General, About)]
+        public ModLanguage Language
+        {
+            get => m_Language;
+            set { if (m_Language == value) return; m_Language = value; GameManager.instance?.localizationManager?.ReloadActiveLocale(); }
+        }
+        private ModLanguage m_Language;
+
         [SettingsUISection(General, About)]
         public string Version => typeof(Setting).Assembly.GetName().Version.ToString();
 
@@ -314,11 +413,26 @@ namespace RealisticEMS
             NefMaxWaitMinutes = 30;
             EnableHelicopter = false;
             EnableFireAlarms = true;
+            PoliceDispatch = true;
+            PoliceShift12h = false;
+            PoliceTransporter = false;
+            CrimeTypes = true;
+            PoliceInjuryPermille = 5;
+            PolicePersonnelCosts = true;
+            PoliceStationUpkeep = 1500;
+            PoliceOfficerCost = 100;
+            PatrolRoutes = true;
+            CrimeDifficulty = CrimeDifficulty.Medium;
+            PatrolRouteUpkeep = 800;
+            PatrolCarHourCost = 40;
             CloseStreetAtFire = true;
             FireSetupMinutes = 5;
             FireHelisWildfireOnly = true;
             FirePlanRadius = 1500;
             OnSceneMinutes = 60;
+            ResponseWellbeing = true;
+            ArrestSurvival = true;
+            BystanderCprPercent = 40;
             ParkOnSidewalk = true;
             ParkAtCrossing = true;
             PushBlockers = true;
@@ -346,21 +460,22 @@ namespace RealisticEMS
         }
     }
 
-    /// <summary>Options and asset texts. Registered for en-US and de-DE; other game languages fall back to en-US.</summary>
+    /// <summary>Options and asset texts. Registered for en-US, de-DE, fr-FR and es-ES; other game languages fall back to en-US.
+    /// Setting.Language overrides the language of every source (it reloads the locale when changed).</summary>
     public class Locale : IDictionarySource
     {
         private readonly Setting m_Setting;
-        private readonly bool m_De;
-        public Locale(Setting setting, bool german) { m_Setting = setting; m_De = german; }
+        private readonly string m_LocaleId;
+        public Locale(Setting setting, string localeId) { m_Setting = setting; m_LocaleId = localeId; }
 
-        private string T(string de, string en) => m_De ? de : en;
+        private string T(string de, string en) => I18n.Tr(I18n.LangFor(m_LocaleId), de, en);
 
         public IEnumerable<KeyValuePair<string, string>> ReadEntries(IList<IDictionaryEntryError> errors, Dictionary<string, int> indexCounts)
         {
             var d = new Dictionary<string, string>
             {
                 { m_Setting.GetSettingsLocaleID(), T("Realistischer Rettungsdienst", "Realistic Emergency Medical Services") },
-                { "RealisticEMS.Lang", T("de", "en") }, // read by ems-panel.tsx to pick its language
+                { "RealisticEMS.Lang", I18n.LangFor(m_LocaleId) }, // read by the UI (i18n.ts) to pick its language
                 { "SelectedInfoPanel.VEHICLE_STATES[OnScene]", T("Am Einsatzort", "On scene") }, // VehicleStateSection
                 { "Assets.NAME[" + DepotPrefabSystem.DepotName + "]", T("Rettungswache", "Ambulance Depot") },
                 { "Assets.DESCRIPTION[" + DepotPrefabSystem.DepotName + "]", T(
@@ -373,6 +488,10 @@ namespace RealisticEMS
                 { "Assets.NAME[" + AmbulanceStationPrefabSystem.UpgradeName + "]", T("Fahrzeughalle", "Vehicle Garage") },
                 { "Assets.DESCRIPTION[" + AmbulanceStationPrefabSystem.UpgradeName + "]", T(
                     "Platz für 3 weitere RTW (4 insgesamt).", "Room for 3 more ambulances (4 in total).") },
+                { "Assets.NAME[" + PatrolLinePrefabSystem.Name + "]", T("Streifenroute", "Patrol Route") },
+                { "Assets.DESCRIPTION[" + PatrolLinePrefabSystem.Name + "]", T(
+                    "Zeichne eine Streifenroute wie eine Buslinie: Polizeiwache anklicken, dann Strassen als Wegpunkte. Ein Klick auf den ersten Wegpunkt schliesst die Route. Fahrzeuge, Zeiten und Fahrplan stellst du im Panel der Wache ein.",
+                    "Draw a patrol route like a bus line: click a police station, then roads as waypoints. Clicking the first waypoint closes the route. Set cars, hours and timetable in the station panel.") },
             };
             void Opt(string name, string labelDe, string labelEn, string descDe, string descEn)
             {
@@ -393,6 +512,44 @@ namespace RealisticEMS
             Group(Setting.Depots, "Rettungswachen", "Ambulance depots");
             Group(Setting.Calls, "Einsätze", "Calls");
             Group(Setting.Volunteer, "Freiwillige Feuerwehr", "Volunteer fire brigade");
+            Group(Setting.Police, "Polizei", "Police");
+            Opt(nameof(Setting.PoliceDispatch), "Polizei-Prioritäten P0–P4", "Police priorities P0–P4",
+                "Polizeieinsätze bekommen eine Priorität und die Mod wählt die Streifen: P0 (Herzstillstand, Schuss- und Stichverletzung, akuter Angriff) holt die 3 nächsten Wagen, auch von P2–P4-Einsätzen. P1/P2 nehmen Streifen und freie Wagen, nie von anderen Einsätzen. P3/P4 nur freie Wagen von der Wache, P4 ohne Sondersignal. Jeder Einsatz dauert je nach Art unterschiedlich lange.",
+                "Police calls get a priority and the mod picks the cars: P0 (cardiac arrest, shooting or stabbing, acute attack) takes the 3 nearest cars, even from P2–P4 calls. P1/P2 take patrol and free cars, never from other calls. P3/P4 only free cars from the station, P4 without blue lights. Each call takes a time that depends on its type.");
+            Opt(nameof(Setting.PoliceShift12h), "12-Stunden-Schichten", "12 hour shifts",
+                "Verletzte Beamte fallen nur 12 statt 24 Spielstunden aus. Dafür braucht jeder Streifenwagen 8 statt 6 Beamte (4 statt 3 Besatzungen) – teurer.",
+                "Injured officers are out for 12 instead of 24 game hours. In return every patrol car needs 8 instead of 6 officers (4 instead of 3 crews), which costs more.");
+            Opt(nameof(Setting.PoliceTransporter), "Gefangenentransport", "Prisoner transport",
+                "Bei einer Festnahme am Einsatzort wird ein Gefangenentransporter vom nächsten Gefängnis gerufen (europäisches oder US-Modell je nach Stadtregion). Er holt den Festgenommenen am Streifenwagen ab und bringt ihn zur Wache; der Streifenwagen ist danach sofort frei. Ohne Gefängnis oder freien Transporter fährt der Streifenwagen den Festgenommenen wie im Spiel selbst.",
+                "When someone is arrested on scene, a prison van is called from the nearest prison (European or US model, depending on the city's region). It picks the arrestee up at the patrol car and takes them to the station; the patrol car is free right after. Without a prison or a free van the patrol car drives the arrestee itself like in vanilla.");
+            Opt(nameof(Setting.CrimeTypes), "Deliktarten", "Crime types",
+                "Tatorte werden je nach Gebäude und Uhrzeit zu Ladendiebstahl, Raub, Einbruch, häuslicher Gewalt, Körperverletzung, Diebstahl oder Sachbeschädigung, jeweils mit eigener Priorität und Dauer. Bei Gewaltdelikten wird manchmal jemand im Gebäude verletzt und der Rettungsdienst alarmiert. Einbruch und Sachbeschädigung kosten die Bewohner oder den Betrieb Geld.",
+                "Crime scenes become shoplifting, robbery, burglary, domestic violence, assault, theft or vandalism depending on the building and the time of day, each with its own priority and duration. Violent crimes sometimes hurt someone in the building, and an ambulance is called. Break-ins and vandalism cost the residents or the business money.");
+            Opt(nameof(Setting.PoliceInjuryPermille), "Verletzungsrisiko (‰)", "Injury risk (‰)",
+                "Wahrscheinlichkeit pro Streifenwagen und P0/P1-Einsatz, dass ein Beamter verletzt wird. Der Wagen fällt dann eine Schicht lang aus. 5 ‰ = 1 von 200.",
+                "Chance per car and P0/P1 call that an officer gets hurt. The car is then out for one shift. 5 ‰ = 1 in 200.");
+            Opt(nameof(Setting.PolicePersonnelCosts), "Personalkosten Polizei", "Police personnel costs",
+                "Jede Spielstunde werden Grundkosten pro Wache und Kosten pro Beamten abgebucht (zusätzlich zum Unterhalt des Spiels).",
+                "Every game hour a base cost per station and a cost per officer are charged (on top of the game's own upkeep).");
+            Opt(nameof(Setting.PoliceStationUpkeep), "Grundkosten pro Wache und Tag", "Base cost per station and day",
+                "Fixkosten jeder Polizeiwache pro Spieltag.", "Fixed cost of every police station per game day.");
+            Opt(nameof(Setting.PoliceOfficerCost), "Kosten pro Beamten und Tag", "Cost per officer and day",
+                "Lohnkosten pro Beamten und Spieltag. 6 Beamte pro Streifenwagen bei 24-h-Schichten, 8 bei 12-h-Schichten.",
+                "Wage per officer and game day. 6 officers per patrol car with 24 h shifts, 8 with 12 h shifts.");
+            Opt(nameof(Setting.PatrolRoutes), "Streifenrouten", "Patrol routes",
+                "Polizeiwachen bekommen Streifenrouten wie ÖV-Linien: im Gebäudemenü 'Neue Route', dann Strassen auf der Karte anklicken. Je Route Fahrzeuge, Betriebszeiten, Dauerstreife oder Fahrplan (alle X Stunden) und Kontrollpunkte. Nur Routenwagen fahren Streife: alle anderen Wagen warten auf der Wache auf Einsätze.",
+                "Police stations get patrol routes like transit lines: 'New route' in the building panel, then click roads on the map. Per route: cars, operating hours, continuous patrol or timetable (every X hours) and check stops. Only route cars patrol: every other car waits at its station for calls.");
+            Opt(nameof(Setting.CrimeDifficulty), "Kriminalität", "Crime difficulty",
+                "Wie schwer Kriminalität niedrig zu halten ist. Mittel: Polizeiabdeckung allein wirkt nur halb so stark, Strassen ohne Streife seit 6 Stunden und die Nacht bringen mehr Kriminalität, und sie weicht in Nachbarstrassen aus, die nicht bestreift werden. Vanilla: wie im Spiel.",
+                "How hard it is to keep crime low. Medium: police coverage alone is only half as effective, roads without a patrol for 6 hours and the night bring more crime, and it moves to neighbouring roads that are not patrolled. Vanilla: as in the game.");
+            d[m_Setting.GetEnumValueLocaleID(CrimeDifficulty.Vanilla)] = "Vanilla";
+            d[m_Setting.GetEnumValueLocaleID(CrimeDifficulty.Easy)] = T("Leicht", "Easy");
+            d[m_Setting.GetEnumValueLocaleID(CrimeDifficulty.Medium)] = T("Mittel", "Medium");
+            d[m_Setting.GetEnumValueLocaleID(CrimeDifficulty.Hard)] = T("Schwer", "Hard");
+            Opt(nameof(Setting.PatrolRouteUpkeep), "Unterhalt pro Route und Tag", "Upkeep per route and day",
+                "Fixkosten jeder aktiven Streifenroute pro Spieltag.", "Fixed cost of every active patrol route per game day.");
+            Opt(nameof(Setting.PatrolCarHourCost), "Kosten pro Routenwagen und Stunde", "Cost per route car and hour",
+                "Treibstoff und Überstunden je Streifenwagen auf einer Route, pro Spielstunde unterwegs.", "Fuel and overtime per patrol car on a route, per game hour on the road.");
             Group(Setting.Care, "Versorgung", "Care");
             Group(Setting.Doctor, "Notarzt (NEF)", "Emergency doctor");
             Group(Setting.Parking, "Parken", "Parking");
@@ -410,6 +567,13 @@ namespace RealisticEMS
                 "0 = Auto (by framerate), 1 = low, 2 = medium, 3 = high.");
 
             Opt(nameof(Setting.Version), "Version", "Version", "Installierte Mod-Version.", "Installed mod version.");
+            Opt(nameof(Setting.Language), "Sprache", "Language", "Sprache der Mod-Texte. \"Spiel\" folgt der Spielsprache (Deutsch, Französisch, Spanisch, sonst Englisch).",
+                "Language of the mod texts. \"Game\" follows the game language (German, French, Spanish, otherwise English).");
+            d[m_Setting.GetEnumValueLocaleID(ModLanguage.Game)] = T("Spiel", "Game");
+            d[m_Setting.GetEnumValueLocaleID(ModLanguage.English)] = "English";
+            d[m_Setting.GetEnumValueLocaleID(ModLanguage.German)] = "Deutsch";
+            d[m_Setting.GetEnumValueLocaleID(ModLanguage.French)] = "Français";
+            d[m_Setting.GetEnumValueLocaleID(ModLanguage.Spanish)] = "Español";
             Opt(nameof(Setting.RejectFullHospitals), "Volle Spitäler ablehnen", "Reject full hospitals",
                 "RTW bringen Patienten nur in Spitäler mit freiem Bett.",
                 "Ambulances only transport to hospitals with a free bed.");
@@ -476,6 +640,15 @@ namespace RealisticEMS
             Opt(nameof(Setting.OnSceneMinutes), "Versorgung vor Ort (Spielminuten)", "On-scene care (game minutes)",
                 "So lange versorgt der RTW den Patienten vor Ort, bevor er ihn einlädt. Startet bei Ankunft des RTW, mit Notarzt erst wenn beide vor Ort sind. Die Anfahrt zählt nicht. 0 = sofort einladen (Vanilla).",
                 "How long the ambulance treats the patient on scene before loading. Starts when the ambulance arrives, with a doctor only once both are on scene. Travel time does not count. 0 = load immediately (vanilla).");
+            Opt(nameof(Setting.ResponseWellbeing), "Hilfsfrist beeinflusst Wohlbefinden", "Response time affects wellbeing",
+                "Zeit von der Alarmierung bis zum ersten RTW vor Ort. Ziel: 15 Minuten in der Stadt, 20 Minuten ländlich. Pünktlich: der Haushalt des Patienten gewinnt Wohlbefinden, zu spät: er verliert pro Minute Verspätung. Jede Spielstunde wirkt die Bilanz aller Einsätze leicht auf die ganze Stadt.",
+                "Time from dispatch until the first ambulance is on scene. Target: 15 minutes in town, 20 minutes rural. On time: the patient's household gains wellbeing; late: it loses some per minute late. Every game hour the balance of all calls nudges the wellbeing of the whole city.");
+            Opt(nameof(Setting.ArrestSurvival), "Überleben bei Herzstillstand", "Cardiac arrest survival",
+                "Bei Herz-Kreislauf-Stillstand (09 D/E) sinkt die Überlebenschance pro Minute bis zum Eintreffen des ersten RTW um 10 %, mit Laienreanimation um 5 %.",
+                "For cardiac arrest calls (09 D/E) the chance of survival drops by 10 % per minute until the first ambulance arrives, 5 % with bystander CPR.");
+            Opt(nameof(Setting.BystanderCprPercent), "Laienreanimation", "Bystander CPR",
+                "Anteil der Herzstillstände, bei denen Passanten bis zum Eintreffen des RTW reanimieren.",
+                "Share of cardiac arrests where bystanders do CPR until the ambulance arrives.");
             Opt(nameof(Setting.ParkOnSidewalk), "RTW/NEF parken vor Ort neben der Fahrbahn", "Park off the road on scene",
                 "Während der Versorgung fahren RTW und NEF von der Fahrbahn, damit der Verkehr vorbeikommt: in eine freie Parkspur, sonst auf einen breiten Gehsteig, und hat die Straße keine Parkmöglichkeit, auf den normalen Gehsteig. Alle Fahrzeuge eines Einsatzorts bilden eine Gruppe, auch Polizei und Feuerwehr, die bis zur Abfahrt des RTW vor Ort bleiben: das erste vor Ort parkt, die anderen stellen sich dahinter.",
                 "During care, ambulances and doctor cars leave the roadway so traffic can pass: into a free parking lane, otherwise onto a wide sidewalk, and if the road has no parking, onto the normal sidewalk. All vehicles at one scene form a group, including police and fire brigade, who stay until the ambulance leaves: the first one parks, the others line up behind it.");

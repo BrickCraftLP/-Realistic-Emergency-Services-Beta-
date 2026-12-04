@@ -1,6 +1,7 @@
 import { MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { bindValue, trigger, useValue } from "cs2/api";
 import styles from "./map3d.module.scss";
+import { tr, useLang } from "./i18n";
 
 // Written by DispatchUISystem.cs. Only recomputed on "refreshMap3d" (Refresh button / opening the map).
 export const buildings$ = bindValue<number[]>("realisticEMS", "buildings", []); // 7 ints: x, z, halfW, halfD, height, yaw*100, kind
@@ -153,8 +154,8 @@ const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[
     }
 };
 
-export const Map3D = ({ onClose, de, embedded }: { onClose?: () => void; de: boolean; embedded?: boolean }) => {
-    const t = (d: string, e: string) => (de ? d : e);
+export const Map3D = ({ onClose, embedded }: { onClose?: () => void; embedded?: boolean }) => {
+    const lang = useLang(), t = (d: string, e: string) => tr(lang, d, e);
     const b = useValue(buildings$), g = useValue(ground$), roads = useValue(roads$), s = useValue(state$);
     const canvas = useRef<HTMLCanvasElement>(null);
     const home = useMemo(() => bounds(roads, b), [roads, b.length === 0]);
@@ -218,8 +219,8 @@ export const Map3D = ({ onClose, de, embedded }: { onClose?: () => void; de: boo
                         <button className={!is2D ? styles.segOn : styles.seg} onClick={() => setCam({ ...cam, pitch: 55 })}>3D</button>
                     </div>}
                     <div className={styles.rail} onMouseDown={e => e.stopPropagation()}>
-                        <button className={styles.iconBtn} onClick={() => zoom(0.8)} title="Zoom in">+</button>
-                        <button className={styles.iconBtn} onClick={() => zoom(1.25)} title="Zoom out">−</button>
+                        <button className={styles.iconBtn} onClick={() => zoom(0.8)} title={t("Vergrößern", "Zoom in")}>+</button>
+                        <button className={styles.iconBtn} onClick={() => zoom(1.25)} title={t("Verkleinern", "Zoom out")}>−</button>
                         <button className={styles.iconBtn} onClick={() => setCam({ ...cam, yaw: 0 })} title={t("Norden", "North up")}>
                             <span className={styles.compass} style={{ transform: `rotate(${cam.yaw}deg)` }}>N</span>
                         </button>

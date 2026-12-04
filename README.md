@@ -4,7 +4,7 @@
 
 A Cities: Skylines II code mod that reworks ambulances, modelled on Vienna's emergency medical service (Wiener Rettung).
 
-> **Beta:** back up your saves. Report bugs at https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues and attach the log: turn on **Debug logging** in the options, press **Export log** and attach the new folder from `Logs/`.
+> **Beta:** back up your saves. Report bugs at https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues or on Discord (https://discord.gg/X8JASANhVV) and attach the log: turn on **Debug logging** in the options, press **Export log** and attach the new folder from `Logs/`.
 
 ## Why this mod exists
 

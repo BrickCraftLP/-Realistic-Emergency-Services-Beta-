@@ -3,7 +3,7 @@
 // Same window as the setup screen (styles come from intro.scss). Gameface: no CSS grid/gap/variables, SVG animated through attributes.
 import { useEffect, useRef, useState } from "react";
 import { bindValue, trigger, useValue } from "cs2/api";
-import { useLocalization } from "cs2/l10n";
+import { pick, useLang } from "./i18n";
 import "./intro.scss";
 import "./news.scss";
 
@@ -17,10 +17,89 @@ const MAX_SHOTS = 3; // ReportShots.Max
 type Shot = { name: string; url: string; time: string };
 
 type Section = { kind: "new" | "fixed" | "removed"; items: string[] };
-type Entry = { v: string; en: Section[]; de: Section[] };
+type Entry = { v: string; en: Section[]; de: Section[]; fr?: Section[]; es?: Section[] };
 
 // Newest first. Keep only the last 3 here; older ones live on GitHub. When adding a version, also bump Mod.Version (Mod.cs).
 const LOG: Entry[] = ([
+    {
+        v: "26.0.5b",
+        en: [
+            { kind: "new", items: [
+                "Realistic Emergency Services: the mod has a new name. Ambulance, police and fire brigade in one system.",
+                "Fire: setup time at fires, 0 to 15 minutes of size-up and hose lines before the attack. High-rises get a large first alarm.",
+                "Fire: option \"Closest station responds\": stations ignore districts, the nearest one rolls.",
+                "Fire: option \"Fire helicopters only for wildfires\": they stay at base unless a forest burns.",
+                "Ambulance: nearest fitting hospital, chosen by drive time. Critical patients still reach a big one.",
+                "Interface: your own dashboard. Drag, resize and restyle widgets in edit mode, add new ones from a carousel with live previews.",
+                "Interface: operations page with calls, units and places in one place, cross-linked.",
+                "Interface: every mod option now lives inside the EMS panel. Accent colour in six palettes, light and dark.",
+                "Interface: callsign builder. Snap blocks together, one button names every station.",
+                "Traffic: cars park aside. Stopped cars pull into free spaces and drive on afterwards.",
+            ] },
+            { kind: "fixed", items: [
+                "Ambulance: the helicopter flies along as backup for Delta/Echo calls and lands in parks or on a closed road.",
+                "Ambulance: locked doors wait. No care until police and fire have opened the door.",
+                "Ambulance: no jam at the depot. A unit held up by a car drives on after about 20 s.",
+            ] },
+        ],
+        de: [
+            { kind: "new", items: [
+                "Realistic Emergency Services: der Mod hat einen neuen Namen. Rettung, Polizei und Feuerwehr in einem System.",
+                "Feuerwehr: Aufbauzeit bei Bränden, 0 bis 15 Minuten Erkundung und Schlauchverlegung vor dem Löschangriff. Hochhäuser bekommen einen großen ersten Alarm.",
+                "Feuerwehr: Option \"Nächste Wache rückt aus\": Wachen ignorieren Bezirke, die nächste fährt.",
+                "Feuerwehr: Option \"Löschhubschrauber nur bei Waldbrand\": sie bleiben in der Basis, solange kein Wald brennt.",
+                "Rettung: nächstes passendes Krankenhaus nach Fahrzeit. Kritische Patienten kommen weiter in ein großes.",
+                "Oberfläche: eigenes Dashboard. Widgets im Bearbeitungsmodus verschieben, in der Größe ändern und gestalten, neue aus einem Karussell mit Live-Vorschau hinzufügen.",
+                "Oberfläche: Einsatzlage mit Einsätzen, Einheiten und Orten auf einer Seite, mit Querverweisen.",
+                "Oberfläche: alle Mod-Optionen sind jetzt im EMS-Fenster. Akzentfarbe in sechs Paletten, hell und dunkel.",
+                "Oberfläche: Rufnamen-Baukasten. Bausteine zusammenstecken, ein Klick benennt alle Wachen.",
+                "Verkehr: Autos parken beiseite. Stehende Fahrzeuge fahren in freie Lücken und danach weiter.",
+            ] },
+            { kind: "fixed", items: [
+                "Rettung: der Hubschrauber fliegt bei Delta/Echo als Reserve mit und landet in Parks oder auf einer gesperrten Straße.",
+                "Rettung: verschlossene Türen warten. Keine Versorgung, bis Polizei und Feuerwehr die Tür geöffnet haben.",
+                "Rettung: kein Stau an der Wache. Eine von einem Auto aufgehaltene Einheit fährt nach etwa 20 s weiter.",
+            ] },
+        ],
+        fr: [
+            { kind: "new", items: [
+                "Realistic Emergency Services : le mod a un nouveau nom. Ambulance, police et pompiers dans un seul système.",
+                "Pompiers : temps d'établissement sur les incendies, 0 à 15 minutes de reconnaissance et d'établissement des tuyaux avant l'attaque. Les tours reçoivent une grosse première alarme.",
+                "Pompiers : option « La caserne la plus proche intervient » : les casernes ignorent les districts, la plus proche part.",
+                "Pompiers : option « Hélicoptères bombardiers d'eau seulement pour les feux de forêt » : ils restent à la base tant qu'aucune forêt ne brûle.",
+                "Ambulance : hôpital adapté le plus proche, choisi selon le temps de trajet. Les patients critiques vont toujours dans un grand hôpital.",
+                "Interface : votre propre tableau de bord. Déplacez, redimensionnez et restylez les widgets en mode édition, ajoutez-en depuis un carrousel avec aperçu en direct.",
+                "Interface : page Opérations avec interventions, unités et lieux au même endroit, reliés entre eux.",
+                "Interface : toutes les options du mod sont dans le panneau EMS. Couleur d'accent en six palettes, en clair et en sombre.",
+                "Interface : générateur d'indicatifs. Assemblez des blocs, un bouton nomme toutes les stations.",
+                "Circulation : les voitures se rangent. Les voitures arrêtées se garent dans les places libres puis repartent.",
+            ] },
+            { kind: "fixed", items: [
+                "Ambulance : l'hélicoptère accompagne en renfort les appels Delta/Echo et se pose dans les parcs ou sur une route fermée.",
+                "Ambulance : portes verrouillées. Pas de soins avant que la police et les pompiers aient ouvert la porte.",
+                "Ambulance : plus de bouchon à la base. Une unité bloquée par une voiture repart après environ 20 s.",
+            ] },
+        ],
+        es: [
+            { kind: "new", items: [
+                "Realistic Emergency Services: el mod tiene un nombre nuevo. Ambulancia, policía y bomberos en un solo sistema.",
+                "Bomberos: tiempo de despliegue en incendios, de 0 a 15 minutos de reconocimiento y tendido de mangueras antes del ataque. Los rascacielos reciben una primera alarma grande.",
+                "Bomberos: opción «Responde el parque más cercano»: los parques ignoran los distritos, sale el más cercano.",
+                "Bomberos: opción «Helicópteros de extinción solo para incendios forestales»: se quedan en la base mientras no arda un bosque.",
+                "Ambulancia: hospital adecuado más cercano, elegido por tiempo de trayecto. Los pacientes críticos siguen yendo a uno grande.",
+                "Interfaz: tu propio panel. Mueve, redimensiona y cambia el estilo de los widgets en modo edición, añade otros desde un carrusel con vista previa en vivo.",
+                "Interfaz: página de operaciones con avisos, unidades y lugares en un solo sitio, enlazados.",
+                "Interfaz: todas las opciones del mod están en el panel EMS. Color de acento en seis paletas, en claro y en oscuro.",
+                "Interfaz: generador de indicativos. Une bloques, un botón nombra todas las bases.",
+                "Tráfico: los coches se apartan. Los coches parados se meten en huecos libres y luego siguen.",
+            ] },
+            { kind: "fixed", items: [
+                "Ambulancia: el helicóptero acompaña como refuerzo en avisos Delta/Echo y aterriza en parques o en una calle cortada.",
+                "Ambulancia: puertas cerradas. No hay atención hasta que policía y bomberos abren la puerta.",
+                "Ambulancia: sin atascos en la base. Una unidad bloqueada por un coche sigue tras unos 20 s.",
+            ] },
+        ],
+    },
     {
         v: "26.0.4b",
         en: [
@@ -61,6 +140,44 @@ const LOG: Entry[] = ([
                 "Einheiten im Einsatz warten nicht mehr endlos an gesperrten Straßen.",
             ] },
         ],
+        fr: [
+            { kind: "new", items: [
+                "Pompiers volontaires : toute caserne peut devenir volontaire. L'équipe arrive d'abord à la caserne, la sirène du toit retentit, l'entretien baisse. Ses ambulances partent toujours immédiatement.",
+                "Aide des voisins : choisissez dans la configuration si les ambulances et hôpitaux extérieurs viennent en aide.",
+                "Rapports de bug depuis le jeu : ajoutez jusqu'à 3 captures d'écran et une note, puis envoyez. Uniquement avec votre accord.",
+                "Filet de sécurité : un module qui plante redémarre tout seul et vous prévient.",
+                "Véhicules selon le thème de la ville : police, engins incendie et hélicoptères correspondent à votre ville.",
+                "Carte 2D redessinée : parcs et eau lissés, routes par catégorie comme un plan de ville.",
+                "Mode sombre partout : la configuration et les nouveautés suivent le panneau.",
+                "Stationnement en biais sur les trottoirs étroits. Arrêts de bus, arbres et voitures garées restent libres.",
+                "Une patrouille de police s'occupe de tous les patients d'un bâtiment.",
+            ] },
+            { kind: "fixed", items: [
+                "Les unités garées sur le côté sont de nouveau cliquables.",
+                "Les unités ne se rendent plus à une intervention terminée.",
+                "Le barrage routier sur les incendies tient : seuls les gyrophares passent.",
+                "Les unités en intervention n'attendent plus indéfiniment devant les rues fermées.",
+            ] },
+        ],
+        es: [
+            { kind: "new", items: [
+                "Bomberos voluntarios: cualquier parque puede ser voluntario. La dotación llega primero al parque, suena la sirena del tejado y baja el mantenimiento. Sus ambulancias siguen saliendo al momento.",
+                "Ayuda de los vecinos: elige en la configuración si ambulancias y hospitales de fuera ayudan.",
+                "Informes de errores desde el juego: añade hasta 3 capturas y una nota, y envía. Solo con tu consentimiento.",
+                "Red de seguridad: un módulo que falla se reinicia solo y te avisa.",
+                "Vehículos según el tema de la ciudad: policía, autobombas y helicópteros encajan con tu ciudad.",
+                "Mapa 2D redibujado: parques y agua suaves, calles por categoría como un plano.",
+                "Modo oscuro en todas partes: la configuración y las novedades siguen al panel.",
+                "Aparcamiento en diagonal en aceras estrechas. Paradas de bus, árboles y coches aparcados quedan libres.",
+                "Una patrulla de policía atiende a todos los pacientes de un edificio.",
+            ] },
+            { kind: "fixed", items: [
+                "Las unidades aparcadas a un lado se pueden volver a pulsar.",
+                "Las unidades ya no siguen hacia un aviso terminado.",
+                "El corte de calle en incendios aguanta: solo entran vehículos con luces.",
+                "Las unidades en servicio ya no esperan sin fin ante calles cortadas.",
+            ] },
+        ],
     },
     {
         v: "26.0.3b",
@@ -96,6 +213,40 @@ const LOG: Entry[] = ([
                 "NEF und Hubschrauber ziehen keine RTW mehr aus dem Einsatz.",
                 "Rettungsgasse auf der Autobahn ist breiter und stabiler.",
                 "Flüssigere Bildraten in großen Städten.",
+            ] },
+        ],
+        fr: [
+            { kind: "new", items: [
+                "Niveaux d'alarme incendie : plus d'engins et de police, selon le bâtiment et la rue. Ça brûle encore ? Alarme suivante. La police garde les lieux tant que ça brûle.",
+                "Rue fermée lors des incendies : la circulation est déviée, les secours passent.",
+                "Accidents sur autoroute : du carambolage léger au carambolage géant, avec voies fermées, police et entretien routier.",
+                "Hélicoptère de secours (expérimental) : vols médecin et patient. Se pose sur les terrains de sport, la police conduit le médecin. Les cliniques sur les îles évacuent les patients critiques par les airs.",
+                "Poste d'ambulance : une petite base pour une unité, listée avec la clinique.",
+                "Options de station : ambulances avec médecin (NAW), un véhicule médecin à la caserne et la livrée pompiers pour leurs ambulances.",
+                "Accessibilité routière : aucune unité n'est envoyée de l'autre côté de l'eau.",
+                "Le panneau du bâtiment affiche votre curseur de lits.",
+            ] },
+            { kind: "fixed", items: [
+                "Les véhicules médecin et les hélicoptères ne retirent plus d'ambulance d'une intervention.",
+                "Le couloir de secours sur autoroute est plus large et plus stable.",
+                "Fréquence d'images plus fluide dans les grandes villes.",
+            ] },
+        ],
+        es: [
+            { kind: "new", items: [
+                "Niveles de alarma de incendio: más autobombas y policía según el edificio y la calle. ¿Sigue ardiendo? Siguiente alarma. La policía mantiene la zona mientras arda.",
+                "Calle cortada en incendios: el tráfico se desvía, los servicios de emergencia pasan.",
+                "Accidentes en autopista: desde un alcance hasta un choque múltiple, con carriles cortados, policía y mantenimiento de carreteras.",
+                "Helicóptero sanitario (experimental): vuelos con médico y con paciente. Aterriza en campos de deporte, la policía lleva al médico. Las clínicas en islas evacuan por aire a los pacientes críticos.",
+                "Base de ambulancias: una base pequeña para una unidad, junto a la clínica.",
+                "Opciones de base: ambulancias con médico (NAW), un vehículo médico en el parque de bomberos y la librea de bomberos para sus ambulancias.",
+                "Alcance por carretera: no se envían unidades al otro lado del agua.",
+                "El panel del edificio muestra tu control de camas.",
+            ] },
+            { kind: "fixed", items: [
+                "Los vehículos médicos y los helicópteros ya no sacan ambulancias de un aviso.",
+                "El corredor de emergencia en autopista es más ancho y estable.",
+                "Más fluidez en ciudades grandes.",
             ] },
         ],
     },
@@ -207,6 +358,32 @@ const TXT = {
         noConsent: "Zum direkten Senden in Optionen → Realistic EMS \"Ich stimme dem Senden von Berichten zu\" anhaken.",
         states: { sent: "Bericht gesendet. Danke!", failed: "Senden fehlgeschlagen. Prüfe die Verbindung oder nutze GitHub.", cancelled: "Nicht gesendet.", noconsent: "Zustimmung fehlt: siehe Optionen → Realistic EMS.", sending: "Wird gesendet…" } as Record<string, string>,
     },
+    fr: {
+        logTitle: "Nouveautés", logSub: "Derniers changements de Realistic EMS", latest: "Nouveau", ok: "OK",
+        older: "Les versions plus anciennes sont sur GitHub.", releases: "Versions",
+        kinds: { new: "Nouveau", fixed: "Corrigé", removed: "Retiré" },
+        bugTitle: "Un bug ?", bugSub: "Envoyez un rapport directement depuis le jeu, ou ouvrez un ticket sur GitHub.",
+        bug1: "Ouvrez la page Issues et décrivez ce qui s'est passé.", bug2: "Joignez le fichier journal :", bug3: "Activez la journalisation Debug dans les options, puis cliquez sur Exporter le journal et joignez ce dossier.",
+        open: "Ouvrir GitHub Issues", close: "Fermer",
+        send: "Envoyer le rapport", notePh: "Décrivez ce qui s'est passé (facultatif, mais très utile)", sending: "Envoi…", addShots: "Ajouter des captures", pickTitle: "Choisir des captures",
+        pickSub: `Jusqu'à ${MAX_SHOTS}, les plus récentes d'abord. Envoyées réduites, environ 800 px de large.`, done: "Terminé", cancel: "Annuler",
+        noShots: "Pas encore de capture. Prenez-en une en mode photo, puis revenez.", loading: "Chargement…",
+        noConsent: "Pour envoyer directement, cochez « J'accepte l'envoi de rapports » dans Options → Realistic EMS.",
+        states: { sent: "Rapport envoyé. Merci !", failed: "Échec de l'envoi. Vérifiez votre connexion ou utilisez GitHub.", cancelled: "Non envoyé.", noconsent: "Accord manquant : voir Options → Realistic EMS.", sending: "Envoi…" } as Record<string, string>,
+    },
+    es: {
+        logTitle: "Novedades", logSub: "Últimos cambios en Realistic EMS", latest: "Nuevo", ok: "OK",
+        older: "Las versiones anteriores están en GitHub.", releases: "Versiones",
+        kinds: { new: "Nuevo", fixed: "Corregido", removed: "Eliminado" },
+        bugTitle: "¿Has encontrado un error?", bugSub: "Envía un informe directamente desde el juego o abre una incidencia en GitHub.",
+        bug1: "Abre la página de Issues y describe lo que pasó.", bug2: "Adjunta el archivo de registro:", bug3: "Activa el registro Debug en las opciones, pulsa Exportar registro y adjunta esa carpeta.",
+        open: "Abrir GitHub Issues", close: "Cerrar",
+        send: "Enviar informe", notePh: "Describe lo que pasó (opcional, pero muy útil)", sending: "Enviando…", addShots: "Añadir capturas", pickTitle: "Elegir capturas",
+        pickSub: `Hasta ${MAX_SHOTS}, las más recientes primero. Se envían reducidas, unos 800 px de ancho.`, done: "Listo", cancel: "Cancelar",
+        noShots: "Aún no hay capturas. Haz una en el modo foto y vuelve.", loading: "Cargando…",
+        noConsent: "Para enviar directamente, marca «Acepto el envío de informes» en Opciones → Realistic EMS.",
+        states: { sent: "Informe enviado. ¡Gracias!", failed: "Error al enviar. Revisa tu conexión o usa GitHub.", cancelled: "No enviado.", noconsent: "Falta el consentimiento: ver Opciones → Realistic EMS.", sending: "Enviando…" } as Record<string, string>,
+    },
 };
 
 // ---- Bug report animation: a bug runs in, writes an issue (title, text, log file), a green tick closes the loop.
@@ -315,7 +492,7 @@ const ShotPicker = ({ T, initial, onDone, onCancel }: { T: typeof TXT.en; initia
 export const EmsNews = () => {
     const open = useValue(news$);
     const bug = useValue(newsBug$);
-    const de = useLocalization().translate("RealisticEMS.Lang") === "de";
+    const lang = useLang();
     const [page, setPage] = useState(0);
     const [picking, setPicking] = useState(false);
     const [picked, setPicked] = useState<string[]>([]);
@@ -329,7 +506,7 @@ export const EmsNews = () => {
     useEffect(() => { if (open && page === 1) trigger("realisticEMS", "listShots"); }, [open, page]); // refreshes consent + list
     useEffect(() => { if (reportState === "sent") { setPicked([]); setNote(""); } }, [reportState]);
     if (!open) return null;
-    const T = de ? TXT.de : TXT.en;
+    const T = pick(lang, TXT);
     const close = () => trigger("realisticEMS", "closeNews");
     return (
         <div className={"ems-intro ems-news" + (dark ? " dark" : "")}>
@@ -345,7 +522,7 @@ export const EmsNews = () => {
                         {LOG.map((e, n) => (
                             <div className="entry" key={e.v}>
                                 <div className="ver">{e.v}{n === 0 && <span className="tagnew">{T.latest}</span>}</div>
-                                {(de ? e.de : e.en).map(s => (
+                                {pick(lang, e).map(s => (
                                     <div key={s.kind}>
                                         <div className={"sec " + s.kind}>{T.kinds[s.kind]}</div>
                                         {s.items.map(t => <div className="li" key={t}><i /><span>{t}</span></div>)}
@@ -401,6 +578,7 @@ export const EmsNews = () => {
                                 {reportState === "sending" ? T.sending : T.send}
                             </button>
                             <button className="ghost" onClick={() => trigger("realisticEMS", "openIssues")}>GitHub</button>
+                            <button className="ghost" onClick={() => trigger("realisticEMS", "openBugDiscord")}>Discord</button>
                             <button className="ghost" onClick={close}>{T.close}</button>
                         </>}
                 </div>

@@ -6,16 +6,25 @@ import styles from "./ems-panel.module.scss";
 import { Map3D, buildings$, ground$, GROUND_N, GROUND_CELL, GROUND_MIN, ROAD_INTS } from "./map3d";
 import { Map3DPro } from "./map3d-pro";
 import { outlines } from "./ground-outline";
+import { Lang, tr, useLang as useModLang } from "./i18n";
 
-// Language follows the game: Setting.cs registers RealisticEMS.Lang = "de" for de-DE, "en" otherwise.
-// ponytail: module-level flag set by the two root components each render; children render after them.
-let DE = false;
-const useLang = () => { DE = useLocalization().translate("RealisticEMS.Lang") === "de"; };
-const t = (de: string, en: string) => (DE ? de : en);
+// Language: RealisticEMS.Lang (i18n.ts). French/Spanish by the English text, or given inline for texts with values.
+// ponytail: module-level language set by the two root components each render; children render after them.
+let LANG: Lang = "en";
+const useLang = () => { LANG = useModLang(); };
+const t = (de: string, en: string, fr?: string, es?: string) => tr(LANG, de, en, fr, es);
+// Tablet apps: AMB and POL share every page; POL gets the police snapshot (polState, same shape) and its own words.
+// ponytail: module-level like LANG, set by EmsPanel each render before its children render.
+type App = "amb" | "pol";
+let POL = false;
+/** Ambulance words, police words. */
+const tp = (de: string, en: string, polDe: string, polEn: string) => (POL ? t(polDe, polEn) : t(de, en));
 
 // Snapshot written by DispatchUISystem.cs (C#). The UI only renders it.
-interface Overview { total: number; free: number; onCall: number; returning: number; bedsUsed: number; bedsTotal: number; hospitals: number; depots: number; }
-interface Vehicle { callsign: string; status: string; station: string; code: string; level: string; reason: string; units: string; destination: string; call: number; callNo: string; address: string; nef: boolean; id: number; ver: number; x: number; z: number; }
+interface Overview { total: number; free: number; onCall: number; returning: number; bedsUsed: number; bedsTotal: number; hospitals: number; depots: number;
+    officers?: number; costDay?: number; injured?: number; shift?: number; rules?: boolean; } // POL only: personnel (PoliceDispatchSystem.Personnel)
+interface Vehicle { callsign: string; status: string; station: string; code: string; level: string; reason: string; units: string; destination: string; call: number; callNo: string; address: string; nef: boolean; id: number; ver: number; x: number; z: number;
+    phase?: string; clear?: number; changed?: boolean; } // POL only: scene state, minutes until done (-1 none), priority changed on the way
 interface Hospital { name: string; used: number; beds: number; accepts: boolean; ambulances: number; x: number; z: number; id: number; ver: number; }
 interface Station { name: string; kind: "rtw" | "nef" | "police" | "fire"; total: number; free: number; onCall: number; x: number; z: number; id: number; ver: number; sign: string; }
 // history / week: 14 ints per sample (oldest first): onCall, returning, total, bedsUsed, bedsTotal, new calls, new calls per level (E D C B A O),
@@ -23,29 +32,38 @@ interface Station { name: string; kind: "rtw" | "nef" | "police" | "fire"; total
 interface Stats { calls: number; sampleMinutes: number; history: number[]; week?: number[]; levels: number[]; response: number[]; reasons: { reason: string; n: number }[]; }
 // Police and fire engines (fire: only those on a call); call = patient index as on Vehicle, 0 = none.
 interface Police { callsign: string; status: string; station: string; call: number; code?: string; level?: string; reason?: string; callNo: string; address: string; id: number; ver: number; x: number; z: number; }
-interface State { overview: Overview; vehicles: Vehicle[]; hospitals: Hospital[]; stations: Station[]; police: Police[]; fire?: Police[]; stats: Stats; }
+// POL only: patrol routes (PatrolRouteSystem); geo = 8 ints per road segment (bezier a,b,c,d as x,z), id/ver = the station.
+interface PolRoute { name: string; color: string; station: string; enabled: boolean; mode: number; cars: number; running: number; from: number; to: number; interval: number;
+    laps: number; missed: number; interrupts: number; coverage: number; crime: number; lengthM: number; warn: string; id: number; ver: number; geo: number[]; }
+interface State { overview: Overview; vehicles: Vehicle[]; hospitals: Hospital[]; stations: Station[]; police: Police[]; fire?: Police[]; stats: Stats; routes?: PolRoute[]; }
 
 const open$ = bindValue<boolean>("realisticEMS", "open", false);
 const debug$ = bindValue<boolean>("realisticEMS", "debug", false);
 const spotEditor$ = bindValue<boolean>("realisticEMS", "spotEditor", false);
 const state$ = bindValue<State | null>("realisticEMS", "state", null);
+const polState$ = bindValue<State | null>("realisticEMS", "polState", null); // PoliceBoard.cs: patrol cars as vehicles, jail cells as beds
 const roads$ = bindValue<number[]>("realisticEMS", "roads", []); // ROAD_INTS per road: bezier a,b,c,d as x,z, width m, highway 0/1
 const toggle = () => trigger("realisticEMS", "toggle");
 
 // Levels in urgency order. Colors follow the MPDS convention (Echo darkest red).
 const LEVELS = ["E", "D", "C", "B", "A", "O"] as const;
 const LEVEL_NAME: Record<string, string> = { E: "Echo", D: "Delta", C: "Charlie", B: "Bravo", A: "Alpha", O: "Omega" };
+// POL: priorities P0-P4 (code PD-P<n>-<suffix>, PoliceBoard.cs); the letters stay for colours and stats buckets, E and O are unused.
+const POL_PRIO: Record<string, string> = { E: "P0", D: "P1", C: "P2", B: "P3", A: "P4" };
+const polHides = (l: string) => POL && !POL_PRIO[l];
+const levelName = (l: string) => (POL ? POL_PRIO[l] ?? l : LEVEL_NAME[l]);
+const levelShort = (l: string) => (POL ? POL_PRIO[l] ?? "–" : l === "O" ? "Ω" : l || "–");
 const levelRank = (l: string) => { const i = LEVELS.indexOf(l as typeof LEVELS[number]); return i < 0 ? 99 : i; };
 
 // Status strings come from DispatchUISystem.Status().
 const STATUS_CLASS: Record<string, string> = {
     "frei": styles.sFree, "alarmiert": styles.sEnRoute, "Anfahrt": styles.sEnRoute, "am Einsatzort": styles.sOnScene,
-    "Transport": styles.sTransport, "Rückfahrt": styles.sReturning, "ausser Dienst": styles.sOff,
+    "Transport": styles.sTransport, "Rückfahrt": styles.sReturning, "ausser Dienst": styles.sOff, "verletzt": styles.sOnScene,
     "Streife": styles.sPatrol, // police only (DispatchUISystem.PoliceStatus)
 };
 const STATUS_EN: Record<string, string> = {
     "frei": "free", "alarmiert": "alerted", "Anfahrt": "en route", "am Einsatzort": "on scene", "Transport": "transporting",
-    "Rückfahrt": "returning", "ausser Dienst": "out of service", "Streife": "patrol", "unterwegs": "on the move",
+    "Rückfahrt": "returning", "ausser Dienst": "out of service", "Streife": "patrol", "unterwegs": "on the move", "verletzt": "crew injured",
 };
 const statusText = (s: string) => t(s, STATUS_EN[s] ?? s);
 const isActive = (v: { status: string }) => v.status === "alarmiert" || v.status === "Anfahrt" || v.status === "am Einsatzort" || v.status === "Transport";
@@ -88,7 +106,7 @@ const WINDOWS = [12, 24, 168] as const;
 type Win = typeof WINDOWS[number];
 const WEEK = 168, WEEK_STEP = 7; // DispatchUISystem.WeekStep
 /** "12 h", "24 h", "7 d"; half = the middle of the axis. */
-const winLabel = (w: number, half = false) => w === WEEK ? `${half ? 3.5 : 7} d` : `${half ? w / 2 : w} h`;
+const winLabel = (w: number, half = false) => w === WEEK ? `${half ? 3.5 : 7} ${t("d", "d", "j", "d")}` : `${half ? w / 2 : w} h`;
 
 /** Fixed axis (one day, or a week for the 7 d window): leading nulls until it has been recorded. */
 const samples = (st: Stats, week = false): (Sample | null)[] => {
@@ -100,7 +118,7 @@ const samples = (st: Stats, week = false): (Sample | null)[] => {
 const ago = (min: number) => {
     if (min <= 0) return t("jetzt", "now");
     const span = min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
-    return t(`vor ${span}`, `${span} ago`);
+    return t(`vor ${span}`, `${span} ago`, `il y a ${span}`, `hace ${span}`);
 };
 
 
@@ -260,8 +278,8 @@ const LageTab = ({ s, win }: { s: State; win: Win }) => {
     return (
         <div className={styles.lage}>
             <div className={styles.statTop}>
-                <Ring pct={inTime} title={t("Hilfsfrist", "Response target")}
-                    note={resp.length ? t(`${onTime} von ${resp.length} Einsätzen in ≤ ${HILFSFRIST} min`, `${onTime} of ${resp.length} calls in ≤ ${HILFSFRIST} min`) : t("noch kein Einsatz", "no call yet")} />
+                <Ring pct={inTime} title={tp("Hilfsfrist", "Response target", "Interventionszeit", "Response target")}
+                    note={resp.length ? t(`${onTime} von ${resp.length} Einsätzen in ≤ ${HILFSFRIST} min`, `${onTime} of ${resp.length} calls in ≤ ${HILFSFRIST} min`, `${onTime} sur ${resp.length} interventions en ≤ ${HILFSFRIST} min`, `${onTime} de ${resp.length} avisos en ≤ ${HILFSFRIST} min`) : t("noch kein Einsatz", "no call yet")} />
                 <div className={styles.heroPills}>
                     <PillTile tone="Rose" icon="Dispatch" label={t("Laufende Einsätze", "Active calls")} value={activeCalls(s).length} />
                     <PillTile tone="Teal" icon="Resources" label={t("Alarmierungen", "Dispatches")} value={callsWin} note={winLabel(win)} />
@@ -271,31 +289,42 @@ const LageTab = ({ s, win }: { s: State; win: Win }) => {
                     <div className={styles.cardHead}><h2>{t("Kennzahlen im Soll", "Key figures")}</h2><span className={styles.figure}>{t("gestrichelt = Zielbereich", "dashed = target range")}</span></div>
                     <RangeRow label={t("Ø Eintreffzeit", "Avg. response")} value={avgResp !== null ? `${avgResp} min` : "–"} pos={avgResp !== null ? (avgResp / 30) * 100 : null}
                         lo={0} hi={(HILFSFRIST / 30) * 100} state={avgResp === null || avgResp < 13 ? "ok" : avgResp <= HILFSFRIST ? "warn" : "bad"} />
-                    <RangeRow label={t("Freie RTW", "Free ambulances")} value={`${o.free} / ${o.total} · ${freePct}%`} pos={o.total ? freePct : null} lo={40} hi={100} state={!o.total || freePct >= 40 ? "ok" : freePct >= 20 ? "warn" : "bad"} />
-                    <RangeRow label={t("Bettenbelegung", "Bed occupancy")} value={`${bedPct}% · ${o.bedsUsed} / ${o.bedsTotal}`} pos={o.bedsTotal ? bedPct : null} lo={0} hi={80} state={bedPct < 80 ? "ok" : bedPct < 100 ? "warn" : "bad"} />
-                    <RangeRow label={t("Spitäler nehmen auf", "Hospitals admitting")} value={`${admitting} / ${o.hospitals}`} pos={o.hospitals ? pct(admitting, o.hospitals) : null}
+                    <RangeRow label={tp("Freie RTW", "Free ambulances", "Freie Streifen", "Free patrol cars")} value={`${o.free} / ${o.total} · ${freePct}%`} pos={o.total ? freePct : null} lo={40} hi={100} state={!o.total || freePct >= 40 ? "ok" : freePct >= 20 ? "warn" : "bad"} />
+                    <RangeRow label={tp("Bettenbelegung", "Bed occupancy", "Zellenbelegung", "Cell occupancy")} value={`${bedPct}% · ${o.bedsUsed} / ${o.bedsTotal}`} pos={o.bedsTotal ? bedPct : null} lo={0} hi={80} state={bedPct < 80 ? "ok" : bedPct < 100 ? "warn" : "bad"} />
+                    <RangeRow label={tp("Spitäler nehmen auf", "Hospitals admitting", "Wachen mit freien Zellen", "Stations with free cells")} value={`${admitting} / ${o.hospitals}`} pos={o.hospitals ? pct(admitting, o.hospitals) : null}
                         lo={80} hi={100} state={!o.hospitals || fullHospitals === 0 ? "ok" : "warn"} />
                 </section>
             </div>
 
+            {POL && o.officers !== undefined && (
+                <section className={styles.block}>
+                    <div className={styles.blockHead}><h2>{t("Personal und Kosten", "Personnel and costs")}</h2><span className={styles.figure}>{t(`${o.shift}-h-Schichten`, `${o.shift} h shifts`, `Gardes de ${o.shift} h`, `Turnos de ${o.shift} h`)}</span></div>
+                    {([[t("Beamte", "Officers"), o.officers], [t("Wagen mit verletzter Besatzung", "Cars with injured crew"), o.injured ?? 0],
+                        [t("Personalkosten pro Tag", "Personnel cost per day"), `${(o.costDay ?? 0).toLocaleString()} ¢`],
+                        [t("Prioritäten P0–P4", "Priorities P0–P4"), o.rules ? t("aktiv", "on") : t("aus (Vanilla)", "off (vanilla)")]] as [string, string | number][]).map(([l, x]) => (
+                        <div key={l} className={styles.lrow}><span>{l}</span><b>{x}</b></div>
+                    ))}
+                </section>
+            )}
+
             <div className={styles.pair}>
-                <TrendCard title={t("Freie Rettungsmittel", "Free ambulances")} value={`${o.free} / ${o.total}`} hours={win} unit="%" range={[40, 100]} max={100}
+                <TrendCard title={tp("Freie Rettungsmittel", "Free ambulances", "Freie Streifen", "Free patrol cars")} value={`${o.free} / ${o.total}`} hours={win} unit="%" range={[40, 100]} max={100}
                     series={bucket(hist.map(x => x && pct(x.total - x.onCall - x.returning, x.total)))} />
 
-                <TrendCard title={t("Betten", "Beds")} value={`${bedPct}%`} hours={win} unit="%" range={[0, 80]} max={100}
-                    series={bucket(hist.map(x => x && pct(x.bedsUsed, x.bedsTotal)))} note={waiting || t(`Höchststand ${peakBeds}%`, `peak ${peakBeds}%`)} />
+                <TrendCard title={tp("Betten", "Beds", "Zellen", "Cells")} value={`${bedPct}%`} hours={win} unit="%" range={[0, 80]} max={100}
+                    series={bucket(hist.map(x => x && pct(x.bedsUsed, x.bedsTotal)))} note={waiting || t(`Höchststand ${peakBeds}%`, `peak ${peakBeds}%`, `pic ${peakBeds} %`, `máximo ${peakBeds} %`)} />
             </div>
 
             <div className={styles.pair}>
                 <TrendCard title={t("Alarmierungen", "Dispatches")} value={String(callsWin)} hours={win} max={Math.max(1, ...bucket(callBars, true).map(n => n ?? 0))}
-                    series={bucket(callBars, true)} note={t(`je ${CALL_BAR * mins} min`, `per ${CALL_BAR * mins} min`)} />
+                    series={bucket(callBars, true)} note={t(`je ${CALL_BAR * mins} min`, `per ${CALL_BAR * mins} min`, `par ${CALL_BAR * mins} min`, `cada ${CALL_BAR * mins} min`)} />
 
                 <section className={styles.block}>
                     <div className={styles.blockHead}>
                         <h2>{t("Eintreffzeit", "Response time")}</h2>
-                        <span className={styles.figure}>{resp.length ? t(`letzte ${resp.length} Einsätze · Spielminuten`, `last ${resp.length} calls · game minutes`) : ""}</span>
+                        <span className={styles.figure}>{resp.length ? t(`letzte ${resp.length} Einsätze · Spielminuten`, `last ${resp.length} calls · game minutes`, `${resp.length} dernières interventions · minutes de jeu`, `últimos ${resp.length} avisos · minutos de juego`) : ""}</span>
                     </div>
-                    {resp.length === 0 ? <Empty>{t("Noch kein RTW am Einsatzort eingetroffen", "No ambulance has reached a scene yet")}</Empty> : (
+                    {resp.length === 0 ? <Empty>{tp("Noch kein RTW am Einsatzort eingetroffen", "No ambulance has reached a scene yet", "Noch keine Streife am Einsatzort eingetroffen", "No patrol car has reached a scene yet")}</Empty> : (
                         <div className={styles.histogram}>
                             {buckets.map((n, k) => (
                                 <div key={k} className={styles.histCol} title={`${bucketLabel(k)} min: ${n} ${t("Einsätze", "calls")}`}>
@@ -310,7 +339,7 @@ const LageTab = ({ s, win }: { s: State; win: Win }) => {
                     )}
                     {resp.length > 0 && (
                         <div className={styles.legend}>
-                            <span className={`${styles.status} ${styles.legendItem}`}><span className={`${styles.dot} ${styles.loadOk}`} />{t("innerhalb Hilfsfrist", "within target")} ({HILFSFRIST} min)</span>
+                            <span className={`${styles.status} ${styles.legendItem}`}><span className={`${styles.dot} ${styles.loadOk}`} />{tp("innerhalb Hilfsfrist", "within target", "innerhalb Interventionszeit", "within target")} ({HILFSFRIST} min)</span>
                             <span className={`${styles.status} ${styles.legendItem}`}><span className={`${styles.dot} ${styles.loadHigh}`} />{t("darüber", "over")}</span>
                         </div>
                     )}
@@ -323,8 +352,8 @@ const LageTab = ({ s, win }: { s: State; win: Win }) => {
                         <h2>{t("Einsatzstufen", "Call levels")}</h2>
                         <span className={styles.figure}>{winLabel(win)}</span>
                     </div>
-                    {levelTotal === 0 ? <Empty>{t("Noch keine codierten Einsätze", "No coded calls yet")}</Empty> : LEVELS.map((l, k) => (
-                        <CountRow key={l} label={LEVEL_NAME[l]} n={levelShare[k]} max={100} unit="%" cls={styles["lv" + l]} pip={styles["lv" + l]} />
+                    {levelTotal === 0 ? <Empty>{t("Noch keine codierten Einsätze", "No coded calls yet")}</Empty> : LEVELS.map((l, k) => polHides(l) ? null : (
+                        <CountRow key={l} label={levelName(l)} n={levelShare[k]} max={100} unit="%" cls={styles["lv" + l]} pip={styles["lv" + l]} />
                     ))}
                 </section>
                 <section className={styles.block}>
@@ -471,6 +500,25 @@ const drawRoads = (ctx: CanvasRenderingContext2D, roads: number[], project: Proj
     });
 };
 
+/** Patrol routes (POL) on top of the roads: a white casing, then the route colour; px as in drawRoads. */
+const drawRoutes = (ctx: CanvasRenderingContext2D, routes: PolRoute[], project: Proj, px: number) => {
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    for (const r of routes) {
+        ctx.beginPath();
+        for (let i = 0; i + 7 < r.geo.length; i += 8) {
+            const [ax, ay] = project(r.geo[i], r.geo[i + 1]), [bx, by] = project(r.geo[i + 2], r.geo[i + 3]);
+            const [cx, cy] = project(r.geo[i + 4], r.geo[i + 5]), [dx, dy] = project(r.geo[i + 6], r.geo[i + 7]);
+            ctx.moveTo(ax, ay);
+            ctx.bezierCurveTo(bx, by, cx, cy, dx, dy);
+        }
+        const w = Math.max(3, 6 * px);
+        ctx.globalAlpha = r.enabled ? 1 : 0.4;
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = w + 2; ctx.stroke();
+        ctx.strokeStyle = r.color; ctx.lineWidth = w; ctx.stroke();
+        ctx.globalAlpha = 1;
+    }
+};
+
 /** Smooth water/park outlines (grid units, from ground-outline.ts) and flat building footprints. */
 const CORNERS = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
 const drawBase = (ctx: CanvasRenderingContext2D, shapes: { water: GroundLoop[]; green: GroundLoop[] }, b: number[], project: Proj, px: number) => {
@@ -517,6 +565,45 @@ const Marker = ({ at, className, title, label }: { at: readonly [number, number]
 const MAX_ZOOM = 40;
 const HOME = { k: 1, x: 0, y: 0 };
 
+// ---- POL: patrol routes of all stations (PatrolRouteSystem); edited in each station's building panel ----
+
+const RoutesTab = ({ s }: { s: State }) => {
+    const routes = s.routes ?? [];
+    if (routes.length === 0) return <Empty>{t("Noch keine Streifenrouten: im Gebäudemenü einer Polizeiwache 'Neue Route' wählen", "No patrol routes yet: choose 'New route' in a police station's building panel")}</Empty>;
+    const running = routes.reduce((a, r) => a + r.running, 0), planned = routes.reduce((a, r) => a + (r.enabled ? r.cars : 0), 0);
+    const cover = Math.round(routes.reduce((a, r) => a + r.coverage, 0) / routes.length);
+    const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
+    return (
+        <div>
+            <section className={styles.card} style={{ marginBottom: "12rem" }}>
+                <b>{t(`${routes.length} Routen · ${running}/${planned} Wagen unterwegs · Abdeckung ${cover} %`, `${routes.length} routes · ${running}/${planned} cars out · coverage ${cover}%`,
+                    `${routes.length} itinéraires · ${running}/${planned} voitures en route · couverture ${cover} %`, `${routes.length} rutas · ${running}/${planned} coches fuera · cobertura ${cover} %`)}</b>
+                <div className={styles.note}>{t("Abdeckung: Anteil der Strassen einer Route, die in den letzten 4 Stunden bestreift wurden.", "Coverage: share of a route's roads patrolled in the last 4 hours.")}</div>
+            </section>
+            {routes.map(r => (
+                <section key={`${r.id}-${r.name}`} className={styles.card} style={{ borderLeft: `8rem solid ${r.color}`, marginBottom: "8rem", opacity: r.enabled ? 1 : 0.6 }}
+                    onClick={() => trigger("realisticEMS", "jumpTo", r.id, r.ver)}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <b>{r.name}</b><span className={styles.note}>{r.station}</span>
+                    </div>
+                    <div className={styles.note}>
+                        {r.mode === 0 ? t(`Dauerstreife · ${r.running}/${r.cars} Wagen`, `Continuous · ${r.running}/${r.cars} cars`, `Continue · ${r.running}/${r.cars} voitures`, `Continua · ${r.running}/${r.cars} coches`)
+                            : t(`Fahrplan alle ${r.interval} h · ${r.running} unterwegs`, `Every ${r.interval} h · ${r.running} out`, `Toutes les ${r.interval} h · ${r.running} en route`, `Cada ${r.interval} h · ${r.running} fuera`)}
+                        {" · "}{r.from === r.to ? t("ganztags", "all day") : `${hh(r.from)}–${hh(r.to)}`}{" · "}{(r.lengthM / 1000).toFixed(1)} km
+                    </div>
+                    <div className={styles.note}>
+                        {t(`Abdeckung ${r.coverage} % · Kriminalität ${r.crime < 0 ? "–" : r.crime + " %"} · Runden ${r.laps} · unterbrochen ${r.interrupts}× · ausgefallen ${r.missed}×`,
+                            `Coverage ${r.coverage}% · crime ${r.crime < 0 ? "–" : r.crime + "%"} · laps ${r.laps} · interrupted ${r.interrupts}× · missed ${r.missed}×`,
+                            `Couverture ${r.coverage} % · criminalité ${r.crime < 0 ? "–" : r.crime + " %"} · tours ${r.laps} · interrompue ${r.interrupts}× · annulée ${r.missed}×`,
+                            `Cobertura ${r.coverage} % · criminalidad ${r.crime < 0 ? "–" : r.crime + " %"} · vueltas ${r.laps} · interrumpida ${r.interrupts}× · perdida ${r.missed}×`)}
+                    </div>
+                    {r.warn && <div role="alert" style={{ color: "#c62828", fontWeight: 700 }}>⚠ {r.warn}</div>}
+                </section>
+            ))}
+        </div>
+    );
+};
+
 const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
     const roads = useValue(roads$);
     const canvas = useRef<HTMLCanvasElement>(null);
@@ -531,6 +618,9 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
     const buildings = useValue(buildings$), ground = useValue(ground$);
     const shapes = useMemo(() => ({ water: withBox(outlines(ground, GROUND_N, "1")), green: withBox(outlines(ground, GROUND_N, "2")) }), [ground]);
     const rendered = useRef(HOME); // view the canvas pixels were last drawn with
+    // Redraw when routes change shape, colour or state, not on every snapshot.
+    const routes = s.routes;
+    const routesKey = POL ? (routes ?? []).map(r => `${r.color}${r.enabled ? 1 : 0}${r.geo.length}${r.geo[0] ?? 0}`).join("|") : "";
     // Parks/water/buildings come from the 3D map's data; request it while the full 2D map shows, free it otherwise.
     useEffect(() => {
         if (mode3d || compact) return;
@@ -568,11 +658,12 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
             ctx.fillRect(0, 0, MAP_W, MAP_H);
             drawBase(ctx, shapes, buildings, project, px);
             drawRoads(ctx, roads, project, px);
+            if (POL && routes) drawRoutes(ctx, routes, project, px);
             rendered.current = view;
             c.style.transform = "";
         }, 120);
         return () => clearTimeout(id);
-    }, [roads, view, mode3d, buildings, shapes]);
+    }, [roads, view, mode3d, buildings, shapes, routesKey]);
     if (roads.length === 0) return <Empty>{t("Noch keine Strassen gebaut", "No roads built yet")}</Empty>;
     // Active units last so they are drawn on top of parked ones.
     const vehicles = [...s.vehicles].sort((a, b) => Number(isActive(a)) - Number(isActive(b)));
@@ -584,14 +675,14 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
             onMouseUp={() => { drag.current = null; }}
             onMouseLeave={() => { drag.current = null; }}>
             <canvas ref={canvas} width={MAP_W} height={MAP_H} className={styles.mapCanvas} />
-            {s.stations.filter(st => st.kind === "rtw").map(st => <Marker key={"w" + st.name} at={project(st.x, st.z)} className={styles.mkStation} title={t(`Wache ${st.name}: ${st.free}/${st.total} frei`, `Station ${st.name}: ${st.free}/${st.total} available`)} />)}
-            {s.hospitals.map(h => <Marker key={"h" + h.name} at={project(h.x, h.z)} className={h.accepts ? styles.mkHospital : styles.mkHospitalFull} title={`${h.name}: ${h.used}/${h.beds} ${t("Betten", "beds")}`} />)}
+            {s.stations.filter(st => st.kind === (POL ? "police" : "rtw")).map(st => <Marker key={"w" + st.name} at={project(st.x, st.z)} className={styles.mkStation} title={t(`Wache ${st.name}: ${st.free}/${st.total} frei`, `Station ${st.name}: ${st.free}/${st.total} available`, `Station ${st.name} : ${st.free}/${st.total} disponibles`, `Base ${st.name}: ${st.free}/${st.total} disponibles`)} />)}
+            {!POL && s.hospitals.map(h => <Marker key={"h" + h.name} at={project(h.x, h.z)} className={h.accepts ? styles.mkHospital : styles.mkHospitalFull} title={`${h.name}: ${h.used}/${h.beds} ${t("Betten", "beds")}`} />)}
             {s.police.map(p => (
                 <Marker key={p.callsign} at={project(p.x, p.z)} className={`${styles.mkPolice} ${STATUS_CLASS[p.status] ?? styles.sOff}`}
                     title={`${p.callsign} · ${statusText(p.status)} · ${p.station}`} label={isActive(p) ? p.callsign : undefined} />
             ))}
             {vehicles.map(v => (
-                <Marker key={v.callsign} at={project(v.x, v.z)} className={`${v.nef ? styles.mkNef : styles.mkRtw} ${STATUS_CLASS[v.status] ?? styles.sOff}`}
+                <Marker key={v.callsign} at={project(v.x, v.z)} className={`${POL ? styles.mkPolice : v.nef ? styles.mkNef : styles.mkRtw} ${STATUS_CLASS[v.status] ?? styles.sOff}`}
                     title={`${v.callsign} · ${statusText(v.status)}${v.reason ? " · " + v.reason : ""}`} label={isActive(v) ? v.callsign : undefined} />
             ))}
             <div className={styles.mapControls} onMouseDown={e => e.stopPropagation()}>
@@ -604,7 +695,7 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
     if (compact) return <div className={styles.fillCol}>{mapEl}</div>;
     return (
         <div className={styles.mapFull}>
-            {mode3d ? <div className={styles.map3dWrap}>{beta ? <Map3DPro de={DE} /> : <Map3D de={DE} embedded />}</div> : mapEl}
+            {mode3d ? <div className={styles.map3dWrap}>{beta ? <Map3DPro /> : <Map3D embedded />}</div> : mapEl}
             <div className={styles.mapBar}>
                 <div className={`${styles.seg} ${styles.mapSeg}`}>
                     <button className={`${styles.segBtn} ${!mode3d ? styles.segOn : ""}`} onClick={() => { setMode3d(false); setBeta(false); }}>2D</button>
@@ -614,11 +705,11 @@ const KarteTab = ({ s, compact }: { s: State; compact?: boolean }) => {
                 {!mode3d && <button className={styles.mapPill} onClick={() => setView(HOME)}><NavIcon id="Map" /><span>{t("Ganze Stadt", "Whole city")}</span></button>}
             </div>
             {!mode3d && <div className={styles.mapKey}>
-                {["Anfahrt", "am Einsatzort", "Transport", "Rückfahrt", "frei", "Streife"].map(st => (
+                {(POL ? ["Anfahrt", "am Einsatzort", "Rückfahrt", "frei", "Streife"] : ["Anfahrt", "am Einsatzort", "Transport", "Rückfahrt", "frei", "Streife"]).map(st => (
                     <span key={st}><i className={`${styles.dotk} ${STATUS_CLASS[st]}`} />{statusText(st)}</span>
                 ))}
-                <span><i className={`${styles.mkNef} ${styles.sReturning}`} />{t("Notarzt", "doctor")}</span>
-                <span><i className={styles.mkHospital} />{t("Spital", "hospital")}</span>
+                {!POL && <span><i className={`${styles.mkNef} ${styles.sReturning}`} />{t("Notarzt", "doctor")}</span>}
+                {!POL && <span><i className={styles.mkHospital} />{t("Spital", "hospital")}</span>}
                 <span><i className={styles.mkStation} />{t("Wache", "station")}</span>
                 <span><i className={`${styles.mkPolice} ${styles.sPatrol}`} />{t("Polizei", "police")}</span>
             </div>}
@@ -670,7 +761,7 @@ const PlanTab = () => {
             <div className={styles.planMap}>
                 <canvas ref={canvas} width={MAP_W} height={MAP_H} className={styles.mapCanvas} />
                 {has && plan!.sites.map((s, i) => <Marker key={i} at={fit(s.x, s.z)} className={s.isNew ? styles.mkNewSite : styles.mkStation}
-                    title={s.isNew ? t(`Neue Wache: ${s.need} Löschfahrzeuge`, `New station: ${s.need} engines`) : `${s.name}: ${s.have} → ${s.need}`}
+                    title={s.isNew ? t(`Neue Wache: ${s.need} Löschfahrzeuge`, `New station: ${s.need} engines`, `Nouvelle caserne : ${s.need} engins`, `Nuevo parque: ${s.need} autobombas`) : `${s.name}: ${s.have} → ${s.need}`}
                     label={s.isNew ? `N${fresh.indexOf(s) + 1} · ${s.need}` : s.need > s.have ? `${s.have}→${s.need}` : undefined} />)}
             </div>
             {(!has || n === 0) && <div className={styles.mapEmpty}><EmptyW title={has ? t("Noch keine Brände", "No fires yet") : t("Noch nicht berechnet", "Not calculated yet")}
@@ -684,7 +775,7 @@ const PlanTab = () => {
                 <button className={`${styles.mapPill} ${styles.mapPillSolid}`} onClick={runPlan}><NavIcon id="Trend" /><span>{t("Berechnen", "Calculate")}</span></button>
             </div>
             {has && n > 0 && <div className={styles.mapKey}>
-                <b>{t(`${n} Brände · ${Math.round((covered / n) * 100)}% abgedeckt`, `${n} fires · ${Math.round((covered / n) * 100)}% covered`)}</b>
+                <b>{t(`${n} Brände · ${Math.round((covered / n) * 100)}% abgedeckt`, `${n} fires · ${Math.round((covered / n) * 100)}% covered`, `${n} incendies · ${Math.round((covered / n) * 100)} % couverts`, `${n} incendios · ${Math.round((covered / n) * 100)} % cubiertos`)}</b>
                 <span><i className={styles.mkStation} />{t("bestehende Wache", "existing station")}</span>
                 <span><i className={styles.mkNewSite} />{t("neu bauen", "build new")}</span>
                 <span><i className={styles.dotk} style={{ backgroundColor: "#e8473e" }} />{t("Brand ausser Reichweite", "fire out of range")}</span>
@@ -695,7 +786,7 @@ const PlanTab = () => {
                 {fresh.map((s, i) => (
                     <div key={i} className={styles.pref}>
                         <div className={styles.prefText}><div className={styles.settingLabel}>N{i + 1} · {t("Neue Feuerwache", "New fire station")}</div>
-                            <div className={styles.settingDesc}>{t(`${s.need} Löschfahrzeuge · ${s.calls} Brände in der Nähe`, `${s.need} engines · ${s.calls} fires nearby`)}</div></div>
+                            <div className={styles.settingDesc}>{t(`${s.need} Löschfahrzeuge · ${s.calls} Brände in der Nähe`, `${s.need} engines · ${s.calls} fires nearby`, `${s.need} engins · ${s.calls} incendies à proximité`, `${s.need} autobombas · ${s.calls} incendios cerca`)}</div></div>
                         <span className={styles.chip_warn}>{t("bauen", "build")}</span>
                     </div>
                 ))}
@@ -705,13 +796,13 @@ const PlanTab = () => {
                     <div key={i} className={styles.pref}>
                         <div className={styles.prefText}><div className={styles.settingLabel}>{s.name}</div>
                             <div className={styles.settingDesc}>{s.calls === 0 ? t("Keine Brände im Gebiet", "No fires in its area")
-                                : s.need > s.have ? t(`${s.have} → ${s.need} Löschfahrzeuge · ${s.calls} Brände`, `${s.have} → ${s.need} engines · ${s.calls} fires`)
-                                : t(`${s.have} Löschfahrzeuge reichen · ${s.calls} Brände`, `${s.have} engines are enough · ${s.calls} fires`)}</div></div>
+                                : s.need > s.have ? t(`${s.have} → ${s.need} Löschfahrzeuge · ${s.calls} Brände`, `${s.have} → ${s.need} engines · ${s.calls} fires`, `${s.have} → ${s.need} engins · ${s.calls} incendies`, `${s.have} → ${s.need} autobombas · ${s.calls} incendios`)
+                                : t(`${s.have} Löschfahrzeuge reichen · ${s.calls} Brände`, `${s.have} engines are enough · ${s.calls} fires`, `${s.have} engins suffisent · ${s.calls} incendies`, `${s.have} autobombas bastan · ${s.calls} incendios`)}</div></div>
                         <span className={s.need > s.have ? styles.chip_bad : styles.chip_ok}>{s.need > s.have ? t("zu wenig", "too few") : "ok"}</span>
                     </div>
                 ))}
             </PrefSec>
-            <PrefInfo>{t(`Abdeckung = Luftlinie im gewählten Radius (${plan!.radius} m).`, `Coverage is straight-line distance within the selected radius (${plan!.radius} m).`)}</PrefInfo>
+            <PrefInfo>{t(`Abdeckung = Luftlinie im gewählten Radius (${plan!.radius} m).`, `Coverage is straight-line distance within the selected radius (${plan!.radius} m).`, `La couverture se mesure à vol d'oiseau dans le rayon choisi (${plan!.radius} m).`, `La cobertura es la distancia en línea recta dentro del radio elegido (${plan!.radius} m).`)}</PrefInfo>
         </>}
     </>);
 };
@@ -786,7 +877,7 @@ const DepotPlanTab = () => {
         <div className={`${styles.mapFull} ${styles.mapPlan}`}>
             <div className={styles.planMap}>
                 <canvas ref={canvas} width={MAP_W} height={MAP_H} className={styles.mapCanvas} />
-                {has && plan!.sites.map((s, i) => <Marker key={i} at={fit(s.x, s.z)} className={styles.mkNewSite} title={t(`Neue Wache ${i + 1}`, `New depot ${i + 1}`)} label={`N${i + 1}`} />)}
+                {has && plan!.sites.map((s, i) => <Marker key={i} at={fit(s.x, s.z)} className={styles.mkNewSite} title={t(`Neue Wache ${i + 1}`, `New depot ${i + 1}`, `Nouvelle base ${i + 1}`, `Nueva base ${i + 1}`)} label={`N${i + 1}`} />)}
             </div>
             {!has && <div className={styles.mapEmpty}><EmptyW title={t("Noch kein Plan", "No plan yet")}
                 text={t("Wähle ein Ziel. Die Fahrzeit wird aus Streckenlänge und Tempolimit berechnet, in echten Minuten.", "Pick a target. Drive time comes from route length and speed limit, in real minutes.")} /></div>}
@@ -798,7 +889,7 @@ const DepotPlanTab = () => {
                 <button className={`${styles.mapPill} ${newRoads ? styles.mapPillSolid : ""}`} onClick={() => setNewRoads(!newRoads)}>{t("Strassen bauen", "Build roads")}</button>
             </div>
             {has && <div className={styles.mapKey}>
-                <b>{t(`${plan!.before}% → ${plan!.after}% unter ${plan!.target} min`, `${plan!.before}% → ${plan!.after}% within ${plan!.target} min`)}</b>
+                <b>{t(`${plan!.before}% → ${plan!.after}% unter ${plan!.target} min`, `${plan!.before}% → ${plan!.after}% within ${plan!.target} min`, `${plan!.before} % → ${plan!.after} % en moins de ${plan!.target} min`, `${plan!.before} % → ${plan!.after} % en menos de ${plan!.target} min`)}</b>
                 <span><i className={styles.mkNewSite} />{t("neue Wache", "new depot")}</span>
                 <span>{t("Rotes X: wird abgerissen", "Red X: demolished")}</span>
                 <span>{t("Blau gestrichelt: neue Strasse", "Blue dashed: new road")}</span>
@@ -809,13 +900,13 @@ const DepotPlanTab = () => {
             {plan!.sites.map((s, i) => (
                 <div key={i} className={styles.pref}>
                     <div className={styles.prefText}><div className={styles.settingLabel}>N{i + 1} · {t("Neue Rettungswache", "New ambulance depot")}</div>
-                        <div className={styles.settingDesc}>{t(`${s.deletes.length / 2} Gebäude abreissen`, `demolish ${s.deletes.length / 2} buildings`)}{s.road.length === 4 && t(" · neue Strasse", " · new road")}</div></div>
+                        <div className={styles.settingDesc}>{t(`${s.deletes.length / 2} Gebäude abreissen`, `demolish ${s.deletes.length / 2} buildings`, `démolir ${s.deletes.length / 2} bâtiments`, `derribar ${s.deletes.length / 2} edificios`)}{s.road.length === 4 && t(" · neue Strasse", " · new road")}</div></div>
                     <button className={`${styles.sw} ${s.on ? styles.swOn : ""}`} onClick={() => trigger("realisticEMS", "depotPlanToggle", i)}><span /></button>
                 </div>
             ))}
         </PrefSec>}
         {has && plan!.sites.length > 0 && <button className={styles.crAdd} disabled={on.length === 0} onClick={() => trigger("realisticEMS", "depotPlanApply")}>
-            <NavIcon id="Plus" /><span>{t(`${on.length} Wachen bauen · ₡${(on.length * plan!.cost).toLocaleString()}`, `Build ${on.length} depots · ₡${(on.length * plan!.cost).toLocaleString()}`)}</span>
+            <NavIcon id="Plus" /><span>{t(`${on.length} Wachen bauen · ₡${(on.length * plan!.cost).toLocaleString()}`, `Build ${on.length} depots · ₡${(on.length * plan!.cost).toLocaleString()}`, `Construire ${on.length} bases · ₡${(on.length * plan!.cost).toLocaleString()}`, `Construir ${on.length} bases · ₡${(on.length * plan!.cost).toLocaleString()}`)}</span>
         </button>}
         {has && status && <PrefInfo>{t(status[0], status[1])}</PrefInfo>}
     </>);
@@ -833,28 +924,31 @@ const alerts = (s: State): Alert[] => {
         out.push({ sev: "high", title: t("Kritischer Einsatz", "Critical call"), text: `${v.code} ${v.reason} · ${v.callsign} ${statusText(v.status)}` });
     for (const h of s.hospitals) {
         const p = pct(h.used, h.beds);
-        if (!h.accepts) out.push({ sev: "high", title: t("Spital voll", "Hospital full"), text: t(`${h.name} nimmt niemanden mehr auf`, `${h.name} is no longer admitting`) });
-        else if (p >= 80) out.push({ sev: "medium", title: t("Bettenengpass", "Bed shortage"), text: `${h.name} · ${p}% ${t("belegt", "occupied")}` });
+        if (!h.accepts) out.push({ sev: "high", title: tp("Spital voll", "Hospital full", "Zellen voll", "Cells full"), text: tp(`${h.name} nimmt niemanden mehr auf`, `${h.name} is no longer admitting`, `${h.name} hat keine freie Zelle`, `${h.name} has no free cell`) });
+        else if (p >= 80) out.push({ sev: "medium", title: tp("Bettenengpass", "Bed shortage", "Zellenengpass", "Cell shortage"), text: `${h.name} · ${p}% ${t("belegt", "occupied")}` });
     }
     const freePct = pct(o.free, o.total);
-    if (o.total > 0 && freePct < 20) out.push({ sev: "high", title: t("Wenig freie RTW", "Few ambulances free"), text: t(`nur ${o.free} von ${o.total} frei`, `only ${o.free} of ${o.total} available`) });
-    else if (o.total > 0 && freePct < 40) out.push({ sev: "medium", title: t("Auslastung steigt", "Load rising"), text: t(`${o.free} von ${o.total} RTW frei`, `${o.free} of ${o.total} ambulances available`) });
+    if (o.total > 0 && freePct < 20) out.push({ sev: "high", title: tp("Wenig freie RTW", "Few ambulances free", "Wenig freie Streifen", "Few patrol cars free"), text: t(`nur ${o.free} von ${o.total} frei`, `only ${o.free} of ${o.total} available`, `seulement ${o.free} sur ${o.total} disponibles`, `solo ${o.free} de ${o.total} disponibles`) });
+    else if (o.total > 0 && freePct < 40) out.push({ sev: "medium", title: t("Auslastung steigt", "Load rising"), text: tp(`${o.free} von ${o.total} RTW frei`, `${o.free} of ${o.total} ambulances available`, `${o.free} von ${o.total} Streifen frei`, `${o.free} of ${o.total} patrol cars available`) });
     const resp = s.stats.response, late = resp.filter(x => x > HILFSFRIST).length;
     if (resp.length >= 5 && pct(late, resp.length) > 20)
-        out.push({ sev: "medium", title: t("Hilfsfrist verfehlt", "Response target missed"), text: t(`${late} von ${resp.length} Einsätzen über ${HILFSFRIST} min`, `${late} of ${resp.length} calls over ${HILFSFRIST} min`) });
-    if (!s.stations.some(st => st.kind === "rtw")) out.push({ sev: "low", title: t("Keine Rettungswache", "No ambulance depot"), text: t("Spitäler schicken ihre eigenen RTW", "Hospitals send their own ambulances") });
+        out.push({ sev: "medium", title: tp("Hilfsfrist verfehlt", "Response target missed", "Interventionszeit verfehlt", "Response target missed"), text: t(`${late} von ${resp.length} Einsätzen über ${HILFSFRIST} min`, `${late} of ${resp.length} calls over ${HILFSFRIST} min`, `${late} sur ${resp.length} interventions au-delà de ${HILFSFRIST} min`, `${late} de ${resp.length} avisos por encima de ${HILFSFRIST} min`) });
+    if (!POL && !s.stations.some(st => st.kind === "rtw")) out.push({ sev: "low", title: t("Keine Rettungswache", "No ambulance depot"), text: t("Spitäler schicken ihre eigenen RTW", "Hospitals send their own ambulances") });
+    if (POL && o.total === 0) out.push({ sev: "low", title: t("Keine Polizeiwache", "No police station"), text: t("Ohne Wache gibt es keine Streifen", "No station, no patrol cars") });
     return out;
 };
 
 type Unit = { callsign: string; status: string; station: string; destination?: string; id: number; ver: number; };
-interface Call { key: string; callNo: string; address: string; code: string; level: string; reason: string; destination: string; units: Unit[]; }
+interface Call { key: string; callNo: string; address: string; code: string; level: string; reason: string; destination: string; units: Unit[];
+    need?: string; phase?: string; clear?: number; changed?: boolean; } // POL details from the first car (PoliceBoard.cs)
 
 // Call id = patient entity index from DispatchUISystem; units without one (0) each stay their own row.
 const activeCalls = (s: State): Call[] => {
     const calls = new Map<string, Call>();
     for (const v of s.vehicles.filter(isActive)) {
         const key = v.call ? String(v.call) : v.callsign;
-        const c = calls.get(key) ?? { key, callNo: v.callNo, address: v.address, code: v.code, level: v.level, reason: v.reason, destination: v.destination, units: [] };
+        const c = calls.get(key) ?? { key, callNo: v.callNo, address: v.address, code: v.code, level: v.level, reason: v.reason, destination: v.destination, units: [],
+            need: v.units, phase: v.phase, clear: v.clear, changed: v.changed };
         if (!c.code && v.code) Object.assign(c, { code: v.code, level: v.level, reason: v.reason }); // NEF may carry no code
         if (!c.destination) c.destination = v.destination;
         if (!c.callNo) Object.assign(c, { callNo: v.callNo, address: v.address });
@@ -873,6 +967,8 @@ const activeCalls = (s: State): Call[] => {
 };
 
 const jumpTo = (v: { id: number; ver: number }) => trigger("realisticEMS", "jumpTo", v.id, v.ver);
+/** Title of a call without a code (AMB: patient transfer). */
+const noReason = () => tp("Krankentransport", "Patient transfer", "Polizeieinsatz", "Police call");
 
 // ---- Dashboard widgets: severity chart + wavy availability bars ----
 
@@ -971,26 +1067,26 @@ const WIDGETS: Record<string, WDef> = {
     response: { de: "Hilfsfrist", en: "Response target", icon: "Gauge", desc: ["Wie viele Einsätze in der Hilfsfrist erreicht werden", "How many calls reach the scene within the target time"],
         w: 3, h: 3, min: [2, 2], max: [6, 6], v: METER_V, render: (v, c) => {
             const k = kpis(c.s, c.win), on = k.resp.filter(x => x <= HILFSFRIST).length;
-            return <Meter v={v} p={k.inTime} c={c} series={bucket(k.hist.map(x => x && x.arrived ? pct(x.ok, x.arrived) : null))} sub={k.resp.length ? t(`${on} von ${k.resp.length} in ≤ ${HILFSFRIST} min`, `${on} of ${k.resp.length} within ${HILFSFRIST} min`) : t("noch kein Einsatz", "no call yet")} />;
+            return <Meter v={v} p={k.inTime} c={c} series={bucket(k.hist.map(x => x && x.arrived ? pct(x.ok, x.arrived) : null))} sub={k.resp.length ? t(`${on} von ${k.resp.length} in ≤ ${HILFSFRIST} min`, `${on} of ${k.resp.length} within ${HILFSFRIST} min`, `${on} sur ${k.resp.length} en ≤ ${HILFSFRIST} min`, `${on} de ${k.resp.length} en ≤ ${HILFSFRIST} min`) : t("noch kein Einsatz", "no call yet")} />;
         } },
     ambulances: { de: "Freie RTW", en: "Free ambulances", icon: "Resources", desc: ["Anteil der RTW, die gerade frei sind", "Share of ambulances that are free right now"],
         w: 3, h: 3, min: [2, 2], max: [6, 6], v: METER_V, render: (v, c) => {
             const o = c.s.overview, hist = kpis(c.s, c.win).hist;
             return <Meter v={v} p={pct(o.free, o.total)} c={c} series={bucket(hist.map(x => x && pct(x.total - x.onCall - x.returning, x.total)))}
-                sub={t(`${o.free} von ${o.total} frei`, `${o.free} of ${o.total} free`)} />;
+                sub={t(`${o.free} von ${o.total} frei`, `${o.free} of ${o.total} free`, `${o.free} sur ${o.total} libres`, `${o.free} de ${o.total} libres`)} />;
         } },
     beds: { de: "Freie Betten", en: "Available beds", icon: "Bed", desc: ["Freie Spitalbetten in der ganzen Stadt", "Free hospital beds across the city"],
         w: 3, h: 3, min: [2, 2], max: [6, 6], v: METER_V, render: (v, c) => {
             const o = c.s.overview, hist = kpis(c.s, c.win).hist, free = Math.max(0, o.bedsTotal - o.bedsUsed);
             return <Meter v={v} p={pct(free, o.bedsTotal)} c={c} series={bucket(hist.map(x => x && 100 - pct(x.bedsUsed, x.bedsTotal)))}
-                sub={t(`${free} von ${o.bedsTotal} Betten frei`, `${free} of ${o.bedsTotal} beds free`)} />;
+                sub={tp(`${free} von ${o.bedsTotal} Betten frei`, `${free} of ${o.bedsTotal} beds free`, `${free} von ${o.bedsTotal} Zellen frei`, `${free} of ${o.bedsTotal} cells free`)} />;
         } },
     stats: { de: "Kennzahlen", en: "Key numbers", icon: "Dashboard", desc: ["Laufende Einsätze, Alarmierungen und Spitzenlast", "Active calls, dispatches and peak load at a glance"],
         w: 4, h: 3, min: [2, 2], v: [["Kacheln", "Tiles"], ["Pillen", "Pills"], ["Liste", "List"]], render: (v, c) => {
             const k = kpis(c.s, c.win);
             const rows: [string, string | number, Tone, string][] = [
                 [t("Laufende Einsätze", "Active calls"), activeCalls(c.s).length, "Rose", "Dispatch"],
-                [t(`Alarmierungen ${winLabel(c.win)}`, `Dispatches ${winLabel(c.win)}`), k.callsWin, "Teal", "Resources"],
+                [t(`Alarmierungen ${winLabel(c.win)}`, `Dispatches ${winLabel(c.win)}`, `Engagements ${winLabel(c.win)}`, `Despachos ${winLabel(c.win)}`), k.callsWin, "Teal", "Resources"],
                 [t("Spitzenlast", "Peak load"), `${k.peakOnCall} / ${k.fleetMax}`, "Purple", "Gauge"]];
             if (v === 0) return <div className={styles.nTiles}>{rows.map(([l, x]) => <div key={l} className={styles.nTile}><span className={styles.nv}>{x}</span><span className={styles.lbl}>{l}</span></div>)}</div>;
             if (v === 1) return <div className={styles.pillCol}>{rows.map(([l, x, tone, ic]) => <PillTile key={l} tone={tone} icon={ic} label={l} value={x} />)}</div>;
@@ -999,16 +1095,17 @@ const WIDGETS: Record<string, WDef> = {
     severity: { de: "Einsätze nach Stufe", en: "Calls by severity", icon: "Statistics", desc: ["Wie sich die Einsätze auf die Stufen verteilen", "How calls split across the severity levels"],
         w: 3, h: 4, min: [2, 3], v: [["Säulen", "Columns"], ["Zeilen", "Rows"]], render: (v, c) => {
             const counts = kpis(c.s, c.win).levels, total = counts.reduce((n, x) => n + x, 0);
-            if (v === 1) return <div className={styles.mWrapTight}>{LEVELS.map((l, k) => <CountRow key={l} label={LEVEL_NAME[l]} n={pct(counts[k], total)} max={100} unit="%" cls={styles["lv" + l]} pip={styles["lv" + l]} />)}</div>;
+            if (v === 1) return <div className={styles.mWrapTight}>{LEVELS.map((l, k) => polHides(l) ? null : <CountRow key={l} label={levelName(l)} n={pct(counts[k], total)} max={100} unit="%" cls={styles["lv" + l]} pip={styles["lv" + l]} />)}</div>;
             return (
                 <div className={styles.sevChart}>
                     {[5, 4, 3, 2, 1, 0].map(k => {
                         const l = LEVELS[k], share = pct(counts[k], total);
+                        if (polHides(l)) return null;
                         return (
-                            <div key={l} className={styles.sevCol} title={`${LEVEL_NAME[l]}: ${counts[k]}`}>
+                            <div key={l} className={styles.sevCol} title={`${levelName(l)}: ${counts[k]}`}>
                                 <span className={styles.sevNum}>{share}%</span>
                                 <div className={styles.sevTrack}><div className={`${styles.sevBar} ${styles["lv" + l]}`} style={{ transform: `scaleY(${share / 100})` }} /></div>
-                                <span className={styles.sevLbl}>{l === "O" ? "Ω" : l}</span>
+                                <span className={styles.sevLbl}>{levelShort(l)}</span>
                             </div>
                         );
                     })}
@@ -1033,7 +1130,7 @@ const WIDGETS: Record<string, WDef> = {
                     {v === 0 ? cs.map(x => (
                         <div key={x.key} className={styles.cRow} onClick={() => c.open("calls", x.key)}>
                             {x.code ? <LevelBadge level={x.level} code={x.code} /> : <span className={styles.dim}>–</span>}
-                            <span className={styles.clip}>{x.reason || t("Krankentransport", "Patient transfer")}</span>
+                            <span className={styles.clip}>{x.reason || noReason()}</span>
                             <span className={styles.dim}>{x.units[0].callsign}</span>
                             <Status status={x.units[0].status} />
                         </div>
@@ -1059,7 +1156,7 @@ const WIDGETS: Record<string, WDef> = {
         } },
     hospitals: { de: "Spitäler", en: "Hospitals", icon: "Hospital", desc: ["Bettenlast und Aufnahme je Spital", "Bed load and admission status per hospital"],
         w: 3, h: 4, min: [2, 2], v: [["Zeilen", "Rows"], ["Karten", "Cards"]], render: (v, c) => {
-            if (c.s.hospitals.length === 0) return <EmptyW title={t("Kein Spital gebaut", "No hospital built")} text="" />;
+            if (c.s.hospitals.length === 0) return <EmptyW title={tp("Kein Spital gebaut", "No hospital built", "Keine Wache mit Zellen", "No station with cells")} text="" />;
             if (v === 1) return <div className={styles.hCards}>{c.s.hospitals.map(h => {
                 const p = pct(h.used, h.beds);
                 return <div key={h.name} className={styles.hCard} style={{ borderColor: hospColor(p) }}><span className={styles.nv}>{p}%</span><span className={`${styles.lbl} ${styles.clip}`}>{h.name}</span></div>;
@@ -1085,14 +1182,19 @@ const WIDGETS: Record<string, WDef> = {
             );
         } },
 };
+// POL renders the same widgets on the police snapshot; these titles change with it.
+const POL_TITLE: Record<string, [string, string]> = {
+    response: ["Interventionszeit", "Response target"], ambulances: ["Freie Streifen", "Free patrol cars"], beds: ["Freie Zellen", "Free cells"], hospitals: ["Zellen", "Cells"],
+};
+const wName = (id: string) => POL && POL_TITLE[id] ? t(...POL_TITLE[id]) : t(WIDGETS[id].de, WIDGETS[id].en);
 
 const DEFAULT_LAYOUT: Item[] = ([["response", 0, 0, 3, 3], ["severity", 0, 3, 3, 4], ["ambulances", 0, 7, 3, 3], ["map", 3, 0, 9, 10], ["stats", 0, 10, 4, 3], ["beds", 4, 10, 4, 3],
     ["trend", 8, 10, 4, 3], ["calls", 0, 13, 6, 4], ["alerts", 6, 13, 3, 4], ["hospitals", 9, 13, 3, 4]] as const)
     .map(([type, x, y, w, h], i) => ({ id: `${type}-${i}`, type, variant: 0, x, y, w, h }));
-const LAYOUT_KEY = "realisticEMS.dashLayout";
-const loadLayout = (): Item[] => {
+const LAYOUT_KEY: Record<App, string> = { amb: "realisticEMS.dashLayout", pol: "realisticEMS.dashLayout.pol" }; // one layout per app
+const loadLayout = (key: string): Item[] => {
     try {
-        const l = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "null");
+        const l = JSON.parse(localStorage.getItem(key) ?? "null");
         if (Array.isArray(l) && l.every((i: Item) => WIDGETS[i.type])) return l;
     } catch { /* ignore */ }
     return DEFAULT_LAYOUT;
@@ -1110,11 +1212,11 @@ const settle = (l: Item[], movedId?: string): Item[] => {
     return l.map(i => placed.find(p => p.id === i.id)!);
 };
 
-const useDash = () => {
-    const [layout, setLayout] = useState<Item[]>(loadLayout);
+const useDash = (app: App) => {
+    const [layout, setLayout] = useState<Item[]>(() => loadLayout(LAYOUT_KEY[app]));
     const [editing, setEditing] = useState(false);
     const [creator, setCreator] = useState(false);
-    const save = (l: Item[]) => { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)); } catch { /* ignore */ } };
+    const save = (l: Item[]) => { try { localStorage.setItem(LAYOUT_KEY[app], JSON.stringify(l)); } catch { /* ignore */ } };
     const put = (l: Item[]) => { setLayout(l); save(l); };
     const add = (type: string, variant: number) => {
         const d = WIDGETS[type];
@@ -1180,7 +1282,7 @@ const DashboardTab = ({ s, open, win, dash }: { s: State; go: (p: Page) => void;
                             style={{ left: `${g.x}rem`, top: `${g.y}rem`, width: `${g.w}rem`, height: `${g.h}rem` }}>
                             {head && <div className={styles.wgHead} onMouseDown={e => start(e, it, "move")}>
                                 <span className={styles.wgIcon}><NavIcon id={def.icon} /></span>
-                                {it.w > 2 && <h2>{t(def.de, def.en)}</h2>}
+                                {it.w > 2 && <h2>{wName(it.type)}</h2>}
                                 {dash.editing && <span className={styles.wgTools}>
                                     <button className={styles.wgBtn} onMouseDown={stop} onClick={() => cycle(it)}>◐ {t(...def.v[it.variant % def.v.length])}</button>
                                     <button className={styles.wgBtn} onMouseDown={stop} onClick={() => remove(it)} title={t("Entfernen", "Remove")}>✕</button>
@@ -1224,7 +1326,7 @@ const Creator = ({ dash, s, win }: { dash: Dash; s: State | null; win: Win }) =>
                     const w = WIDGETS[id], taken = !!w.single && dash.layout.some(x => x.type === id);
                     return (
                         <button key={id} className={`${styles.crTile} ${styles["crTone" + (i % 6)]}`} disabled={taken} onClick={() => { setK(id); setCur(0); setAll(false); }}>
-                            <NavIcon id={w.icon} /><b>{t(w.de, w.en)}</b><span>{taken ? t("Schon auf deinem Dashboard", "Already on your dashboard") : t(...w.desc)}</span>
+                            <NavIcon id={w.icon} /><b>{wName(id)}</b><span>{taken ? t("Schon auf deinem Dashboard", "Already on your dashboard") : t(...w.desc)}</span>
                         </button>
                     );
                 })}
@@ -1240,7 +1342,7 @@ const Creator = ({ dash, s, win }: { dash: Dash; s: State | null; win: Win }) =>
         <div className={styles.creator}>
             {back}
             <h2>{t("Stil wählen", "Choose a style")}</h2>
-            <p>{t(w.de, w.en)}</p>
+            <p>{wName(k)}</p>
             <div className={`${styles.carRow} ${all ? styles.carAll : ""}`}
                 onMouseDown={e => { swipe.current = e.clientX; }}
                 onMouseUp={e => { // drag sideways to move between styles
@@ -1254,9 +1356,9 @@ const Creator = ({ dash, s, win }: { dash: Dash; s: State | null; win: Win }) =>
                     <div key={i} className={`${styles.cItem} ${i === cur ? styles.cItemCur : Math.abs(i - cur) === 1 ? styles.cItemNear : ""}`} onClick={() => { if (!swiped.current) i === cur || all ? dash.add(k, i) : setCur(i); }}>
                         <div className={styles.cPrev}>
                             <div className={`${styles.pv} ${w.bleed ? styles.wgBleed : ""}`} style={{ width: `${bw}rem`, height: `${bh}rem` }}>
-                                {!w.bleed && <div className={styles.wgHead}><span className={styles.wgIcon}><NavIcon id={w.icon} /></span><h2>{t(w.de, w.en)}</h2></div>}
+                                {!w.bleed && <div className={styles.wgHead}><span className={styles.wgIcon}><NavIcon id={w.icon} /></span><h2>{wName(k)}</h2></div>}
                                 <div className={styles.wgBody}>
-                                    {w.bleed || !s ? <div className={styles.mapPrev}><NavIcon id={w.icon} /><b>{t(w.de, w.en)}</b></div>
+                                    {w.bleed || !s ? <div className={styles.mapPrev}><NavIcon id={w.icon} /><b>{wName(k)}</b></div>
                                         : w.render(i, { s, win, open: () => { /* preview */ }, it: { ...it, variant: i }, w: bw - 32, h: bh - 54 })}
                                 </div>
                             </div>
@@ -1335,7 +1437,7 @@ type UnitKind = "rtw" | "nef" | "police" | "fire";
 interface OpUnit { callsign: string; status: string; station: string; kind: UnitKind; code: string; level: string; reason: string; callNo: string; address: string; destination: string; units: string; call: number; id: number; ver: number; }
 const unitKey = (u: { id: number; ver: number }) => `${u.id}:${u.ver}`;
 const allUnits = (s: State): OpUnit[] => [
-    ...s.vehicles.map(v => ({ ...v, kind: (v.nef ? "nef" : "rtw") as UnitKind })),
+    ...s.vehicles.map(v => ({ ...v, kind: (POL ? "police" : v.nef ? "nef" : "rtw") as UnitKind })),
     ...s.police.map(p => ({ ...p, kind: "police" as UnitKind, code: p.code ?? "", level: p.level ?? "", reason: p.reason ?? "", destination: "", units: "" })),
     ...(s.fire ?? []).map(f => ({ ...f, kind: "fire" as UnitKind, code: f.code ?? "", level: f.level ?? "", reason: f.reason ?? "", destination: "", units: "" })),
 ];
@@ -1346,6 +1448,7 @@ const kindPrefix = (k: UnitKind) => k === "rtw" ? t("RTW", "AMB") : k === "nef" 
 // Icon disc colours: level for calls, status for units, free capacity for places (text colour second).
 const LEVEL_TONE: Record<string, [string, string]> = { E: ["#b3122b", "#fff"], D: ["#e8473e", "#fff"], C: ["#f08a24", "#14171a"], B: ["#e8c53a", "#14171a"], A: ["#4fae6a", "#14171a"], O: ["#8c949c", "#14171a"] };
 const STATUS_TONE: Record<string, [string, string]> = {
+    "verletzt": ["#b3122b", "#fff"],
     "frei": ["#4fae6a", "#14171a"], "alarmiert": ["#f08a24", "#14171a"], "Anfahrt": ["#f08a24", "#14171a"], "am Einsatzort": ["#e8473e", "#fff"],
     "Transport": ["#4a8fe0", "#fff"], "Rückfahrt": ["#8c949c", "#14171a"], "Streife": ["#8a7cf0", "#fff"],
 };
@@ -1359,14 +1462,15 @@ const OP_GROUPS: Record<OpK, [string, string][]> = {
     units: [["Im Einsatz", "On call"], ["Rückfahrt", "Returning"], ["Frei", "Free"]],
     places: [["Rettungsdienst", "EMS"], ["Polizei", "Police"], ["Feuerwehr", "Fire"], ["Spitäler", "Hospitals"]],
 };
+const opGroups = (k: OpK): [string, string][] => POL && k === "places" ? [["Rettungsdienst", "EMS"], ["Polizei", "Police"], ["Feuerwehr", "Fire"], ["Zellen", "Cells"]] : OP_GROUPS[k];
 const OP_TABS: [OpK, string, string][] = [["calls", "Einsätze", "Calls"], ["units", "Einheiten", "Units"], ["places", "Orte", "Places"]];
 interface OpItem { id: string; g: number; ic: ReactNode; t: string; s: string; }
 
 const opItems = (s: State, k: OpK): OpItem[] => {
     if (k === "calls") return activeCalls(s).map(c => ({
         id: c.key, g: c.level === "E" || c.level === "D" ? 0 : c.level === "C" || c.level === "B" ? 1 : 2,
-        ic: <Disc tone={LEVEL_TONE[c.level]}><b>{c.level === "O" ? "Ω" : c.level || "–"}</b></Disc>,
-        t: c.reason || t("Krankentransport", "Patient transfer"), s: [c.callNo, c.address].filter(x => x).join(" · "),
+        ic: <Disc tone={LEVEL_TONE[c.level]}><b>{levelShort(c.level)}</b></Disc>,
+        t: c.reason || noReason(), s: [c.callNo, c.address].filter(x => x).join(" · "),
     }));
     if (k === "units") return allUnits(s).map(u => ({
         id: unitKey(u), g: isActive(u) ? 0 : u.status === "Rückfahrt" ? 1 : 2,
@@ -1377,18 +1481,18 @@ const opItems = (s: State, k: OpK): OpItem[] => {
         ...s.stations.map(st => ({
             id: `st:${st.kind}:${st.id}`, g: ["EMS", "Police", "Fire"].indexOf(KIND_GROUP[st.kind]),
             ic: <Disc tone={capTone(pct(st.free, st.total), false)}><NavIcon id={KIND_ICON[st.kind]} /></Disc>,
-            t: st.name, s: t(`${st.free} von ${st.total} verfügbar · ${KIND_NAME[st.kind][0]}`, `${st.free} of ${st.total} available · ${KIND_NAME[st.kind][1]}`),
+            t: st.name, s: t(`${st.free} von ${st.total} verfügbar · ${KIND_NAME[st.kind][0]}`, `${st.free} of ${st.total} available · ${KIND_NAME[st.kind][1]}`, `${st.free} sur ${st.total} disponibles · ${t(...KIND_NAME[st.kind])}`, `${st.free} de ${st.total} disponibles · ${t(...KIND_NAME[st.kind])}`),
         })),
         ...s.hospitals.map(h => ({
-            id: `ho:${h.id}`, g: 3, ic: <Disc tone={capTone(100 - pct(h.used, h.beds), !h.accepts)}><NavIcon id="Hospital" /></Disc>,
-            t: h.name, s: t(`${h.used} von ${h.beds} Betten belegt`, `${h.used} of ${h.beds} beds used`),
+            id: `ho:${h.id}`, g: 3, ic: <Disc tone={capTone(100 - pct(h.used, h.beds), !h.accepts)}><NavIcon id={POL ? "Shield" : "Hospital"} /></Disc>,
+            t: h.name, s: tp(`${h.used} von ${h.beds} Betten belegt`, `${h.used} of ${h.beds} beds used`, `${h.used} von ${h.beds} Zellen belegt`, `${h.used} of ${h.beds} cells used`),
         })),
     ];
 };
 
 const OpLegend = ({ k }: { k: OpK }) => (
     <div className={styles.opLegend}>
-        {k === "calls" ? LEVELS.map(l => <span key={l}><i style={{ backgroundColor: LEVEL_TONE[l][0] }} />{LEVEL_NAME[l]}</span>)
+        {k === "calls" ? LEVELS.filter(l => !polHides(l)).map(l => <span key={l}><i style={{ backgroundColor: LEVEL_TONE[l][0] }} />{levelName(l)}</span>)
             : k === "units" ? ["Anfahrt", "am Einsatzort", "Transport", "Rückfahrt", "frei", "Streife"].map(st => <span key={st}><i style={{ backgroundColor: STATUS_TONE[st][0] }} />{statusText(st)}</span>)
             : ([["#4fae6a", "viel frei", "plenty free"], ["#f08a24", "wird knapp", "getting full"], ["#e8473e", "nichts frei / voll", "none free / full"]] as const).map(([c, de, en]) => <span key={c}><i style={{ backgroundColor: c }} />{t(de, en)}</span>)}
     </div>
@@ -1417,7 +1521,7 @@ const OperationsPage = ({ s, op, setOp }: { s: State; op: OpSel; setOp: (o: OpSe
         {items.length === 0
             ? <div className={styles.emptyBox}><EmptyW title={query ? t("Nichts gefunden", "Nothing found") : op.k === "calls" ? t("Keine laufenden Einsätze", "No active calls") : t("Hier ist nichts", "Nothing here")}
                 text={query ? t("Versuch ein anderes Wort", "Try a different word") : t("Neue Einsätze erscheinen hier", "New calls show up here as they come in")} /></div>
-            : OP_GROUPS[op.k].map(([de, en], g) => {
+            : opGroups(op.k).map(([de, en], g) => {
                 const gi = items.filter(i => i.g === g);
                 return gi.length === 0 ? null : (
                     <div key={g} className={styles.sxGroup}>
@@ -1446,12 +1550,15 @@ const OperationsPage = ({ s, op, setOp }: { s: State; op: OpSel; setOp: (o: OpSe
     if (selId && op.k === "calls") {
         const c = activeCalls(s).find(x => x.key === selId);
         if (c) right = <>
-            <h1 className={styles.sxTitle}>{c.reason || t("Krankentransport", "Patient transfer")}</h1>
+            <h1 className={styles.sxTitle}>{c.reason || noReason()}</h1>
             <PrefSec head={t("Einsatz", "Call")}>
                 <ValRow l={t("Einsatz-Nr.", "Call number")}>{c.callNo || <Dim />}</ValRow>
-                <ValRow l={t("Priorität", "Priority")}>{c.code ? <><LevelBadge level={c.level} code={c.code} /> {LEVEL_NAME[c.level]}</> : <Dim />}</ValRow>
+                <ValRow l={t("Priorität", "Priority")}>{c.code ? <><LevelBadge level={c.level} code={c.code} /> {levelName(c.level)}</> : <Dim />}</ValRow>
                 <ValRow l={t("Adresse", "Address")}>{c.address || <Dim />}</ValRow>
-                {c.destination ? destRow(c.destination, t("Spital", "Hospital")) : <ValRow l={t("Ziel", "Destination")}><Dim /></ValRow>}
+                {POL && c.phase && <ValRow l={t("Lage", "Situation")}>{c.phase}</ValRow>}
+                {POL && c.need && <ValRow l={t("Benötigte Mittel", "Units needed")}>{c.need}</ValRow>}
+                {POL && c.changed && <ValRow l={t("Hinweis", "Note")}>{t("Priorität auf der Anfahrt geändert", "Priority changed on the way")}</ValRow>}
+                {c.destination ? destRow(c.destination, t("Spital", "Hospital")) : !POL && <ValRow l={t("Ziel", "Destination")}><Dim /></ValRow>}
             </PrefSec>
             <PrefSec head={`${t("Einheiten", "Units")} · ${c.units.length}`}>
                 {c.units.map(u => <LinkRow key={unitKey(u)} title={u.callsign} sub={u.station} right={<Status status={u.status} />} onClick={() => open("units", unitKey(u))} />)}
@@ -1465,13 +1572,13 @@ const OperationsPage = ({ s, op, setOp }: { s: State; op: OpSel; setOp: (o: OpSe
                 <h1 className={styles.sxTitle}><span className={styles.tName}>{u.callsign}</span></h1>
                 <PrefSec head={t("Einheit", "Unit")}>
                     <ValRow l={t("Funkrufname", "Call sign")}><PenEdit text={u.callsign} onSave={v => rename(u, v)} /></ValRow>
-                    <ValRow l="Status"><Status status={u.status} /></ValRow>
+                    <ValRow l={t("Status", "Status")}><Status status={u.status} /></ValRow>
                     <ValRow l={t("Typ", "Type")}>{t(...KIND_NAME[u.kind])}</ValRow>
                     {st ? <LinkRow title={u.station} sub={t("Wache", "Depot")} onClick={() => open("places", `st:${st.kind}:${st.id}`)} /> : <ValRow l={t("Wache", "Depot")}>{u.station}</ValRow>}
                     <LinkRow title={t("Im Spiel zeigen", "Show in game")} sub={t("Kamera folgt dem Fahrzeug", "The camera follows the vehicle")} onClick={() => jumpTo(u)} />
                 </PrefSec>
                 <PrefSec head={t("Auftrag", "Assignment")}>
-                    {call ? <LinkRow title={call.reason || t("Krankentransport", "Patient transfer")} sub={[call.callNo, call.address].filter(x => x).join(" · ")}
+                    {call ? <LinkRow title={call.reason || noReason()} sub={[call.callNo, call.address].filter(x => x).join(" · ")}
                         right={call.code ? <LevelBadge level={call.level} code={call.code} /> : undefined} onClick={() => open("calls", call.key)} />
                         : <ValRow l={t("Aktueller Einsatz", "Current call")}><span className={styles.dim}>{t("Keiner · verfügbar", "None · available")}</span></ValRow>}
                     {u.units && <ValRow l={t("Benötigte Mittel", "Units needed")}>{u.units}</ValRow>}
@@ -1487,7 +1594,7 @@ const OperationsPage = ({ s, op, setOp }: { s: State; op: OpSel; setOp: (o: OpSe
             right = <>
                 <h1 className={styles.sxTitle}><PenEdit big text={st.name} max={28} onSave={v => rename(st, v)} /></h1>
                 <PrefSec head={`${t("Verfügbarkeit", "Availability")} · ${t(...KIND_NAME[st.kind])}`}>
-                    <OpCard p={p} color={availColor(p)} label={t(`frei · ${KIND_NAME[st.kind][0]}`, `free · ${KIND_NAME[st.kind][1]}`)}
+                    <OpCard p={p} color={availColor(p)} label={t(`frei · ${KIND_NAME[st.kind][0]}`, `free · ${KIND_NAME[st.kind][1]}`, `libre · ${t(...KIND_NAME[st.kind])}`, `libre · ${t(...KIND_NAME[st.kind])}`)}
                         tiles={[[st.free, t("Verfügbar", "Available")], [st.onCall, t("Im Einsatz", "On call")], [st.total, t("Gesamt", "Total")]]} />
                 </PrefSec>
                 <PrefSec head={t("Kennung", "Identity")}>
@@ -1525,14 +1632,14 @@ const OperationsPage = ({ s, op, setOp }: { s: State; op: OpSel; setOp: (o: OpSe
             const p = pct(h.used, h.beds), inc = units.filter(u => u.destination === h.name);
             right = <>
                 <h1 className={styles.sxTitle}><PenEdit big text={h.name} max={28} onSave={v => rename(h, v)} /></h1>
-                <PrefSec head={t("Betten", "Beds")}>
+                <PrefSec head={tp("Betten", "Beds", "Zellen", "Cells")}>
                     <OpCard p={p} color={hospColor(p)} label={h.accepts ? t("nimmt auf", "admitting") : t("voll", "full")}
                         tiles={[[h.used, t("Belegt", "Used")], [Math.max(0, h.beds - h.used), t("Frei", "Free")], [h.beds, t("Gesamt", "Total")]]} />
                 </PrefSec>
-                <PrefSec head={`${t("Ankommende Patienten", "Incoming patients")} · ${inc.length}`}>
+                {!POL && <PrefSec head={`${t("Ankommende Patienten", "Incoming patients")} · ${inc.length}`}>
                     {inc.length === 0 ? <ValRow l={t("Patienten", "Patients")}><span className={styles.dim}>{t("Keiner unterwegs", "None on the way")}</span></ValRow>
                         : inc.map(u => <LinkRow key={unitKey(u)} title={u.callsign} sub={u.reason} right={<Status status={u.status} />} onClick={() => open("units", unitKey(u))} />)}
-                </PrefSec>
+                </PrefSec>}
             </>;
         }
     }
@@ -1559,7 +1666,7 @@ const SX_SECTIONS: Record<Exclude<SxKey, "Debug" | "Naming">, [string, string, s
     Doctor: [["Notarzt", "Doctor unit", ["EnableNef", "NefPerHospital", "NefMaxWaitMinutes"]], ["Versorgung", "Treatment", ["OnSceneMinutes"]]],
     Driving: [["Parken", "Parking", ["ParkOnSidewalk", "ParkAtCrossing"]],
         ["Verkehr", "Traffic", ["PushBlockers", "EmergencyLaneChange", "ClearRedLight", "ClearRedLightMaxCars", "EmergencyCorridor", "OncomingOvertake", "CarsPullIntoParking", "SirenOnlyWhenNeeded"]]],
-    Display: [["Erscheinungsbild", "Appearance", ["ShowUnitNames"]]],
+    Display: [["Sprache", "Language", ["Language"]], ["Erscheinungsbild", "Appearance", ["ShowUnitNames"]]],
 };
 
 // Accent palettes live in ems-panel.module.scss (.t_<id>); purple is the preview's default. `color` = swatch.
@@ -1573,6 +1680,8 @@ const THEMES = [
 ] as const;
 type ThemeId = typeof THEMES[number]["id"];
 
+// Setting.Language (ModLanguage in I18n.cs), by index; 0 = follow the game.
+const LANG_NAMES = ["Game", "English", "Deutsch", "Français", "Español"];
 const SettingRow = ({ it }: { it: SettingItem }) => {
     const { translate } = useLocalization();
     const set = (v: number) => trigger("realisticEMS", "setSetting", it.name, v);
@@ -1580,7 +1689,9 @@ const SettingRow = ({ it }: { it: SettingItem }) => {
     return (
         <div className={styles.pref}>
             <div className={styles.prefText}><div className={styles.settingLabel}>{translate(it.label) ?? it.name}</div>{desc && <div className={styles.settingDesc}>{desc}</div>}</div>
-            {it.bool ? <button className={`${styles.sw} ${it.value ? styles.swOn : ""}`} onClick={() => set(it.value ? 0 : 1)}><span /></button>
+            {it.name === "Language" ? <span className={styles.seg}>{LANG_NAMES.map((n, i) =>
+                <button key={n} className={`${styles.segBtn} ${it.value === i ? styles.segOn : ""}`} onClick={() => set(i)}>{i ? n : t("Spiel", "Game")}</button>)}</span>
+                : it.bool ? <button className={`${styles.sw} ${it.value ? styles.swOn : ""}`} onClick={() => set(it.value ? 0 : 1)}><span /></button>
                 : <span className={styles.stepper}>
                     <button className={styles.stepBtn} onClick={() => set(it.value - it.step)} disabled={it.value <= it.min}>−</button>
                     <span className={styles.stepValue}>{it.value}</span>
@@ -1774,13 +1885,16 @@ const SettingsPage = ({ cat, go, debug, dark, setDark, theme, setTheme }: {
 
 // ---- Shell: top bar (title, time window, dashboard edit, cog), floating dock ----
 
-type Page = "Dashboard" | "Operations" | "Karte" | "Brandschutz" | "Rettungsplanung" | "Statistik" | SxKey;
+type Page = "Home" | "Dashboard" | "Operations" | "Karte" | "Brandschutz" | "Rettungsplanung" | "Statistik" | "Streifen" | SxKey;
 const NAV: { de: string; en: string; icon: string; items: { id: Page; de: string; en: string }[] }[] = [
     { de: "Übersicht", en: "Dashboard", icon: "Dashboard", items: [{ id: "Dashboard", de: "Übersicht", en: "Dashboard" }] },
     { de: "Einsatzlage", en: "Operations", icon: "Calls", items: [{ id: "Operations", de: "Einsatzlage", en: "Operations" }] },
     { de: "Karte", en: "Map", icon: "Map", items: [{ id: "Karte", de: "Karte", en: "Map" }] }, // fire cover ("Brandschutz", PlanTab) and depot planner ("Rettungsplanung", DepotPlanTab) hidden for this release: re-add their items here to show the switcher again
     { de: "Statistik", en: "Statistics", icon: "Statistics", items: [{ id: "Statistik", de: "Statistik", en: "Statistics" }] },
 ];
+// POL only: patrol routes page (RoutesTab).
+const NAV_POL = [...NAV, { de: "Streifen", en: "Routes", icon: "Shield", items: [{ id: "Streifen" as Page, de: "Streifen", en: "Routes" }] }];
+const nav = () => (POL ? NAV_POL : NAV);
 const isSx = (p: Page): p is SxKey => (SX_KEYS as readonly string[]).includes(p);
 
 // Google Material Icons (filled, 24 grid), Apache License 2.0, https://github.com/google/material-design-icons
@@ -1807,6 +1921,7 @@ const ICONS: Record<string, string> = {
     Pen: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
     Plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
     Back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+    Home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
     Prev: "M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z",
     Next: "M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z",
     Reset: "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18z",
@@ -1822,12 +1937,55 @@ const NavIcon = ({ id }: { id: string }) => (
 // Slot widths of the two dock pills; the sliding indicators move by whole slots.
 const GROUP_W = 190, SUB_W = 136;
 
+// ---- Tablet home screen: one icon per app; settings are global (same page from every app) ----
+
+const APPS: { id: App | "fire"; label: string; de: string; en: string; icon: string; color: string }[] = [
+    { id: "amb", label: "AMB", de: "Rettungsdienst", en: "Ambulance", icon: "Hospital", color: "#1f8a70" },
+    // police overhaul off for now (Mod.PoliceOverhaul):     { id: "pol", label: "POL", de: "Polizei", en: "Police", icon: "Shield", color: "#2f5fb3" },
+    { id: "fire", label: "FIRE", de: "Feuerwehr", en: "Fire brigade", icon: "Fire", color: "#c8372d" },
+];
+
+const Home = ({ open, settings, badges }: { open: (a: App) => void; settings: () => void; badges: Record<App, number> }) => (
+    <div className={styles.home}>
+        <div className={styles.homeHead}>
+            <h1>{t("Leitstelle", "Dispatch")}</h1>
+            <span className={styles.note}>{t("Wähle eine App", "Choose an app")}</span>
+        </div>
+        <div className={styles.homeGrid}>
+            {APPS.map(a => {
+                const soon = a.id === "fire", n = soon ? 0 : badges[a.id as App];
+                return (
+                    <button key={a.id} className={`${styles.appTile} ${soon ? styles.appSoon : ""}`} disabled={soon}
+                        title={soon ? t("Feuerwehr kommt bald", "Fire brigade is coming soon") : t(a.de, a.en)} onClick={() => !soon && open(a.id as App)}>
+                        <span className={styles.appIcon} style={{ backgroundColor: a.color }}>
+                            <NavIcon id={a.icon} />
+                            {n > 0 && <span className={styles.appBadge}>{n}</span>}
+                        </span>
+                        <b>{a.label}</b>
+                        <small>{t(a.de, a.en)}</small>
+                        {soon && <span className={styles.appChip}>{t("Demnächst", "Coming soon")}</span>}
+                    </button>
+                );
+            })}
+            <button className={styles.appTile} title={t("Einstellungen für alle Apps", "Settings for all apps")} onClick={settings}>
+                <span className={`${styles.appIcon} ${styles.appIconSettings}`}><NavIcon id="Cog" /></span>
+                <b>{t("Einstellungen", "Settings")}</b>
+                <small>{t("Für alle Apps", "For all apps")}</small>
+            </button>
+        </div>
+    </div>
+);
+
 export const EmsPanel = () => {
     const open = useValue(open$);
-    const s = useValue(state$);
+    const ambState = useValue(state$), polState = useValue(polState$);
     const debug = useValue(debug$);
-    const [page, setPageRaw] = useState<Page>("Dashboard");
-    const [prev, setPrev] = useState<Page>("Dashboard"); // back button target (last page outside the settings)
+    const [app, setApp] = useState<App>("amb");
+    POL = app === "pol";
+    const s = POL ? polState : ambState;
+    const [page, setPageRaw] = useState<Page>("Home");
+    const [prev, setPrev] = useState<Page>("Home"); // back button target (last page outside the settings)
+    const lastPage = useRef<Record<App, Page>>({ amb: "Dashboard", pol: "Dashboard" }); // each app reopens where it was left
     const [lastSx, setLastSx] = useState<SxKey>("Dispatch");
     const [searching, setSearching] = useState(false);
     const [dark, setDarkState] = useState(() => { try { return localStorage.getItem("realisticEMS.dark") === "1"; } catch { return false; } });
@@ -1837,43 +1995,57 @@ export const EmsPanel = () => {
     const [win, setWin] = useState<Win>(24);
     const [q, setQ] = useState("");
     const [op, setOp] = useState<OpSel>({ k: "calls", sel: { calls: null, units: null, places: null } });
-    const dash = useDash();
+    const dashAmb = useDash("amb"), dashPol = useDash("pol"), dash = POL ? dashPol : dashAmb;
     const planSeq = useValue(firePlan$)?.seq ?? 0;
-    const setPage = (p: Page) => { if (isSx(p)) setLastSx(p); else setPrev(p); setPageRaw(p); };
-    useEffect(() => { if (planSeq > 0) setPage("Brandschutz"); }, [planSeq]); // "Plan fire cover" button
+    const setPage = (p: Page) => {
+        if (isSx(p)) setLastSx(p);
+        else { setPrev(p); if (p !== "Home") lastPage.current[app] = p; }
+        setPageRaw(p);
+    };
+    const openApp = (a: App) => {
+        trigger("realisticEMS", "setApp", a); // C# builds the police snapshot only while POL shows
+        setApp(a); setOp({ k: "calls", sel: { calls: null, units: null, places: null } }); setSearching(false); setQ("");
+        setPrev(lastPage.current[a]); setPageRaw(lastPage.current[a]);
+    };
+    const goHome = () => { trigger("realisticEMS", "setApp", "home"); setSearching(false); setQ(""); setPage("Home"); };
+    useEffect(() => { if (planSeq > 0) { setApp("amb"); setPageRaw("Brandschutz"); } }, [planSeq]); // "Plan fire cover" button
     useLang();
     if (!open) return null;
     if (!debug && page === "Debug") setPageRaw("Dispatch");
     const active = s ? s.vehicles.filter(isActive).length : 0;
-    const sx = isSx(page);
+    const sx = isSx(page), home = page === "Home";
+    const docked = !home && !(sx && prev === "Home"); // settings opened from the home screen belong to no app
     const openOp = (k: OpK, id: string) => { setOp({ k, sel: { ...op.sel, [k]: id } }); setPage("Operations"); };
     const query = q.trim().replace(/^#/, "").toLowerCase();
     const hits = s && query ? activeCalls(s).filter(c => c.key.includes(query) || c.callNo.toLowerCase().includes(query) || c.address.toLowerCase().includes(query) || c.reason.toLowerCase().includes(query) || c.code.toLowerCase().includes(query)
         || c.units.some(u => u.callsign.toLowerCase().includes(query))).slice(0, 5) : [];
     const pick = (c: Call) => { openOp("calls", c.key); setSearching(false); setQ(""); };
-    const gi = NAV.findIndex(g => g.items.some(i => i.id === page)), group = gi >= 0 ? NAV[gi] : null;
+    const gi = nav().findIndex(g => g.items.some(i => i.id === page)), group = gi >= 0 ? nav()[gi] : null;
     const si = group ? Math.max(0, group.items.findIndex(i => i.id === page)) : 0;
     const current = group?.items.find(i => i.id === page);
     const showTitle = !!current && page !== "Dashboard" && page !== "Operations";
     const showWin = page === "Dashboard" || page === "Statistik";
-    const fit = sx || page === "Operations" || page === "Karte"; // these fill the content area and scroll inside
+    const fit = sx || home || page === "Operations" || page === "Karte"; // these fill the content area and scroll inside
     const view = (
-        <div key={page} className={`${styles.page} ${fit ? styles.pageFit : ""}`}>
-            {sx ? <SettingsPage cat={page as SxKey} go={setPage} debug={debug} dark={dark} setDark={toggleDark} theme={theme} setTheme={setTheme} />
+        <div key={home ? page : `${app}/${page}`} className={`${styles.page} ${fit ? styles.pageFit : ""}`}>
+            {home ? <Home open={openApp} settings={() => setPage(lastSx)}
+                badges={{ amb: ambState ? activeCalls(ambState).length : 0, pol: polState ? activeCalls(polState).length : 0 }} />
+                : sx ? <SettingsPage cat={page as SxKey} go={setPage} debug={debug} dark={dark} setDark={toggleDark} theme={theme} setTheme={setTheme} />
                 : !s ? <Empty>{t("Warte auf Daten aus der Simulation …", "Waiting for simulation data …")}</Empty>
                 : page === "Dashboard" ? <DashboardTab s={s} go={setPage} open={openOp} win={win} dash={dash} />
                 : page === "Statistik" ? <LageTab s={s} win={win} />
                 : page === "Operations" ? <OperationsPage s={s} op={op} setOp={setOp} />
                 : page === "Karte" ? <KarteTab s={s} />
+                : page === "Streifen" ? <RoutesTab s={s} />
                 : page === "Brandschutz" ? <PlanTab />
                 : <KarteTab s={s} />} {/* DepotPlanTab disabled; stale "Rettungsplanung" page falls back to the map */}
         </div>
     );
     return (
-        <Panel draggable initialPosition={{ x: 0.5, y: 0.5 }} className={styles.panel} header={t("Leitstelle", "Dispatch")} onClose={toggle}>
+        <Panel draggable initialPosition={{ x: 0.5, y: 0.5 }} className={styles.panel} header={t("Leitstelle", "Dispatch") + (home || sx ? "" : POL ? " · POL" : " · AMB")} onClose={toggle}>
             <div className={`${styles.shell} ${dark ? styles.dark : ""} ${styles["t_" + theme] ?? ""}`}>
                 <div className={styles.main}>
-                    <div className={`${styles.topRow} ${sx ? styles.topRowBack : ""}`}>
+                    {!home && <div className={`${styles.topRow} ${sx ? styles.topRowBack : ""}`}>
                         {sx && <button className={styles.backBtn} title={t("Zurück", "Back")} onClick={() => setPage(prev)}><NavIcon id="Back" /></button>}
                         <div key={page} className={styles.pageHead}>
                             <div className={styles.titleRow}>
@@ -1888,7 +2060,7 @@ export const EmsPanel = () => {
                                     </div>
                                 )}
                             </div>
-                            {showTitle && <span className={styles.note}>{t("Einsätze und Rettungsmittel in Echtzeit", "Calls and units in real time")}</span>}
+                            {showTitle && <span className={styles.note}>{tp("Einsätze und Rettungsmittel in Echtzeit", "Calls and units in real time", "Einsätze und Streifen in Echtzeit", "Calls and patrol cars in real time")}</span>}
                         </div>
                         <div className={styles.topRight}>
                             {page === "Dashboard" && s && <DashTools dash={dash} />}
@@ -1908,28 +2080,29 @@ export const EmsPanel = () => {
                                 </div>
                             </div>
                         )}
-                    </div>
-                    {fit && s || sx
+                    </div>}
+                    {fit && s || sx || home
                         ? <div className={styles.content}>{view}</div>
                         : <Scrollable className={styles.content} vertical>
                             {view}
                             <div style={{ height: "150rem" }} />
                         </Scrollable>}
                 </div>
-                <div className={styles.dockFade} />
-                <nav className={styles.dock}>
+                {docked && <div className={styles.dockFade} />}
+                {docked && <nav className={styles.dock}>
                     {searching && query && (
                         <div className={styles.results}>
-                            {hits.length === 0 ? <div className={styles.hitEmpty}>{t(`Kein laufender Einsatz für „${q.trim()}“`, `No active call matches “${q.trim()}”`)}</div> : hits.map(c => (
+                            {hits.length === 0 ? <div className={styles.hitEmpty}>{t(`Kein laufender Einsatz für „${q.trim()}“`, `No active call matches “${q.trim()}”`, `Aucune intervention en cours ne correspond à « ${q.trim()} »`, `Ningún aviso activo coincide con «${q.trim()}»`)}</div> : hits.map(c => (
                                 <button key={c.key} className={styles.hit} onClick={() => pick(c)}>
                                     {c.code ? <LevelBadge level={c.level} code={c.code} /> : <span className={styles.dim}>–</span>}
-                                    <span>{c.callNo && <b>{c.callNo} · </b>}{c.reason || t("Krankentransport", "Patient transfer")}{c.address && <span className={styles.dim}> · {c.address}</span>}</span>
+                                    <span>{c.callNo && <b>{c.callNo} · </b>}{c.reason || noReason()}{c.address && <span className={styles.dim}> · {c.address}</span>}</span>
                                     <span className={styles.dim}>{c.units.map(u => u.callsign).join(", ")}</span>
                                 </button>
                             ))}
                         </div>
                     )}
                     <div className={styles.dockRow}>
+                        <button className={`${styles.searchBtn} ${styles.homeBtn}`} title={t("Startseite", "Home")} onClick={goHome}><NavIcon id="Home" /></button>
                         {searching ? (
                             <div className={styles.searchPill}>
                                 <NavIcon id="Search" />
@@ -1939,7 +2112,7 @@ export const EmsPanel = () => {
                         ) : (
                             <div className={styles.groupPill}>
                                 <div className={styles.groupInd} style={{ opacity: gi < 0 ? 0 : 1, width: `${GROUP_W - 16}rem`, transform: `translateX(${Math.max(0, gi) * GROUP_W}rem)` }} />
-                                {NAV.map((g, i) => (
+                                {nav().map((g, i) => (
                                     <button key={g.en} className={`${styles.groupBtn} ${i === gi ? styles.groupBtnOn : ""}`} style={{ width: `${GROUP_W}rem` }}
                                         onClick={() => (i !== gi || page !== g.items[0].id && !g.items.some(x => x.id === page)) && setPage(g.items[0].id)}>
                                         {i === gi && <NavIcon id={g.icon} />}
@@ -1953,7 +2126,7 @@ export const EmsPanel = () => {
                             <NavIcon id={searching ? "Close" : "Search"} />
                         </button>
                     </div>
-                </nav>
+                </nav>}
                 {dash.creator && page === "Dashboard" && <Creator dash={dash} s={s} win={win} />}
             </div>
         </Panel>

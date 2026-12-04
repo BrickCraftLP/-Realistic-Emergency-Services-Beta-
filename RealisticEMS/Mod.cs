@@ -1,4 +1,4 @@
-﻿using Colossal.IO.AssetDatabase;
+using Colossal.IO.AssetDatabase;
 using Game;
 using Game.Modding;
 using Game.SceneFlow;
@@ -8,22 +8,29 @@ namespace RealisticEMS
 {
     public class Mod : IMod
     {
+        /// <summary>Police and crime overhaul (dispatch, patrol routes, police posts, crime types, POL app). Off until it is ready.</summary>
+        public const bool PoliceOverhaul = false;
+
         public static Setting Setting;
 
         /// <summary>Shown in the "what's new" screen; keep in sync with ModVersion in Properties/PublishConfiguration.xml and the newest entry in UI/src/mods/news.tsx.</summary>
-        public const string Version = "26.0.4b";
+        public const string Version = "26.0.5b";
 
-        /// <summary>German texts when the game runs in German, English otherwise.</summary>
-        public static bool German => GameManager.instance?.localizationManager?.activeLocaleId?.StartsWith("de") == true;
-        public static string T(string de, string en) => German ? de : en;
+        /// <summary>"de", "en", "fr" or "es": Setting.Language, else the game language (English for languages the mod has no texts for).</summary>
+        public static string Lang => I18n.LangFor(GameManager.instance?.localizationManager?.activeLocaleId);
+        public static bool German => Lang == "de";
+        /// <summary>German or English text; French/Spanish looked up by the English text (I18n).</summary>
+        public static string T(string de, string en) => I18n.Tr(Lang, de, en);
+        /// <summary>For texts with values in them, which the dictionaries cannot hold.</summary>
+        public static string T(string de, string en, string fr, string es) { var l = Lang; return l == "de" ? de : l == "fr" ? fr : l == "es" ? es : en; }
 
         public void OnLoad(UpdateSystem updateSystem)
         {
             Setting = new Setting(this);
             Setting.RegisterKeyBindings();
             Setting.RegisterInOptionsUI();
-            GameManager.instance.localizationManager.AddSource("en-US", new Locale(Setting, false));
-            GameManager.instance.localizationManager.AddSource("de-DE", new Locale(Setting, true));
+            foreach (var id in new[] { "en-US", "de-DE", "fr-FR", "es-ES" })
+                GameManager.instance.localizationManager.AddSource(id, new Locale(Setting, id));
             // No default object: CS2 then writes every option, not only the ones that differ from the defaults
             // (a diff-only file loses unchanged choices whenever a default changes in a later version).
             AssetDatabase.global.LoadSettings(nameof(RealisticEMS), Setting);
@@ -50,12 +57,23 @@ namespace RealisticEMS
             // SirenOnlyWhenNeeded: hide CarFlags.Emergency from the effect check only, never from the simulation.
             updateSystem.UpdateBefore<SirenMuteSystem, Game.Effects.EffectControlSystem>(SystemUpdatePhase.PreCulling);
             updateSystem.UpdateAfter<SirenRestoreSystem, Game.Effects.EffectControlSystem>(SystemUpdatePhase.PreCulling);
-            updateSystem.UpdateAt<NefLetteringSystem>(SystemUpdatePhase.Rendering); // after PreCulling interpolation, else the plates trail a frame behind
+            // TODO NefLetteringSystem.cs is missing (never committed): re-enable its UpdateAt (Rendering) once it is added.
+            // NefPrefabSystem must stay: saves with NEFs crash natively on load without the prefab.
             updateSystem.UpdateBefore<NefPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             updateSystem.UpdateAfter<NefDispatchSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<OnSceneCareSystem, NefDispatchSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<HelicopterSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation); // holds handover ambulances before vanilla unloads at the field
             updateSystem.UpdateAfter<ResponderDispatchSystem, PoliceCarAISystem>(SystemUpdatePhase.GameSimulation); // re-sets lights after vanilla ResetPath
+            if (PoliceOverhaul)
+            {
+            updateSystem.UpdateBefore<PoliceDispatchSystem, PoliceEmergencyDispatchSystem>(SystemUpdatePhase.GameSimulation); // claims police calls before vanilla picks a car
+            updateSystem.UpdateAfter<PoliceLightsSystem, PoliceCarAISystem>(SystemUpdatePhase.GameSimulation); // P4 without blue lights, after vanilla sets them
+            updateSystem.UpdateBefore<PatrolRouteSystem, PoliceCarAISystem>(SystemUpdatePhase.GameSimulation); // next waypoint before vanilla sends the car home
+            updateSystem.UpdateAfter<CrimePressureSystem, CrimeAccumulationSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAt<PatrolRouteToolSystem>(SystemUpdatePhase.ToolUpdate);
+            updateSystem.UpdateAt<PatrolOverlaySystem>(SystemUpdatePhase.ToolUpdate); // like SpotEditorSystem's overlay
+            updateSystem.UpdateAt<PatrolToolUISystem>(SystemUpdatePhase.UIUpdate);
+            }
             updateSystem.UpdateAfter<CrewHoldSystem, OnSceneCareSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<FireAlarmSystem, ResponderDispatchSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<HighwayCrashSystem, ResponderDispatchSystem>(SystemUpdatePhase.GameSimulation);
@@ -80,11 +98,23 @@ namespace RealisticEMS
             // FirePlanSystem.SelfCheck(); // TODO see above
             // Must add the prefab before PrefabInitializeSystem runs that frame, else it is never LateInitialized (no toolbar group).
             updateSystem.UpdateBefore<DepotPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
+            if (PoliceOverhaul) updateSystem.UpdateBefore<PatrolLinePrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             updateSystem.UpdateBefore<AmbulanceStationPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
+            if (PoliceOverhaul)
+            {
+            updateSystem.UpdateBefore<PolicePostPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
+            updateSystem.UpdateAt<PolicePostSystem>(SystemUpdatePhase.GameSimulation);
+            PolicePostPrefabSystem.SelfCheck();
+            PatrolRoutes.SelfCheck();
+            CrimePressureSystem.SelfCheck();
+            CrimeTypes.SelfCheck();
+            }
             SceneSpots.SelfCheck();
             Log.SelfCheck();
             Guard.SelfCheck();
+            DispatchUISystem.SelfCheck();
             LogExport.SelfCheck();
+            I18n.SelfCheck();
             Log.Info($"loaded version={Version} log_level={Log.MaxLevel}");
         }
 

@@ -6,7 +6,7 @@
 // (own path sampler), listeners on the root only, no localStorage.
 import { useEffect, useRef } from "react";
 import { bindValue, trigger, useValue } from "cs2/api";
-import { useLocalization } from "cs2/l10n";
+import { useLang } from "./i18n";
 import "./intro.scss";
 
 const intro$ = bindValue<boolean>("realisticEMS", "intro", false);
@@ -15,10 +15,10 @@ const settings$ = bindValue<{ name: string; bool: boolean; value: number }[]>("r
 export const EmsIntro = () => {
     const open = useValue(intro$);
     const settings = useValue(settings$);
-    const de = useLocalization().translate("RealisticEMS.Lang") === "de";
+    const lang = useLang();
     const ref = useRef<HTMLDivElement>(null);
     const ready = open && settings.length > 0; // start from the current settings, not the defaults
-    useEffect(() => (ready && ref.current ? mount(ref.current, de ? "de" : "en", settings) : undefined), [ready]);
+    useEffect(() => (ready && ref.current ? mount(ref.current, lang, settings) : undefined), [ready]);
     let dark = false; // follows the main panel's dark-mode toggle
     try { dark = localStorage.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
     return open ? <div className={"ems-intro" + (dark ? " dark" : "")} ref={ref} /> : null;
@@ -107,13 +107,60 @@ const T = {
    {t:"Krankenhausbetten",s:"Wie viele Betten haben Krankenhäuser im Vergleich zum Standard?"},
    {t:"Volle Krankenhäuser",s:"Soll der Rettungswagen volle Krankenhäuser überspringen?"},
    {t:"Krankenhäuser außerhalb",s:"Dürfen Rettungswagen und Hubschrauber Patienten in Krankenhäuser der Nachbarstädte bringen?"},
-   {t:"Gespeichert",s:""}]}
+   {t:"Gespeichert",s:""}]},
+ fr:{back:"Retour",next:"Suivant",done:"Terminer",close:"Fermer",skip:"Passer",
+  mix:{Realistic:"Réaliste",Balanced:"Équilibré",Dramatic:"Dramatique"},
+  tags:["Vanilla","Realistic EMS"],bld:["Hôpital","Base"],nefTags:["Ambulance seule","Avec médecin urgentiste"],
+  steps:[
+   {t:"Realistic EMS",s:""},
+   {t:"Bienvenue dans Realistic EMS",s:""},
+   {t:"Régulation",s:"Qui envoie l'ambulance, et quelle est la gravité des interventions ?"},
+   {t:"Casernes",s:"Les casernes de pompiers doivent-elles aussi abriter des ambulances ? La plus proche intervient, pratique à la campagne."},
+   {t:"Aide extérieure",s:"Les ambulances des villes voisines peuvent-elles intervenir dans votre ville ?"},
+   {t:"Volume d'appels",s:"Combien d'appels d'urgence voulez-vous ?"},
+   {t:"Gravité des appels",s:"Quelle est la gravité de vos urgences ? Choisissez un mélange."},
+   {t:"Médecin urgentiste",s:"Les hôpitaux doivent-ils aussi envoyer un véhicule médecin ? (expérimental)"},
+   {t:"Temps sur place",s:"Combien de temps l'équipage soigne-t-il le patient ?"},
+   {t:"Stationnement",s:"Où l'ambulance se gare-t-elle pendant les soins ?"},
+   {t:"Couloir de secours",s:"Les voitures forment-elles un couloir pour les véhicules d'urgence ?"},
+   {t:"Voie opposée",s:"Les véhicules d'urgence peuvent-ils doubler la file par la voie opposée ?"},
+   {t:"Changement de voie",s:"Les véhicules d'urgence peuvent-ils passer sur une voie libre ?"},
+   {t:"Feux rouges",s:"Les voitures devant peuvent-elles griller le feu rouge pour libérer le passage ?"},
+   {t:"Sirène",s:"Quand les véhicules d'urgence doivent-ils utiliser la sirène ?"},
+   {t:"Lits d'hôpital",s:"Combien de lits les hôpitaux ont-ils par rapport au jeu de base ?"},
+   {t:"Hôpitaux pleins",s:"Les ambulances doivent-elles éviter les hôpitaux pleins ?"},
+   {t:"Hôpitaux extérieurs",s:"Les ambulances et hélicoptères peuvent-ils amener des patients dans les hôpitaux des villes voisines ?"},
+   {t:"Enregistré",s:""}]},
+ es:{back:"Atrás",next:"Siguiente",done:"Terminar",close:"Cerrar",skip:"Saltar",
+  mix:{Realistic:"Realista",Balanced:"Equilibrado",Dramatic:"Dramático"},
+  tags:["Vanilla","Realistic EMS"],bld:["Hospital","Base"],nefTags:["Solo ambulancia","Con médico de urgencias"],
+  steps:[
+   {t:"Realistic EMS",s:""},
+   {t:"Bienvenido a Realistic EMS",s:""},
+   {t:"Despacho",s:"¿Quién envía la ambulancia y cómo de graves son los avisos?"},
+   {t:"Parques de bomberos",s:"¿Deben los parques de bomberos tener también ambulancias? Sale la más cercana, útil en zonas rurales."},
+   {t:"Ayuda externa",s:"¿Pueden las ambulancias de ciudades vecinas atender avisos en tu ciudad?"},
+   {t:"Volumen de avisos",s:"¿Cuántas llamadas de emergencia quieres?"},
+   {t:"Gravedad de los avisos",s:"¿Cómo de graves son tus emergencias? Elige una mezcla."},
+   {t:"Médico de urgencias",s:"¿Deben los hospitales enviar también un vehículo médico? (experimental)"},
+   {t:"Tiempo en el lugar",s:"¿Cuánto tiempo atiende la dotación al paciente?"},
+   {t:"Aparcamiento",s:"¿Dónde aparca la ambulancia durante la atención?"},
+   {t:"Corredor de emergencia",s:"¿Forman los coches un corredor para los vehículos de emergencia?"},
+   {t:"Carril contrario",s:"¿Pueden los vehículos de emergencia adelantar la cola por el carril contrario?"},
+   {t:"Cambio de carril",s:"¿Pueden los vehículos de emergencia pasar a un carril libre?"},
+   {t:"Semáforos en rojo",s:"¿Pueden los coches de delante saltarse el rojo para abrir paso?"},
+   {t:"Sirena",s:"¿Cuándo deben usar la sirena los vehículos de emergencia?"},
+   {t:"Camas de hospital",s:"¿Cuántas camas tienen los hospitales en comparación con el juego base?"},
+   {t:"Hospitales llenos",s:"¿Deben las ambulancias saltarse los hospitales llenos?"},
+   {t:"Hospitales externos",s:"¿Pueden las ambulancias y helicópteros llevar pacientes a hospitales de ciudades vecinas?"},
+   {t:"Guardado",s:""}]}
 };
 
 root.innerHTML = `<div class="card"><div class="top"><div class="head"><h2 id="h"></h2><p class="sub" id="sub"></p></div><div class="corner"><button id="skip"></button></div></div>`
     + `<div class="stage" id="stage"></div><div class="lower"><div class="body" id="body"></div><div class="nav"><button id="back"></button><button id="next" class="go"></button><span></span></div><div class="dots" id="dots"></div></div></div>`;
 
 const N = 18;
+const LANGS = [["en","English"],["de","Deutsch"],["fr","Français"],["es","Español"]]; // index + 1 = ModLanguage (I18n.cs)
 const $ = s => root.querySelector(s);
 const sq=(w,h,k)=>{const x=w/2,y=h/2;return `M${-x+k} ${-y}H${x-k}C${x} ${-y} ${x} ${-y} ${x} ${-y+k}V${y-k}C${x} ${y} ${x} ${y} ${x-k} ${y}H${-x+k}C${-x} ${y} ${-x} ${y} ${-x} ${y-k}V${-y+k}C${-x} ${-y} ${-x} ${-y} ${-x+k} ${-y}Z`};
 const CARS=[[100,100],[100,204],[100,308],[200,100],[200,204],[200,308]];
@@ -168,8 +215,8 @@ const dscene=(veh,bld)=>SV(`<rect width="300" height="500" fill="#2a3a30"/><rect
 const dstage=()=>[0,1].map(m=>`<div class="panel">${dscene(AMB,building(m))}</div>`).join("");
 
 // ---- Fire stations: only fire engines leave (vanilla) vs. the fire station also sends an ambulance (StationFleetSystem).
-const FIRE_TXT={en:["Fire engines only","Also ambulances"],de:["Nur Löschfahrzeuge","Auch Rettungswagen"]};
-const FIRE_BLD={en:"Fire station",de:"Feuerwache"};
+const FIRE_TXT={en:["Fire engines only","Also ambulances"],de:["Nur Löschfahrzeuge","Auch Rettungswagen"],fr:["Engins incendie seulement","Aussi des ambulances"],es:["Solo autobombas","También ambulancias"]};
+const FIRE_BLD={en:"Fire station",de:"Feuerwache",fr:"Caserne",es:"Bomberos"};
 const ENGINE=AMB.replace('fill="#e87333"','fill="#d32f2f"').replace('class="cross" fill="#fff"','class="cross" fill="none"');
 const fireHouse=()=>`<path d="${sq(200,130,30)}" transform="translate(150 75)" fill="#ecd3ce"/><path d="${sq(64,34,10)}" transform="translate(100 123)" fill="#14202e"/><path d="M62 30H238" stroke="#d32f2f" stroke-width="6" stroke-linecap="round"/><text x="150" y="86" text-anchor="middle" font-size="20" font-weight="700" fill="#1b2a44">${FIRE_BLD[lang]}</text>`;
 // Right panel: engine and ambulance leave one behind the other, each in a .v group with its own route copy for rig().
@@ -188,7 +235,7 @@ function initDispatch(svg){
 
 // ---- Call volume: 3 stacked panels, call markers pop up and ping. Few keeps 1/4, Balanced 1/2, Many all vanilla calls (CallVolumeSystem).
 const CALL_N=[4,9,18];
-const CALL_TXT={en:["Few calls","Balanced","Many calls"],de:["Wenige Einsätze","Ausgewogen","Viele Einsätze"]};
+const CALL_TXT={en:["Few calls","Balanced","Many calls"],de:["Wenige Einsätze","Ausgewogen","Viele Einsätze"],fr:["Peu d'appels","Équilibré","Beaucoup d'appels"],es:["Pocos avisos","Equilibrado","Muchos avisos"]};
 const callPos=i=>[((i*.61803)%1)*90+5,((i*.3247+.17)%1)*70+15];
 const cstage=()=>CALL_N.map((n,m)=>`<div class="panel mixp"><div class="mname">${CALL_TXT[lang][m]}</div><div class="calls">${
   Array.from({length:n},(_,i)=>{const [x,y]=callPos(i);return `<i class="call" style="left:${x}%;top:${y}%;animation-delay:${(.8+i*.08).toFixed(2)}s"><b style="animation-delay:${(1.2+i*.23).toFixed(2)}s"></b></i>`}).join("")}</div></div>`).join("");
@@ -239,7 +286,7 @@ function initNef(svg,m){
 }
 
 // ---- On-scene time: 0 / 30 / 60 game minutes, shown as 0 / 2.5 / 5 s of care.
-const SCN_TXT={en:["Vanilla: drives straight on","30 min on scene","60 min on scene"],de:["Standard: fährt direkt weiter","30 Min. vor Ort","60 Min. vor Ort"]};
+const SCN_TXT={en:["Vanilla: drives straight on","30 min on scene","60 min on scene"],de:["Standard: fährt direkt weiter","30 Min. vor Ort","60 Min. vor Ort"],fr:["Vanilla : repart aussitôt","30 min sur place","60 min sur place"],es:["Vanilla: sigue directamente","30 min en el lugar","60 min en el lugar"]};
 const SDUR=[0,2.5,5];
 const sceneSvg=()=>SV(`<rect width="620" height="155" fill="#808080"/><rect y="25" width="620" height="80" fill="#262626"/><path d="M0 65H620" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="M-160 82H900" fill="none"/>${DEFS}<g class="fade"><circle cx="330" cy="130" r="7" fill="#ffd166"/><circle class="ring" cx="330" cy="130" r="14" fill="none" stroke="#4ade80" stroke-width="4" transform="rotate(-90 330 130)"/>${AMB}</g>`,"0 0 620 155");
 const sstage=()=>PANELS(3,SCN_TXT[lang],sceneSvg);
@@ -254,7 +301,7 @@ function initScene(svg,m){
 }
 
 // ---- Parking: on the road (blocks the lane) vs on the pavement.
-const PARK_TXT={en:["Parks on the road","Parks on the pavement"],de:["Parkt auf der Straße","Parkt auf dem Gehweg"]};
+const PARK_TXT={en:["Parks on the road","Parks on the pavement"],de:["Parkt auf der Straße","Parkt auf dem Gehweg"],fr:["Se gare sur la route","Se gare sur le trottoir"],es:["Aparca en la calzada","Aparca en la acera"]};
 const PARK_ROUTE=["M170 760V250","M170 760V640C170 500 235 520 235 390V250"];
 const parkSvg=m=>SV(`<rect width="300" height="500" fill="#808080"/><rect x="20" width="180" height="500" fill="#262626"/><path d="M110 0V500" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="${PARK_ROUTE[m]}" fill="none"/>${DEFS}<g class="fade"><path class="car" d="${sq(70,44,14)}" fill="#8a94a6"/>${AMB}</g>`);
 const pstage=()=>PANELS(2,PARK_TXT[lang],parkSvg);
@@ -268,7 +315,7 @@ function initPark(svg,m){
 }
 
 // ---- Lane change: a blocker in the ambulance's lane, the neighbouring lane is free.
-const LANE_TXT={en:["Stuck behind the blocker","Switches to the free lane"],de:["Steckt hinter dem Hindernis","Wechselt auf die freie Spur"]};
+const LANE_TXT={en:["Stuck behind the blocker","Switches to the free lane"],de:["Steckt hinter dem Hindernis","Wechselt auf die freie Spur"],fr:["Bloquée derrière l'obstacle","Passe sur la voie libre"],es:["Atascada tras el obstáculo","Pasa al carril libre"]};
 const LANE_ROUTE=["M100 760V300","M100 760V600C100 470 200 490 200 340V-250"];
 const laneSvg=m=>SV(`<rect width="300" height="500" fill="#808080"/><rect x="50" width="200" height="500" fill="#262626"/><path d="M150 0V500" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="${LANE_ROUTE[m]}" fill="none"/>${DEFS}<g class="fade"><path class="blk" d="${sq(70,44,14)}" fill="#8a94a6"/>${AMB}</g>`);
 const lstage=()=>PANELS(2,LANE_TXT[lang],laneSvg);
@@ -279,7 +326,7 @@ function initLane(svg,m){
 }
 
 // ---- Red light: cars at the stop line in front of the ambulance. Mod: they drive through the red to clear the way.
-const RED_TXT={en:["Waits at the red light","Cars clear the way"],de:["Wartet an der roten Ampel","Autos machen Platz"]};
+const RED_TXT={en:["Waits at the red light","Cars clear the way"],de:["Wartet an der roten Ampel","Autos machen Platz"],fr:["Attend au feu rouge","Les voitures libèrent le passage"],es:["Espera en el semáforo en rojo","Los coches abren paso"]};
 const redSvg=()=>SV(`<rect width="300" height="500" fill="#2a3a30"/><rect x="69" width="162" height="500" fill="#808080"/><rect y="49" width="300" height="162" fill="#808080"/><rect x="115" width="70" height="500" fill="#262626"/><rect y="95" width="300" height="70" fill="#262626"/><path d="M0 130H115M185 130H300" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path d="M115 220H185" stroke="#e8e8e8" stroke-width="4"/><path d="${sq(16,40,6)}" transform="translate(208 195)" fill="#14202e"/><circle cx="208" cy="185" r="5" fill="#ff4d4d"/><path class="geo" d="M150 700V-250" fill="none"/>${DEFS}<g class="fade"><path class="c1" d="${sq(70,44,14)}" fill="#8a94a6"/><path class="c2" d="${sq(70,44,14)}" fill="#a3acba"/>${AMB}</g>`);
 const rstage=()=>PANELS(2,RED_TXT[lang],redSvg);
 function initRed(svg,m){
@@ -292,7 +339,7 @@ function initRed(svg,m){
 }
 
 // ---- Oncoming lane: mod overtakes the queue on the oncoming lane while oncoming cars pull to the kerb.
-const ONC_TXT={en:["Stuck in the queue","Overtakes on the oncoming lane"],de:["Steckt in der Schlange","Überholt auf der Gegenfahrbahn"]};
+const ONC_TXT={en:["Stuck in the queue","Overtakes on the oncoming lane"],de:["Steckt in der Schlange","Überholt auf der Gegenfahrbahn"],fr:["Bloquée dans la file","Double par la voie opposée"],es:["Atascada en la cola","Adelanta por el carril contrario"]};
 const ONC_ROUTE=["M205 1000V350","M205 1000V700C205 560 114 580 114 420V60C114 -60 205 -40 205 -200V-400"];
 const oncSvg=m=>SV(`<rect width="300" height="500" fill="#808080"/><rect x="40" width="220" height="500" fill="#262626"/><path d="M150 0V500" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="${ONC_ROUTE[m]}" fill="none"/>${DEFS}<g class="fade">${[0,1,2].map(()=>`<path class="q" d="${sq(70,44,14)}" fill="#8a94a6"/>`).join("")}<path class="o1" d="${sq(70,44,14)}" fill="#a3acba"/><path class="o2" d="${sq(70,44,14)}" fill="#6f7a8d"/>${AMB}</g>`);
 const onstage=()=>PANELS(2,ONC_TXT[lang],oncSvg);
@@ -311,7 +358,9 @@ function initOnc(svg,m){
 // Left: siren the whole way. Right: only in the jam, on the oncoming lane and at the red light.
 const SIR_TXT={
   en:{tags:["Siren always on","Siren only when needed"],on:"Siren on",off:"Siren off",jam:"Siren: traffic jam",onc:"Siren: oncoming",red:"Siren: red light"},
-  de:{tags:["Sirene immer an","Sirene nur bei Bedarf"],on:"Sirene an",off:"Sirene aus",jam:"Sirene: Stau",onc:"Sirene: Gegenverkehr",red:"Sirene: rote Ampel"}};
+  de:{tags:["Sirene immer an","Sirene nur bei Bedarf"],on:"Sirene an",off:"Sirene aus",jam:"Sirene: Stau",onc:"Sirene: Gegenverkehr",red:"Sirene: rote Ampel"},
+  fr:{tags:["Sirène toujours","Sirène si besoin"],on:"Sirène allumée",off:"Sirène éteinte",jam:"Sirène : bouchon",onc:"Sirène : voie opposée",red:"Sirène : feu rouge"},
+  es:{tags:["Sirena siempre","Sirena solo si hace falta"],on:"Sirena encendida",off:"Sirena apagada",jam:"Sirena: atasco",onc:"Sirena: carril contrario",red:"Sirena: semáforo en rojo"}};
 const SIR_ROUTE="M205 700V520C205 420 124 430 124 330V40C124 -60 205 -50 205 -150V-350";
 const SIR_ZONES=[[520,330,"jam"],[330,160,"onc"],[160,30,"red"]];
 const SIR_HEAD=560, SIR_END=-130;
@@ -358,7 +407,7 @@ function initSiren(svg,m){
 // ---- Bed capacity: 5 %, 10 % or a custom value (slider 5-50 %). 10 bed icons on a compressed scale.
 const BED_V=[5,10,"custom"];
 let bedCustom=S.BedCapacityPercent!==5&&S.BedCapacityPercent!==10, BED_CUSTOM=bedCustom?Math.max(5,Math.min(50,S.BedCapacityPercent)):25;
-const BED_TXT={en:["5 %","10 %","Custom"],de:["5 %","10 %","Eigener Wert"]};
+const BED_TXT={en:["5 %","10 %","Custom"],de:["5 %","10 %","Eigener Wert"],fr:["5 %","10 %","Personnalisé"],es:["5 %","10 %","Personalizado"]};
 const BED_PTS=[[0,0],[5,2],[10,4],[50,10]];
 const bedsOn=v=>{const k=BED_PTS.findIndex(p=>p[0]>=v),[x0,y0]=BED_PTS[k-1]||BED_PTS[0],[x1,y1]=BED_PTS[k];return Math.round(y0+(y1-y0)*(v-x0)/(x1-x0||1))};
 const bedIcons=(v,anim)=>Array.from({length:10},(_,i)=>i<bedsOn(v)?`<i class="bed on" style="${anim?`animation-delay:${(.8+i*.07).toFixed(2)}s`:"animation:none"}"><b></b></i>`:`<i class="bed"></i>`).join("");
@@ -373,8 +422,8 @@ const bedSet=(v,el)=>{
 const bedAt=(el,x)=>{const r=el.getBoundingClientRect();return 5+clamp((x-r.left)/r.width)*45};
 
 // ---- Full hospitals: vanilla drives to the full one, the mod skips it.
-const FULL_TXT={en:["Sent to full hospitals too","Skips full hospitals"],de:["Auch zu vollen Häusern","Überspringt volle Häuser"]};
-const FULL_LBL={en:["FULL","FREE"],de:["VOLL","FREI"]};
+const FULL_TXT={en:["Sent to full hospitals too","Skips full hospitals"],de:["Auch zu vollen Häusern","Überspringt volle Häuser"],fr:["Va aussi aux hôpitaux pleins","Évite les hôpitaux pleins"],es:["Va también a hospitales llenos","Se salta los hospitales llenos"]};
+const FULL_LBL={en:["FULL","FREE"],de:["VOLL","FREI"],fr:["PLEIN","LIBRE"],es:["LLENO","LIBRE"]};
 const HOSP_ROUTE=["M150 760V470C150 340 85 360 85 235","M150 760V470C150 340 215 360 215 235"];
 const hosp=(cx,full)=>`<path d="${sq(110,130,24)}" transform="translate(${cx} 145)" fill="#e6edf5"/><path d="${sq(40,24,8)}" transform="translate(${cx} 198)" fill="#14202e"/><path d="M${cx} 92v20M${cx-10} 102h20" stroke="#4db2ff" stroke-width="6" stroke-linecap="round"/><text x="${cx}" y="152" text-anchor="middle" font-size="22" font-weight="700" fill="${full?"#d33":"#16a34a"}">${FULL_LBL[lang][full?0:1]}</text>`;
 const hospSvg=m=>SV(`<rect width="300" height="500" fill="#2a3a30"/><rect x="40" y="220" width="220" height="45" fill="#262626"/><rect x="115" y="265" width="70" height="235" fill="#262626"/><path class="geo" d="${HOSP_ROUTE[m]}" fill="none"/>${DEFS}${hosp(85,true)}${hosp(215,false)}<g class="fade">${AMB}</g><g class="mk" opacity="0" transform="translate(${m?215:85} 66)"><circle r="18" fill="#14202e"/>${m?`<path d="M-9 1l6 7 12-14" fill="none" stroke="#4ade80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`:`<path d="M-8 -8l16 16M8 -8l-16 16" stroke="#ff4d4d" stroke-width="5" stroke-linecap="round"/>`}</g>`);
@@ -389,8 +438,8 @@ function initHosp(svg,m){
 }
 
 // ---- Outside EMS + outside hospitals (prototype/outside.js) ----
-const OUT_TXT={en:["City services only","Neighbours can help"],de:["Nur eigene Dienste","Nachbarn helfen mit"]};
-const OUT_LIM={en:"CITY LIMIT",de:"STADTGRENZE"};
+const OUT_TXT={en:["City services only","Neighbours can help"],de:["Nur eigene Dienste","Nachbarn helfen mit"],fr:["Services de la ville seulement","Les voisins aident"],es:["Solo servicios propios","Los vecinos ayudan"]};
+const OUT_LIM={en:"CITY LIMIT",de:"STADTGRENZE",fr:"LIMITE DE VILLE",es:"LÍMITE MUNICIPAL"};
 const limTag=y=>`<rect x="24" y="${y}" width="${OUT_LIM[lang].length*7+14}" height="22" rx="6" fill="#14202e"/><text x="31" y="${y+15}" font-size="11" font-weight="700" font-family="system-ui,sans-serif" fill="#ffe14d">${OUT_LIM[lang]}</text>`; // svg is cropped ~20 units per side ("slice"), keep content in x 24..276
 const OUT_ROUTE=["M200 800V300","M100 -260V200"]; // city ambulance northbound from the bottom, neighbour southbound from the top
 const outAmb=()=>AMB.replace('fill="#e87333"','fill="#f2efe6"').replace('class="cross" fill="#fff"','class="cross" fill="#e53935"'); // other livery
@@ -413,9 +462,9 @@ function initOut(svg,m){
 
 // ---- Outside hospitals (Setting.OutsideHospitals, not in Setting.cs yet). The patient is picked up near the city limit.
 // Left: ambulance and helicopter head back to the far city hospital (off the bottom). Right: both use the hospital just across the limit.
-const OH_TXT={en:["City hospitals only","Nearest hospital, any city"],de:["Nur eigene Krankenhäuser","Nächstes Krankenhaus, egal wo"]};
-const OH_BLD={en:"Hospital",de:"Krankenhaus"};
-const OH_SIGN={en:"City hospital  12 km",de:"Stadtkrankenhaus  12 km"};
+const OH_TXT={en:["City hospitals only","Nearest hospital, any city"],de:["Nur eigene Krankenhäuser","Nächstes Krankenhaus, egal wo"],fr:["Hôpitaux de la ville seulement","Hôpital le plus proche, où qu'il soit"],es:["Solo hospitales propios","Hospital más cercano, esté donde esté"]};
+const OH_BLD={en:"Hospital",de:"Krankenhaus",fr:"Hôpital",es:"Hospital"};
+const OH_SIGN={en:"City hospital  12 km",de:"Stadtkrankenhaus  12 km",fr:"Hôpital  12 km",es:"Hospital  12 km"};
 const OH_ROUTE=["M135 300V900","M165 330V150"]; // left: southbound off the panel, right: northbound into the door
 const OH_HELI=[[235,330],[235,700],[205,60]]; // start, left end, right end (helipad on the roof)
 const heli=`<g class="heli"><path d="M-2 10h4v30h-4z" fill="#e0b400"/><path d="M-9 36h18" stroke="#222" stroke-width="3"/>`
@@ -495,7 +544,7 @@ function render(){
   top.classList.toggle("welcome",step<2||step===N);top.classList.toggle("big",step===0||step===N);
   heading(t.steps[step].t);$("#sub").textContent=t.steps[step].s;
   let h="";
-  if(step===0) h=`<div class="langs">${[["en","English"],["de","Deutsch"]].map(([l,nm])=>`<button class="lbox ${lang===l?"on":""}" data-l="${l}"${fresh?"":' style="animation:none"'}>${nm}</button>`).join("")}</div>`;
+  if(step===0) h=`<div class="langs">${LANGS.map(([l,nm])=>`<button class="lbox ${lang===l?"on":""}" data-l="${l}"${fresh?"":' style="animation:none"'}>${nm}</button>`).join("")}</div>`;
   else if(step===N) h=`<div class="done"><svg viewBox="0 0 120 120" width="150" height="150"><circle class="ring" cx="60" cy="60" r="45" fill="none" stroke="#4ade80" stroke-width="7" stroke-linecap="round" transform="rotate(-90 60 60)"/><path class="tick" d="M38 62l15 15 30-34" fill="none" stroke="#4ade80" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`;
   $("#body").innerHTML=h;
   $("#back").textContent=t.back;$("#back").style.visibility=step&&step<N?"visible":"hidden";
@@ -514,7 +563,7 @@ root.addEventListener("click",e=>{
   if(pn&&PG[step]){const g=PG[step],v=g.vals[panels().indexOf(pn)];g.set?g.set(v):S[g.key]=v;syncSel();return}
   const b=up(e.target,el=>el.tagName.toLowerCase()==="button"); if(!b) return;
   const l=b.getAttribute("data-l");
-  if(l){lang=l;render();}
+  if(l){lang=l;render();trigger("realisticEMS","setSetting","Language",LANGS.findIndex(x=>x[0]===l)+1);}
   else if(b.id==="back"){step--;render();}
   else if(b.id==="next"){if(step===N)return close();if(step<N-1)step++;else{saveSettings();step=N}render();}
   else if(b.id==="skip")close();

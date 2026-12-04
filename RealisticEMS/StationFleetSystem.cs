@@ -99,8 +99,9 @@ namespace RealisticEMS
             m_Stations = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.ReadWrite<ServiceDispatch>(),
                 ComponentType.ReadOnly<PrefabRef>(), ComponentType.Exclude<Patient>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Beds = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.ReadOnly<StationCaps>(), ComponentType.Exclude<Deleted>());
+            // StationCaps optional: stations without a slider value are still capped while a crew is injured (PoliceInjured).
             m_Police = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.ReadWrite<ServiceDispatch>(),
-                ComponentType.ReadOnly<StationCaps>(), ComponentType.Exclude<Deleted>());
+                ComponentType.Exclude<Deleted>());
             // IgnoreComponentEnabledState: a station not painted yet has CustomMeshColor disabled.
             m_Painted = GetEntityQuery(new EntityQueryDesc
             {
@@ -254,23 +255,30 @@ namespace RealisticEMS
             }
         }
 
-        /// <summary>Caps a police station at the slider's patrol cars, same mechanism as <see cref="Enforce"/> for ambulances.</summary>
+        /// <summary>
+        /// Caps a police station at the slider's patrol cars, same mechanism as <see cref="Enforce"/> for ambulances.
+        /// Cars with an injured crew (PoliceInjured) count against the cap and stay Disabled in their bay until the shift is over.
+        /// </summary>
         private void EnforcePolice()
         {
             var em = EntityManager;
             using var stations = m_Police.ToEntityArray(Allocator.Temp);
             foreach (var station in stations)
             {
-                int cars = em.GetComponentData<StationCaps>(station).m_Cars;
-                if (cars < 0) continue;
-                int out_ = 0;
+                int cars = em.TryGetComponent(station, out StationCaps caps) ? caps.m_Cars : -1;
+                int out_ = 0, hurt = 0;
                 m_ParkedAmb.Clear();
                 foreach (var v in em.GetBuffer<OwnedVehicle>(station, true))
                 {
                     var e = v.m_Vehicle;
                     if (!em.HasComponent<PoliceCar>(e) || em.HasComponent<Helicopter>(e)) continue; // ponytail: helicopters not capped
-                    if (em.HasComponent<ParkedCar>(e)) m_ParkedAmb.Add(e); else out_++;
+                    if (em.HasComponent<PoliceInjured>(e)) hurt++;
+                    else if (em.HasComponent<ParkedCar>(e)) m_ParkedAmb.Add(e);
+                    else out_++;
                 }
+                if (cars < 0 && hurt == 0) continue;
+                if (cars < 0) cars = CarSlots(em, station);
+                cars -= hurt; // injured parked cars are not in m_ParkedAmb: PoliceDispatchSystem keeps them Disabled
                 int free = cars - out_;
                 for (int i = 0; i < m_ParkedAmb.Count; i++)
                 {

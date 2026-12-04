@@ -3,7 +3,7 @@
 // Once per module and session (Guard). Gameface: flexbox with margins, no CSS variables.
 import { useEffect, useRef, useState } from "react";
 import { bindValue, trigger, useValue } from "cs2/api";
-import { useLocalization } from "cs2/l10n";
+import { pick, useLang } from "./i18n";
 import "./crash.scss";
 
 const crash$ = bindValue<string>("realisticEMS", "crash", "");
@@ -18,6 +18,10 @@ const TXT = {
         body: (m: string) => `The ${m} module crashed. It restarts on its own, but sharing the log helps fix it for good.` },
     de: { now: "jetzt", title: "Etwas ist schiefgelaufen", share: "Protokoll senden", dismiss: "Ausblenden",
         body: (m: string) => `Das Modul ${m} ist abgestürzt. Es startet von selbst neu, aber mit dem Protokoll lässt sich der Fehler dauerhaft beheben.` },
+    fr: { now: "maintenant", title: "Un problème est survenu", share: "Partager le journal", dismiss: "Ignorer",
+        body: (m: string) => `Le module ${m} a planté. Il redémarre tout seul, mais partager le journal aide à le corriger pour de bon.` },
+    es: { now: "ahora", title: "Algo ha fallado", share: "Compartir registro", dismiss: "Descartar",
+        body: (m: string) => `El módulo ${m} ha fallado. Se reinicia solo, pero compartir el registro ayuda a corregirlo del todo.` },
 };
 
 // "ResponderDispatch" -> "Responder Dispatch"
@@ -48,7 +52,7 @@ const Action = ({ primary, label, onClick }: { primary?: boolean; label: string;
 
 export const EmsCrash = () => {
     const module = useValue(crash$);
-    const de = useLocalization().translate("RealisticEMS.Lang") === "de";
+    const lang = useLang();
     const [leave, setLeave] = useState<"" | "up" | "left" | "right">("");
     const [dx, setDx] = useState(0);
     const drag = useRef<{ x: number; dx: number } | null>(null);
@@ -76,7 +80,7 @@ export const EmsCrash = () => {
     }, [leave]);
 
     if (!module) return null;
-    const T = de ? TXT.de : TXT.en;
+    const T = pick(lang, TXT);
     let dark = false; // follows the main panel's dark-mode toggle
     try { dark = localStorage.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
 

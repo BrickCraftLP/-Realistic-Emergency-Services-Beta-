@@ -425,6 +425,10 @@ namespace RealisticEMS
             call.Held = false; call.Done = true;
             Cordon.Lift(EntityManager, car);
             RestorePatrol(car, call);
+            // P0/P1 assist (cardiac arrest, weapons, assault): rarely an officer gets hurt
+            if (EntityManager.HasComponent<Game.Vehicles.PoliceCar>(car) && CodeByPatient.TryGetValue(call.Patient, out var code) && (code.P0 || code.Protocol == 27 || code.Protocol == 4)
+                && Mod.PoliceOverhaul && Mod.Setting.PoliceDispatch && m_Random.NextFloat() < Mod.Setting.PoliceInjuryPermille / 1000f)
+                World.GetOrCreateSystemManaged<PoliceDispatchSystem>().Injure(car, m_Sim.frameIndex);
             if (call.Maint) BoardOff(car);
             ReleaseVehicle(EntityManager, car);
             Log.Debug($"{Name(car)}={car.Index} returning");
@@ -653,7 +657,10 @@ namespace RealisticEMS
         {
             m_MaintSelect.PreUpdate(this, m_CityConfig, m_MaintSelectQuery, Allocator.TempJob, out var h);
             h.Complete();
-            var p = m_MaintSelect.SelectVehicle(ref m_Random, MaintenanceType.Road, MaintenanceType.None, float.MaxValue);
+            // Game 1.6: size class must match exactly; no parking-size limit.
+            var p = Entity.Null;
+            foreach (var size in new[] { SizeClass.Large, SizeClass.Medium, SizeClass.Small })
+                if ((p = m_MaintSelect.SelectVehicle(ref m_Random, MaintenanceType.Road, MaintenanceType.None, size, new float4(float.MaxValue))) != Entity.Null) break;
             m_MaintSelect.PostUpdate(default);
             return p;
         }
@@ -1032,15 +1039,22 @@ namespace RealisticEMS
             float stationDist = station != Entity.Null ? math.distance(at, em.GetComponentData<Transform>(station).m_Position) : float.MaxValue;
             var reach = World.GetOrCreateSystemManaged<RoadReachSystem>();
             Entity best = Entity.Null; float bestDist = stationDist;
+            // P0 (cardiac arrest): may also pull a car on its way to a P2-P4 police call; PoliceDispatchSystem re-dispatches that call.
+            bool p0 = CodeByPatient.TryGetValue(call.Patient, out var callCode) && callCode.P0;
+            // Route cars (PatrolRouteSystem) only for urgent calls: fire/crash scenes (no patient) and Delta/Echo.
+            bool urgent = call.Patient == Entity.Null || callCode != null && (callCode.P0 || callCode.Level >= AmpdsLevel.Delta);
             using (var cars = m_PoliceCars.ToEntityArray(Allocator.Temp))
                 foreach (var c in cars)
                 {
                     if (m_Cars.ContainsKey(c) || HeldAt.ContainsKey(c) || m_Linked.ContainsKey(c) || HelicopterSystem.ShuttleByPatient.ContainsValue(c)) continue;
                     if (em.HasComponent<TripSource>(c) || em.HasComponent<Helicopter>(c) || !em.HasComponent<Car>(c) || !em.HasComponent<PathOwner>(c) || !em.HasComponent<Owner>(c)) continue;
+                    if (em.HasComponent<PoliceInjured>(c) || !urgent && em.HasComponent<PatrolCar>(c)) continue;
                     var p = em.GetComponentData<Game.Vehicles.PoliceCar>(c);
-                    const PoliceCarFlags busy = PoliceCarFlags.AccidentTarget | PoliceCarFlags.AtTarget | PoliceCarFlags.Disembarking | PoliceCarFlags.Full | PoliceCarFlags.Disabled | PoliceCarFlags.ShiftEnded | PoliceCarFlags.Empty;
-                    if ((p.m_State & busy) != 0 || (p.m_PurposeMask & PolicePurpose.Patrol) == 0) continue;
-                    if ((em.GetComponentData<Car>(c).m_Flags & CarFlags.Emergency) != 0) continue; // on its way to a vanilla call
+                    // Not Empty: vanilla sets it on every car without prisoners (it used to rule out nearly every car on the road).
+                    const PoliceCarFlags busy = PoliceCarFlags.AtTarget | PoliceCarFlags.Disembarking | PoliceCarFlags.Full | PoliceCarFlags.Disabled | PoliceCarFlags.ShiftEnded;
+                    bool pull = p0 && (p.m_State & PoliceCarFlags.AccidentTarget) != 0 && PoliceDispatchSystem.PullablePrio(PoliceDispatchSystem.PrioOf(em, c));
+                    if ((p.m_State & busy) != 0 || (p.m_State & PoliceCarFlags.AccidentTarget) != 0 && !pull || (p.m_PurposeMask & PolicePurpose.Patrol) == 0 && !pull) continue;
+                    if ((em.GetComponentData<Car>(c).m_Flags & CarFlags.Emergency) != 0 && !pull) continue; // on its way to a vanilla call
                     if (em.TryGetBuffer<Passenger>(c, true, out var pass) && pass.Length > 0) continue;
                     if (!reach.Connected(em.GetComponentData<Owner>(c).m_Owner, target)) continue;
                     float d = math.distance(at, em.GetComponentData<Transform>(c).m_Position);
@@ -1084,7 +1098,19 @@ namespace RealisticEMS
                 ? ThemedPolice()
                 : ThemedEngine();
             if (station == Entity.Null || prefab == Entity.Null) { Log.Warn(police ? "police: no station with a free car" : "fire: no station with a free engine"); return Entity.Null; }
+            return SpawnAt(station, prefab, target, police, 0);
+        }
 
+        /// <summary>Police car of the city theme from this station to target (PatrolRouteSystem). Null if no police car prefab.</summary>
+        public Entity SpawnPolice(Entity station, Entity target, PolicePurpose purpose)
+        {
+            var prefab = ThemedPolice();
+            return prefab == Entity.Null ? Entity.Null : SpawnAt(station, prefab, target, true, purpose);
+        }
+
+        private Entity SpawnAt(Entity station, Entity prefab, Entity target, bool police, PolicePurpose purpose)
+        {
+            var em = EntityManager;
             using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
             em.CreateEntity(em.GetComponentData<ObjectData>(prefab).m_Archetype, created);
             var e = created[0];
@@ -1094,7 +1120,7 @@ namespace RealisticEMS
             em.AddComponentData(e, new TripSource(station));
             em.AddComponentData(e, default(Unspawned));
             em.AddComponentData(e, new Owner(station));
-            if (police) em.SetComponentData(e, new Game.Vehicles.PoliceCar(PoliceCarFlags.Empty, 0, 0));
+            if (police) em.SetComponentData(e, new Game.Vehicles.PoliceCar(PoliceCarFlags.Empty, 0, purpose));
             else em.SetComponentData(e, new FireEngine(FireEngineFlags.Empty, 0, 0f, 1f));
             em.SetComponentData(e, new Target(target));
             return e;
