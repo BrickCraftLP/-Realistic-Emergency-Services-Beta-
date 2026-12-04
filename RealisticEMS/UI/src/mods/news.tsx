@@ -22,6 +22,37 @@ type Entry = { v: string; en: Section[]; de: Section[]; fr?: Section[]; es?: Sec
 // Newest first. Keep only the last 3 here; older ones live on GitHub. When adding a version, also bump Mod.Version (Mod.cs).
 const LOG: Entry[] = ([
     {
+        v: "26.0.6b",
+        en: [
+            { kind: "new", items: [
+                "Languages: French and Spanish. Option \"Language\": \"Game\" follows the game language.",
+                "Ambulance: response time affects wellbeing. On time lifts the patient's household, every minute late costs.",
+                "Ambulance: cardiac arrest survival. Chances drop 10 % per minute until the first ambulance arrives, 5 % with bystander CPR.",
+            ] },
+        ],
+        de: [
+            { kind: "new", items: [
+                "Sprachen: Französisch und Spanisch. Option \"Sprache\": \"Spiel\" folgt der Spielsprache.",
+                "Rettung: Hilfsfrist beeinflusst das Wohlbefinden. Pünktlich hebt es den Haushalt des Patienten, jede Minute zu spät kostet.",
+                "Rettung: Überleben bei Herzstillstand. Die Chance sinkt um 10 % pro Minute bis zum ersten RTW, mit Laienreanimation um 5 %.",
+            ] },
+        ],
+        fr: [
+            { kind: "new", items: [
+                "Langues : français et espagnol. Option « Langue » : « Jeu » suit la langue du jeu.",
+                "Ambulance : le délai d'intervention influe sur le bien-être. À l'heure, le foyer du patient y gagne ; chaque minute de retard coûte.",
+                "Ambulance : survie à l'arrêt cardiaque. Les chances baissent de 10 % par minute jusqu'à la première ambulance, de 5 % avec une RCP par un témoin.",
+            ] },
+        ],
+        es: [
+            { kind: "new", items: [
+                "Idiomas: francés y español. Opción «Idioma»: «Juego» sigue el idioma del juego.",
+                "Ambulancia: el tiempo de respuesta afecta al bienestar. A tiempo mejora el hogar del paciente; cada minuto de retraso cuesta.",
+                "Ambulancia: supervivencia en parada cardíaca. Las probabilidades bajan un 10 % por minuto hasta la primera ambulancia, un 5 % con RCP de testigos.",
+            ] },
+        ],
+    },
+    {
         v: "26.0.5b",
         en: [
             { kind: "new", items: [

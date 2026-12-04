@@ -14,7 +14,7 @@ namespace RealisticEMS
         public static Setting Setting;
 
         /// <summary>Shown in the "what's new" screen; keep in sync with ModVersion in Properties/PublishConfiguration.xml and the newest entry in UI/src/mods/news.tsx.</summary>
-        public const string Version = "26.0.5b";
+        public const string Version = "26.0.6b";
 
         /// <summary>"de", "en", "fr" or "es": Setting.Language, else the game language (English for languages the mod has no texts for).</summary>
         public static string Lang => I18n.LangFor(GameManager.instance?.localizationManager?.activeLocaleId);

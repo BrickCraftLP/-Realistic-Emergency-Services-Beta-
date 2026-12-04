@@ -61,9 +61,15 @@ AI disclosure: the layout, icons and logo lettering of the preview images were d
 	<Tag Value="UIHealthcare" />
 	<Tag Value="UIPolice" />
 	<ForumLink Value="" />
-	<ModVersion Value="26.0.5b" />
+	<ModVersion Value="26.0.6b" />
 	<GameVersion Value="1.*" />
 	<ChangeLog>
+26.0.6b
+New
+- Languages: French and Spanish. Option "Language": "Game" follows the game language.
+- Ambulance: response time affects wellbeing. On time lifts the patient's household, every minute late costs.
+- Ambulance: cardiac arrest survival. Chances drop 10 % per minute until the first ambulance arrives, 5 % with bystander CPR.
+
 26.0.5b
 New
 - Realistic Emergency Services: the mod has a new name. Ambulance, police and fire brigade in one system.
