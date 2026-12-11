@@ -72,7 +72,7 @@ export const StationSection = (p: {
             {p.slots > 0 && p.fire && <PanelSectionRow left={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
                 right={<Switch on={p.livery === 1} label={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
                     onClick={() => trigger("StationCallsignSection", "setLivery", p.livery === 1 ? 0 : 1)} />} />}
-            {p.slots > 0 && <PanelSectionRow left={t("RTW in Wiener Farben", "Vienna ambulance colours")}
+            {(p.slots > 0 || p.nefMax > 0) && <PanelSectionRow left={t("RTW in Wiener Farben", "Vienna ambulance colours")}
                 right={<Switch on={p.livery === 2} label={t("RTW in Wiener Farben", "Vienna ambulance colours")}
                     onClick={() => trigger("StationCallsignSection", "setLivery", p.livery === 2 ? 0 : 2)} />} />}
             {p.nawOk && <PanelSectionRow left="NAW (Notarzt-RTW)"

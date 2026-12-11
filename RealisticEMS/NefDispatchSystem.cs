@@ -411,11 +411,12 @@ namespace RealisticEMS
             }
             // Fire station with fire livery: same red as its ambulances (StationFleetSystem.Livery paints them too).
             var owner = em.HasComponent<Owner>(nef) ? em.GetComponentData<Owner>(nef).m_Owner : Entity.Null;
-            var colors = owner != Entity.Null && em.TryGetComponent(owner, out FireLivery fl) && fl.m_On == 1 ? StationFleetSystem.FireColors
+            byte livery = owner != Entity.Null && em.TryGetComponent(owner, out FireLivery fl) ? fl.m_On : (byte)0;
+            var colors = livery == 1 ? StationFleetSystem.FireColors : livery == 2 ? StationFleetSystem.ViennaColors
                 : NefPrefabSystem.OwnLivery ? NefPrefabSystem.AmbulanceColors : NefColors;
             var custom = em.GetBuffer<CustomMeshColor>(nef);
             bool enabled = em.IsComponentEnabled<CustomMeshColor>(nef);
-            if (enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel0.Equals(colors.m_Channel0)) return;
+            if (enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel0.Equals(colors.m_Channel0) && custom[0].m_ColorSet.m_Channel2.Equals(colors.m_Channel2)) return;
             custom.Clear();
             custom.Add(new CustomMeshColor { m_ColorSet = colors });
             em.SetComponentEnabled<CustomMeshColor>(nef, true);

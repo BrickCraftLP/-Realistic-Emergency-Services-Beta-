@@ -197,7 +197,7 @@ namespace RealisticEMS
         private void SetLivery(int mode)
         {
             var e = selectedEntity;
-            if (!EntityManager.Exists(e) || Slots(e) <= 0) return;
+            if (!EntityManager.Exists(e) || Slots(e) <= 0 && NefMax(e) <= 0) return;
             if (mode == 1 && !EntityManager.HasComponent<Game.Buildings.FireStation>(e)) mode = 0;
             if (mode == 1 || mode == 2) EntityManager.AddComponentData(e, new FireLivery { m_On = (byte)mode });
             else EntityManager.RemoveComponent<FireLivery>(e);
