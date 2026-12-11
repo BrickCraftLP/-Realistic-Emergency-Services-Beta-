@@ -241,6 +241,12 @@ namespace RealisticEMS
 
         private const int SmallDeficit = 12;
 
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            Real.Clear(); // bonuses of the old city
+        }
+
         /// <summary>Writes the real bonuses back. EntityManager writes complete the pathfind setup jobs still reading them.</summary>
         internal static void Restore(EntityManager em)
         {

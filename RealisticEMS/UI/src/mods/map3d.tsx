@@ -48,11 +48,13 @@ export const camera = (c: Cam) => {
 
 const shade = (rgb: number[], k: number) => `rgb(${rgb.map(v => Math.round(v * k)).join(",")})`;
 
-const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[], g: string, s: any, layers: Record<string, boolean>) => {
+const onScreen = (p: readonly number[]) => p[2] > 1 && p[0] > -200 && p[0] < W + 200 && p[1] > -200 && p[1] < H + 200;
+
+/** Ground, roads, buildings: the expensive part, redrawn only when the camera, data or layers change. */
+const drawScene = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[], g: string, layers: Record<string, boolean>) => {
     const P = camera(c);
     ctx.fillStyle = C.ground;
     ctx.fillRect(0, 0, W, H);
-    const onScreen = (p: readonly number[]) => p[2] > 1 && p[0] > -200 && p[0] < W + 200 && p[1] > -200 && p[1] < H + 200;
 
     // Water and greenery: merge each row into runs of equal cells, one quad per run.
     for (let cz = 0; g.length === GROUND_N * GROUND_N && cz < GROUND_N; cz++) {
@@ -77,6 +79,9 @@ const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[
         ctx.lineCap = "round"; ctx.lineJoin = "round";
         const SEG = 8, curves: (readonly [number, number, number])[][] = [];
         for (let i = 0; i + 7 < roads.length; i += ROAD_INTS) { // sample each bezier once
+            // the curve stays inside its control points: all four past the same screen edge = not visible
+            const h = [P(roads[i], 0, roads[i + 1]), P(roads[i + 2], 0, roads[i + 3]), P(roads[i + 4], 0, roads[i + 5]), P(roads[i + 6], 0, roads[i + 7])];
+            if (h.every(p => p[2] > 1) && (h.every(p => p[0] < -200) || h.every(p => p[0] > W + 200) || h.every(p => p[1] < -200) || h.every(p => p[1] > H + 200))) continue;
             const pts = [];
             for (let k = 0; k <= SEG; k++) {
                 const t = k / SEG, u = 1 - t, a = u * u * u, bb = 3 * u * u * t, cc = 3 * u * t * t, d = t * t * t;
@@ -108,14 +113,13 @@ const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[
 
     if (layers.buildings) {
         // Painter's algorithm: far buildings first. ponytail: O(n log n) per redraw on canvas 2D, move to WebGL if big cities stutter.
-        const order: [number, number][] = [];
-        for (let i = 0; i < b.length; i += 7) { const p = P(b[i], 0, b[i + 1]); if (onScreen(p)) order.push([p[2], i]); }
+        const order: [number, number][] = []; // without sub-pixel ones
+        for (let i = 0; i < b.length; i += 7) { const p = P(b[i], 0, b[i + 1]); if (onScreen(p) && (Math.max(b[i + 2], b[i + 3]) * F) / p[2] >= 0.6) order.push([p[2], i]); }
         order.sort((x, y) => y[0] - x[0]);
         const lx = -0.53, lz = -0.85; // light from the south-west
         const back = c.dist * Math.cos(c.pitch * RAD), camX = c.tx - back * Math.sin(c.yaw * RAD), camZ = c.tz - back * Math.cos(c.yaw * RAD);
-        for (const [depth, i] of order) {
+        for (const [, i] of order) {
             const [x, z, hw, hd, h, yaw100, kind] = b.slice(i, i + 7);
-            if ((Math.max(hw, hd) * F) / depth < 0.6) continue; // sub-pixel
             const a = (yaw100 / 100) * RAD, fx = Math.sin(a), fz = Math.cos(a), rx = Math.cos(a), rz = -Math.sin(a);
             const ground = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => [x + rx * hw * u + fx * hd * v, z + rz * hw * u + fz * hd * v]);
             const lo = ground.map(([gx, gz]) => P(gx, 0, gz)), hi = ground.map(([gx, gz]) => P(gx, h, gz));
@@ -133,7 +137,12 @@ const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[
             ctx.beginPath(); ctx.moveTo(hi[0][0], hi[0][1]); for (const p of hi) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.fill();
         }
     }
+};
 
+/** Stations, hospitals and vehicles on a transparent canvas above the scene: redrawn on every state snapshot, which is cheap. */
+const drawEms = (ctx: CanvasRenderingContext2D, c: Cam, s: any, layers: Record<string, boolean>) => {
+    const P = camera(c);
+    ctx.clearRect(0, 0, W, H);
     if (layers.ems && s) {
         const pin = (x: number, z: number, color: string, r: number) => {
             const g = P(x, 0, z), t = P(x, 60, z);
@@ -157,7 +166,7 @@ const draw = (ctx: CanvasRenderingContext2D, c: Cam, b: number[], roads: number[
 export const Map3D = ({ onClose, embedded }: { onClose?: () => void; embedded?: boolean }) => {
     const lang = useLang(), t = (d: string, e: string) => tr(lang, d, e);
     const b = useValue(buildings$), g = useValue(ground$), roads = useValue(roads$), s = useValue(state$);
-    const canvas = useRef<HTMLCanvasElement>(null);
+    const canvas = useRef<HTMLCanvasElement>(null), overlay = useRef<HTMLCanvasElement>(null);
     const home = useMemo(() => bounds(roads, b), [roads, b.length === 0]);
     const [cam, setCam] = useState<Cam>(home);
     const [layers, setLayers] = useState({ buildings: true, roads: true, ems: true });
@@ -167,11 +176,23 @@ export const Map3D = ({ onClose, embedded }: { onClose?: () => void; embedded?: 
         trigger("realisticEMS", "refreshMap3d");
         return () => trigger("realisticEMS", "closeMap3d");
     }, []);
-    useEffect(() => { setCam(home); }, [home]);
+    useEffect(() => { setCam(home); }, [roads.length === 0, b.length === 0]); // first data only: a new road must not move the camera
+    // Scene: only when camera, data or layers change; one draw per frame while dragging. The EMS overlay is drawn in the same frame.
+    const live = useRef({ cam, s, layers });
+    live.current = { cam, s, layers };
+    const drawOverlay = () => {
+        const ctx = overlay.current?.getContext("2d"), l = live.current;
+        if (ctx) drawEms(ctx, l.cam, l.s, l.layers);
+    };
     useEffect(() => {
-        const ctx = canvas.current?.getContext("2d");
-        if (ctx) draw(ctx, cam, b, roads, g, s, layers);
-    }, [cam, b, roads, g, s, layers]);
+        const id = requestAnimationFrame(() => {
+            const ctx = canvas.current?.getContext("2d");
+            if (ctx) drawScene(ctx, cam, b, roads, g, layers);
+            drawOverlay();
+        });
+        return () => cancelAnimationFrame(id);
+    }, [cam, b, roads, g, layers]);
+    useEffect(drawOverlay, [s]); // new snapshot: vehicles only
 
     const scale = (e: MouseEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return W / Math.min(r.width, (r.height * W) / H); }; // canvas is letterboxed (object-fit: contain)
     const onMove = (e: MouseEvent<HTMLDivElement>) => {
@@ -211,6 +232,7 @@ export const Map3D = ({ onClose, embedded }: { onClose?: () => void; embedded?: 
                     onContextMenu={e => e.preventDefault()}
                     onWheel={e => { e.stopPropagation(); zoom(e.deltaY < 0 ? 0.85 : 1.18); }}>
                     <canvas ref={canvas} width={W} height={H} className={styles.canvas} />
+                    <canvas ref={overlay} width={W} height={H} className={`${styles.canvas} ${styles.overlay}`} />
                     {embedded && <div className={styles.layerRow} onMouseDown={e => e.stopPropagation()}>{chips}</div>}
                     {b.length === 0 && <div className={styles.empty}>{t("Berechne…", "Computing…")}</div>}
 

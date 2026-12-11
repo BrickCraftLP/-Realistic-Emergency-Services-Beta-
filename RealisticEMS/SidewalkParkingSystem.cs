@@ -23,7 +23,7 @@ namespace RealisticEMS
 {
     /// <summary>
     /// During on-scene care, ambulances and NEFs leave the lane free. All vehicles of one call location form a group:
-    /// ambulances, the doctor and one police car first take the building's own lot (ParkOnLot); of the rest, the first on scene parks by priority (see Park): parking lane, sidewalk without parking lane, kerb lane of a
+    /// ambulances, the doctor and one police car first take the building's own lot (ParkOnLot); of the rest, the first on scene parks by priority (see Park): sidewalk (EMS/police), parking lane, kerb lane of a
     /// multi-lane road, intersection corner, else on the road. The others line up behind it. Other cars only see an obstacle through the lane's LaneObject
     /// buffer, so the vehicle is taken out of it; when care ends it is put back on the lane (and into the buffer) before
     /// the patient boards.
@@ -57,6 +57,7 @@ namespace RealisticEMS
         }
 
         private Game.Objects.SearchSystem m_Search;
+        private readonly List<(Entity e, bool add)> m_TreeWork = new List<(Entity, bool)>();
         private readonly Dictionary<Entity, float3> m_InTree = new Dictionary<Entity, float3>(); // parked aside -> position of its search tree entry
 
         /// <summary>
@@ -69,12 +70,15 @@ namespace RealisticEMS
             var em = EntityManager;
             bool Aside(Entity e) => em.Exists(e) && !em.HasComponent<Deleted>(e) && !em.HasComponent<Moving>(e)
                 && (m_Spots.TryGetValue(e, out var s) && s.length > 0f || Cordon.IsCordon(e)); // cordon cars are off every lane list too
-            // Re-added every frame: any Updated tag on the vehicle makes vanilla (Vehicles.InitializeSystem TreeFixJob)
-            // take it out of the tree again and re-list it on its lane.
-            // ponytail: completes the tree's jobs each frame while something is parked aside; fine for a handful of units.
-            var work = new List<(Entity e, bool add)>();
+            // Re-added whenever it carries an Updated tag: that makes vanilla (Vehicles.InitializeSystem TreeFixJob, earlier in
+            // the same frame) take it out of the tree again and re-list it on its lane. Otherwise the entry stays, and the
+            // tree's jobs (completed below, a main thread stall) are left alone.
+            bool Stale(Entity e) => Aside(e) && (em.HasComponent<Updated>(e) || !m_InTree.TryGetValue(e, out var at) || !at.Equals(em.GetComponentData<Transform>(e).m_Position));
+            var work = m_TreeWork;
+            work.Clear();
             foreach (var e in m_InTree.Keys) if (!Aside(e)) work.Add((e, false));
-            foreach (var e in m_Spots.Keys.Concat(Cordon.Cars)) if (Aside(e)) work.Add((e, true));
+            foreach (var e in m_Spots.Keys) if (Stale(e)) work.Add((e, true));
+            foreach (var e in Cordon.Cars) if (Stale(e)) work.Add((e, true));
             if (work.Count == 0) return;
             var tree = m_Search.GetMovingSearchTree(readOnly: false, out var deps);
             deps.Complete();
@@ -106,7 +110,9 @@ namespace RealisticEMS
             m_Prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
             m_Raycast = World.GetOrCreateSystemManaged<Game.Tools.ToolRaycastSystem>();
             m_Info = World.GetOrCreateSystemManaged<Game.UI.InGame.SelectedInfoUISystem>();
+            m_RouteSegments = GetEntityQuery(ComponentType.ReadOnly<Game.Routes.Segment>(), ComponentType.ReadOnly<PathElement>(), ComponentType.Exclude<Deleted>());
         }
+        private EntityQuery m_RouteSegments;
 
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
@@ -145,7 +151,7 @@ namespace RealisticEMS
             foreach (var kv in groups) foreach (var v in kv.Value) ArriveIfQueued(v, kv.Key);
 
             foreach (var e in new List<Entity>(m_Parked.Keys))
-                if (!parking || !members.Contains(e) && !AtFire(e, out _) || !em.Exists(e) || em.HasComponent<Deleted>(e) || em.HasComponent<Moving>(e)) Restore(e);
+                if (!parking || !members.Contains(e) && !AtFire(e, out _) || !em.Exists(e) || em.HasComponent<Deleted>(e) || em.HasComponent<Moving>(e)) Try(e, "restore", () => Restore(e));
             foreach (var location in new List<Entity>(m_Leader.Keys))
                 if (!groups.TryGetValue(location, out var g) || !g.Contains(m_Leader[location])) m_Leader.Remove(location);
 
@@ -165,7 +171,7 @@ namespace RealisticEMS
                     m_Leader[kv.Key] = leader;
                 }
                 // A corner is only taken if the whole group fits behind the leader on that road.
-                if (parking && !m_Parked.ContainsKey(leader) && Ready(leader)) Park(leader, group.Sum(Length), kv.Key);
+                if (parking && !m_Parked.ContainsKey(leader) && Ready(leader)) { var lead = leader; var loc = kv.Key; float len = group.Sum(Length); Try(lead, "park", () => Park(lead, len, loc)); }
 
                 float queued = 0f; // metres of followers already lined up behind the leader
                 foreach (var f in group)
@@ -179,7 +185,7 @@ namespace RealisticEMS
                         JoinGroup(f, leader, (Length(leader) + Length(f)) * 0.5f + queued);
                         if (parking && !(m_Anchors.TryGetValue(leader, out var anchor) && ParkBehind(f, leader, anchor)))
                         {
-                            if (!standby) Park(f, 0f, Entity.Null);
+                            if (!standby || OnTramRoad(f)) { var fo = f; Try(fo, "park", () => Park(fo, 0f, Entity.Null)); }
                             else { m_Parked[f] = EntityManager.GetComponentData<Transform>(f); m_Spots[f] = (float3.zero, 0f); OnRoad.Add(f); } // stays in the row on the road
                         }
                         settled = true;
@@ -189,6 +195,17 @@ namespace RealisticEMS
             }
             m_Joined.IntersectWith(followers);
             KeepOffLanes();
+        }
+
+        /// <summary>One bad vehicle must not skip the whole module tick: log it, forget it, go on.</summary>
+        private void Try(Entity e, string what, System.Action action)
+        {
+            try { action(); }
+            catch (System.Exception ex)
+            {
+                Log.Warn(ex, $"sidewalk {what} failed entity={e.Index}:{e.Version}, forgetting it");
+                m_Parked.Remove(e); m_Spots.Remove(e); m_Anchors.Remove(e); OnRoad.Remove(e); m_LotSlot.Remove(e); m_Taught.Remove(e);
+            }
         }
 
         private readonly Dictionary<Entity, int> m_LotSlot = new Dictionary<Entity, int>(); // vehicle parked on the call's building lot -> slot
@@ -634,7 +651,7 @@ namespace RealisticEMS
             if (VehicleUtils.PathEndReached(lane) || (po.m_State & (PathFlags.Pending | PathFlags.Obsolete | PathFlags.Updated)) != 0) return;
             if (em.HasComponent<Moving>(v) && math.length(em.GetComponentData<Moving>(v).m_Velocity) > 0.5f) return;
             var pos = em.GetComponentData<Transform>(v).m_Position;
-            if (math.distance(pos.xz, em.GetComponentData<Transform>(location).m_Position.xz) > 150f) return; // like OnSceneCareSystem.OnScene
+            if (math.distance(pos.xz, em.GetComponentData<Transform>(location).m_Position.xz) > OnSceneCareSystem.SceneRadius(em, location)) return; // like OnSceneCareSystem.OnScene
             // ponytail: "behind" = within one vehicle length + 6 m of a stopped group vehicle's road position, direction not checked.
             bool queued = false;
             foreach (var o in group)
@@ -725,9 +742,9 @@ namespace RealisticEMS
         private bool Ready(Entity e) => EntityManager.HasComponent<Stopped>(e) && (ResponderDispatchSystem.HeldAt.ContainsKey(e) || OnSceneCareSystem.OnScene(EntityManager, e));
 
         /// <summary>
-        /// Priority: 1. parking lane (next to it, else at the corner), 2. sidewalk on a side without parking lane,
+        /// Priority: 1. sidewalk (ambulance, NEF, police only), 2. parking lane (next to it, else at the corner),
         /// 3. kerb lane of a road with 2+ lanes in its direction (stays a lane obstacle, traffic passes on the other lane),
-        /// 4. pavement at an intersection corner, 5. stays on the road.
+        /// 4. pavement at an intersection corner (not fire/other), 5. stays on the road.
         /// </summary>
         private void Park(Entity e, float groupLength, Entity location)
         {
@@ -749,23 +766,28 @@ namespace RealisticEMS
             var spots = location != Entity.Null
                 ? new[] { t.m_Position + math.forward(t.m_Rotation) * LeaderAdvance, t.m_Position }
                 : new[] { t.m_Position };
+            var edge = Edge(lane.m_Lane);
+            Bezier4x3 sidewalk; float st; float3 toRoad;
+            // Learned from the taught spots (scene-spots-context.jsonl): ambulances, NEFs and police stand on the
+            // sidewalk even where there is a parking lane; fire engines and the rest stay on the road, never the sidewalk.
+            bool kerbside = Kind(e) < 3;
+            if (kerbside)
+                foreach (var at in spots)
+                    if (TryFindSidewalk(lane.m_Lane, at, true, out sidewalk, out st, out toRoad) && ParkOnSidewalk(e, edge, sidewalk, st, toRoad, t.m_Rotation, "auf dem Gehsteig")) return;
             foreach (var at in spots)
                 if (TryParkingLaneNear(e, at, out var slot)) { ParkAtCorner(e, Entity.Null, slot); return; }
             if (TryParkAtCorner(e, groupLength, location, true)) return;
-            var edge = Edge(lane.m_Lane);
-            foreach (var at in spots)
-                if (TryFindSidewalk(lane.m_Lane, at, false, out var sw, out var swt, out var swRoad) && ParkOnSidewalk(e, edge, sw, swt, swRoad, t.m_Rotation, "auf dem Gehsteig (keine Parkspur)")) return;
-            Bezier4x3 sidewalk; float st; float3 toRoad;
-            if (KerbLaneOfMultiLane(lane.m_Lane, edge))
+            bool tram = HasTracks(edge); // a stopped car on tram tracks blocks the tram until vanilla despawns it
+            if (!tram && KerbLaneOfMultiLane(lane.m_Lane, edge))
             {
                 Log.Debug($"unit={m_Units.CallsignOf(e)} staying in right lane, traffic passes");
                 m_Parked[e] = t; m_Spots[e] = (float3.zero, 0f); OnRoad.Add(e); // stays in the lane buffer: others change lanes
                 return;
             }
-            if (TryParkAtCorner(e, groupLength, location, false)) return;
-            foreach (var at in spots)
+            if (kerbside && TryParkAtCorner(e, groupLength, location, false)) return; // corner = pavement
+            if (kerbside) foreach (var at in spots)
                 if (TryFindSidewalk(lane.m_Lane, at, true, out sidewalk, out st, out toRoad) && ParkOnSidewalk(e, edge, sidewalk, st, toRoad, t.m_Rotation, "auf Gehsteig hinter Parkspur")) return;
-            Log.Debug($"unit={m_Units.CallsignOf(e)} no free spot off road, staying on road");
+            Log.Debug($"unit={m_Units.CallsignOf(e)} no free spot off road, staying on road{(tram ? " (tram tracks!)" : "")}");
             m_Parked[e] = t; m_Spots[e] = (float3.zero, 0f); OnRoad.Add(e); // decided: stays on the road
         }
 
@@ -838,6 +860,25 @@ namespace RealisticEMS
                 NetUtils.AddLaneObject(buffer, e, lane.m_CurvePosition.xy);
             }
             Log.Debug($"unit={m_Units.CallsignOf(e)} leaving sidewalk, back on road");
+        }
+
+        private bool OnTramRoad(Entity v) => EntityManager.HasComponent<CarCurrentLane>(v) && HasTracks(Edge(EntityManager.GetComponentData<CarCurrentLane>(v).m_Lane));
+
+        /// <summary>True if <paramref name="edge"/> carries tracks that a transport line (tram) runs on.</summary>
+        // ponytail: scans every line segment's path per call; only runs when a unit parks.
+        private bool HasTracks(Entity edge)
+        {
+            var em = EntityManager;
+            if (edge == Entity.Null || !em.HasBuffer<SubLane>(edge)) return false;
+            var tracks = new HashSet<Entity>();
+            foreach (var sub in em.GetBuffer<SubLane>(edge, true))
+                if (em.HasComponent<Game.Net.TrackLane>(sub.m_SubLane)) tracks.Add(sub.m_SubLane);
+            if (tracks.Count == 0) return false;
+            using var segs = m_RouteSegments.ToEntityArray(Unity.Collections.Allocator.Temp);
+            foreach (var seg in segs)
+                foreach (var pe in em.GetBuffer<PathElement>(seg, true))
+                    if (tracks.Contains(pe.m_Target)) return true;
+            return false;
         }
 
         /// <summary>
@@ -1225,7 +1266,7 @@ namespace RealisticEMS
         private const float BusStopClear = 10f; // metres kept free before/after a bus stop: the bus pulls in (bay or kerb) there
 
         /// <summary>Collects static objects whose bounds touch a box.</summary>
-        private struct Near : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
+        internal struct Near : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
         {
             public Bounds2 Box; public List<Entity> Found;
             public bool Intersect(QuadTreeBoundsXZ b) => MathUtils.Intersect(b.m_Bounds.xz, Box);

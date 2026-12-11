@@ -1,7 +1,8 @@
-// "What's new" screen: page 1 = last 3 changelogs, page 2 = animated "report bugs on GitHub" with a button that opens the issues page.
+// "What's new" screen: page 1 = last changelog, page 2 = "Join the Discord": bug reports and suggestions go through tickets, plus feature votes and sneak peeks.
 // Opened by DispatchUISystem (binding realisticEMS.news) after the setup screen or once per version; closing sends closeNews.
 // Same window as the setup screen (styles come from intro.scss). Gameface: no CSS grid/gap/variables, SVG animated through attributes.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { store } from "./store";
 import { bindValue, trigger, useValue } from "cs2/api";
 import { pick, useLang } from "./i18n";
 import "./intro.scss";
@@ -9,18 +10,123 @@ import "./news.scss";
 
 const news$ = bindValue<boolean>("realisticEMS", "news", false);
 const newsBug$ = bindValue<boolean>("realisticEMS", "newsBug", false);
-// Direct report (LogExport.Send): screenshot list from ReportShots (url empty until the thumbnail is made), consent, send progress.
-const shots$ = bindValue<string>("realisticEMS", "shots", "[]");
-const canSend$ = bindValue<boolean>("realisticEMS", "canSend", false);
-const reportState$ = bindValue<string>("realisticEMS", "reportState", "");
-const MAX_SHOTS = 3; // ReportShots.Max
-type Shot = { name: string; url: string; time: string };
 
 type Section = { kind: "new" | "fixed" | "removed"; items: string[] };
 type Entry = { v: string; en: Section[]; de: Section[]; fr?: Section[]; es?: Section[] };
 
-// Newest first. Keep only the last 3 here; older ones live on GitHub. When adding a version, also bump Mod.Version (Mod.cs).
+// Newest first. Keep only the latest here; older ones live on the GitHub releases page. When adding a version, also bump Mod.Version (Mod.cs).
 const LOG: Entry[] = ([
+    {
+        v: "26.0.7b",
+        en: [
+            { kind: "new", items: [
+                "Ambulance: calls follow the clock. More traffic accidents in rush hour, more sick people in the morning and evening, more assaults on weekend nights.",
+                "Ambulance: Call times page. Draw how many calls each type gets per hour, weekdays and weekends apart; Advanced shows all 32 call codes. Above 100 % extra calls happen, extra traffic calls are real crashes.",
+                "Ambulance: everyone in a crashed car is a patient and gets an ambulance.",
+                "Ambulance, and every unit heading to a traffic accident: stuck within 100 m of the call, or facing a detour around one-way streets, it drives the last stretch against the direction.",
+                "Fire: engines use the emergency corridor like ambulances and police.",
+                "Police: draw patrol routes like a bus line, with check stops. A map overlay shows crime hotspots while you plan.",
+                "Police: manhunt for escaped criminals. Set the chance they are found, the search time and the cars sent.",
+                "Driving: pedestrians wait at crossings for vehicles with lights on. Emergency vehicles pass jams on a tram track beside the road.",
+                "Interface: new home screen with Ambulance, Fire and Police apps, each with its own dashboard.",
+                "Interface: fire response rules. Engines, ambulances and street closure per alarm level.",
+                "Interface: call archive. The last 500 finished calls are kept with the city and can be searched.",
+                "Interface: built-in wiki for every option and a guided tour.",
+                "Performance: the panel updates on a timer, not every frame; almost not at all while paused or while you build roads. Map markers only redraw when a vehicle moves.",
+                "Languages: Russian.",
+                "Thanks to Arthaix for the Russian translation.",
+            ] },
+            { kind: "fixed", items: [
+                "Hospital capacity counts building upgrades. Small clinics no longer show 2000 %.",
+                "Call numbers stay on the patient during transport and disappear when the call ends.",
+                "Tutorial, dark mode, theme and home layout are kept after a restart.",
+            ] },
+            { kind: "removed", items: [
+                "3D Pro map: too heavy for the game.",
+            ] },
+        ],
+        de: [
+            { kind: "new", items: [
+                "Rettung: Einsätze folgen der Uhrzeit. Mehr Verkehrsunfälle im Berufsverkehr, mehr Kranke am Morgen und Abend, mehr Tätlichkeiten in Wochenendnächten.",
+                "Rettung: Seite Einsatzzeiten. Zeichne, wie viele Einsätze jede Art pro Stunde bekommt, Werktage und Wochenende getrennt; Erweitert zeigt alle 32 Einsatzcodes. Über 100 % gibt es zusätzliche Einsätze, zusätzliche Verkehrseinsätze sind echte Unfälle.",
+                "Rettung: Alle Insassen eines Unfallautos sind Patienten und bekommen einen RTW.",
+                "Rettung und jedes Fahrzeug zu einem Verkehrsunfall: Steckt es bis 100 m vor dem Einsatzort fest oder müsste er um Einbahnstraßen herumfahren, fährt es das letzte Stück gegen die Fahrtrichtung.",
+                "Feuerwehr: Löschfahrzeuge fahren durch die Rettungsgasse wie RTW und Polizei.",
+                "Polizei: Streifenrouten wie eine Buslinie zeichnen, mit Kontrollpunkten. Beim Planen zeigt eine Karte die Kriminalitäts-Hotspots.",
+                "Polizei: Fahndung nach geflohenen Tätern. Einstellbar sind Fundchance, Suchdauer und entsandte Streifen.",
+                "Fahren: Fußgänger warten an Übergängen auf Fahrzeuge mit Blaulicht. Einsatzfahrzeuge überholen Staus auf dem Gleis daneben.",
+                "Oberfläche: neuer Startbildschirm mit Apps für Rettung, Feuerwehr und Polizei, jede mit eigenem Dashboard.",
+                "Oberfläche: Alarm- und Ausrückeordnung. Fahrzeuge, RTW und Straßensperre je Alarmstufe.",
+                "Oberfläche: Einsatzarchiv. Die letzten 500 Einsätze werden mit der Stadt gespeichert und sind durchsuchbar.",
+                "Oberfläche: eingebautes Wiki zu jeder Option und eine geführte Tour.",
+                "Leistung: Das Panel aktualisiert nach Zeit statt jedes Frame, in der Pause und beim Straßenbau kaum noch. Kartenmarker zeichnen nur neu, wenn sich ein Fahrzeug bewegt.",
+                "Sprachen: Russisch.",
+                "Danke an Arthaix für die russische Übersetzung.",
+            ] },
+            { kind: "fixed", items: [
+                "Krankenhausbetten zählen Ausbauten mit. Kleine Kliniken zeigen keine 2000 % mehr.",
+                "Einsatznummern bleiben während des Transports beim Patienten und verschwinden, wenn der Einsatz endet.",
+                "Tour, Dunkelmodus, Farbschema und Startbildschirm bleiben nach einem Neustart erhalten.",
+            ] },
+            { kind: "removed", items: [
+                "3D-Pro-Karte: zu schwer für das Spiel.",
+            ] },
+        ],
+        fr: [
+            { kind: "new", items: [
+                "Ambulance : les appels suivent l'heure. Plus d'accidents de la route aux heures de pointe, plus de malades le matin et le soir, plus d'agressions les nuits de week-end.",
+                "Ambulance : page Heures d'appel. Dessinez le nombre d'appels de chaque type par heure, semaine et week-end séparés ; Avancé affiche les 32 codes. Au-dessus de 100 %, des appels s'ajoutent ; les appels de circulation en plus sont de vrais accidents.",
+                "Ambulance : tous les occupants d'une voiture accidentée sont des patients et reçoivent une ambulance.",
+                "Ambulance : bloquée à moins de 100 m de l'intervention, ou face à un détour par des sens uniques, elle fait le dernier tronçon à contresens.",
+                "Pompiers : les engins empruntent le couloir de secours comme les ambulances et la police.",
+                "Police : tracez des rondes comme une ligne de bus, avec des points de contrôle. Une carte montre les points chauds de la criminalité pendant la planification.",
+                "Police : chasse à l'homme pour les criminels en fuite. Réglez la chance de les trouver, la durée de recherche et les voitures envoyées.",
+                "Conduite : les piétons attendent aux passages les véhicules à gyrophares. Les véhicules d'urgence dépassent les bouchons sur la voie de tram voisine.",
+                "Interface : nouvel écran d'accueil avec les applis Ambulance, Pompiers et Police, chacune avec son tableau de bord.",
+                "Interface : règles d'engagement incendie. Engins, ambulances et fermeture de rue par niveau d'alarme.",
+                "Interface : archive des appels. Les 500 derniers appels sont gardés avec la ville et consultables.",
+                "Interface : wiki intégré pour chaque option et visite guidée.",
+                "Performance : le panneau se met à jour à intervalle fixe, plus à chaque image ; presque plus en pause ou pendant la construction de routes. Les marqueurs ne se redessinent que si un véhicule bouge.",
+                "Langues : russe.",
+                "Merci à Arthaix pour la traduction russe.",
+            ] },
+            { kind: "fixed", items: [
+                "La capacité des hôpitaux compte les extensions. Les petites cliniques n'affichent plus 2000 %.",
+                "Les numéros d'appel restent sur le patient pendant le transport et disparaissent à la fin de l'appel.",
+                "Visite, mode sombre, thème et écran d'accueil sont conservés après un redémarrage.",
+            ] },
+            { kind: "removed", items: [
+                "Carte 3D Pro : trop lourde pour le jeu.",
+            ] },
+        ],
+        es: [
+            { kind: "new", items: [
+                "Ambulancia: los avisos siguen la hora. Más accidentes de tráfico en hora punta, más enfermos por la mañana y por la tarde, más agresiones en las noches de fin de semana.",
+                "Ambulancia: página Horas de avisos. Dibuja cuántos avisos recibe cada tipo por hora, laborables y fin de semana por separado; Avanzado muestra los 32 códigos. Por encima del 100 % hay avisos extra; los avisos de tráfico extra son accidentes reales.",
+                "Ambulancia: todos los ocupantes de un coche accidentado son pacientes y reciben una ambulancia.",
+                "Ambulancia: atascada a menos de 100 m del aviso, o ante un rodeo por calles de sentido único, recorre el último tramo en sentido contrario.",
+                "Bomberos: las autobombas usan el pasillo de emergencia como las ambulancias y la policía.",
+                "Policía: dibuja rutas de patrulla como una línea de autobús, con puntos de control. Un mapa muestra los focos de delincuencia mientras planificas.",
+                "Policía: búsqueda de delincuentes fugados. Ajusta la probabilidad de encontrarlos, el tiempo de búsqueda y los coches enviados.",
+                "Conducción: los peatones esperan en los pasos a los vehículos con luces. Los vehículos de emergencia adelantan atascos por la vía del tranvía contigua.",
+                "Interfaz: nueva pantalla de inicio con apps de Ambulancia, Bomberos y Policía, cada una con su panel.",
+                "Interfaz: reglas de salida de bomberos. Autobombas, ambulancias y corte de calle por nivel de alarma.",
+                "Interfaz: archivo de avisos. Los últimos 500 avisos se guardan con la ciudad y se pueden buscar.",
+                "Interfaz: wiki integrada para cada opción y recorrido guiado.",
+                "Rendimiento: el panel se actualiza por tiempo, no en cada fotograma; casi nada en pausa o mientras construyes carreteras. Los marcadores solo se redibujan si un vehículo se mueve.",
+                "Idiomas: ruso.",
+                "Gracias a Arthaix por la traducción al ruso.",
+            ] },
+            { kind: "fixed", items: [
+                "La capacidad de los hospitales cuenta las ampliaciones. Las clínicas pequeñas ya no muestran 2000 %.",
+                "Los números de aviso siguen en el paciente durante el traslado y desaparecen al terminar el aviso.",
+                "El recorrido, el modo oscuro, el tema y la pantalla de inicio se conservan tras reiniciar.",
+            ] },
+            { kind: "removed", items: [
+                "Mapa 3D Pro: demasiado pesado para el juego.",
+            ] },
+        ],
+    },
     {
         v: "26.0.6b",
         en: [
@@ -360,162 +466,139 @@ const LOG: Entry[] = ([
             "Erste öffentliche Beta: Rettungswachen, AMPDS-Einsatzcodes, Notarztwagen, Versorgung vor Ort, Parken am Einsatzort und Einsatzfahrt.",
         ] }],
     },
-] as Entry[]).slice(0, 3);
+] as Entry[]).slice(0, 1);
 
 const TXT = {
     en: {
-        logTitle: "What's new", logSub: "Latest changes in Realistic EMS", latest: "Latest", ok: "OK",
-        older: "Older versions are listed on GitHub.", releases: "Releases",
-        kinds: { new: "New", fixed: "Fixed", removed: "Removed" },
-        bugTitle: "Found a bug?", bugSub: "Send a report straight from the game, or open an issue on GitHub.",
-        bug1: "Open the Issues page and describe what happened.", bug2: "Please attach the log file:", bug3: "Turn on Debug logging in the options, then press Export log and attach that folder.",
-        open: "Open GitHub Issues", close: "Close",
-        send: "Send report", notePh: "Describe what happened (optional, but very helpful)", sending: "Sending…", addShots: "Add screenshots", pickTitle: "Choose screenshots",
-        pickSub: `Up to ${MAX_SHOTS}, newest first. Sent smaller, about 800 px wide.`, done: "Done", cancel: "Cancel",
-        noShots: "No screenshots yet. Take one in photo mode, then come back.", loading: "Loading…",
-        noConsent: "To send directly, tick \"I agree to sending reports\" in Options → Realistic EMS.",
-        states: { sent: "Report sent. Thank you!", failed: "Sending failed. Check your connection or use GitHub.", cancelled: "Not sent.", noconsent: "Consent missing: see Options → Realistic EMS.", sending: "Sending…" } as Record<string, string>,
+        logTitle: "What's new",
+        logSub: "Latest changes in Realistic Emergency Services",
+        latest: "Latest",
+        ok: "OK",
+        older: "Older versions are listed on GitHub.",
+        releases: "Releases",
+        kinds: {"new":"New","fixed":"Fixed","removed":"Removed"},
+        bugTitle: "Join the Discord",
+        bugSub: "Bugs, ideas and first looks, all in one place.",
+        vote: "Vote on what gets built next.",
+        peek: "See new features before they ship.",
+        ticket: "Report a bug or send a suggestion. A ticket opens a private thread with the team.",
+        attach: "Attach screenshots and the log file to your ticket:",
+        file: "Logs/RealisticEMS.log",
+        join: "Join the Discord",
+        issues: "GitHub Issues",
+        close: "Close",
+        asset: "Recommended: the 2021 Volkswagen Caddy Maxi, made for this mod.",
+        getAsset: "Get it",
     },
     de: {
-        logTitle: "Was ist neu", logSub: "Neuigkeiten in Realistic EMS", latest: "Neu", ok: "OK",
-        older: "Ältere Versionen findest du auf GitHub.", releases: "Releases",
-        kinds: { new: "Neu", fixed: "Behoben", removed: "Entfernt" },
-        bugTitle: "Fehler gefunden?", bugSub: "Sende einen Bericht direkt aus dem Spiel oder eröffne ein Issue auf GitHub.",
-        bug1: "Öffne die Issues-Seite und beschreibe, was passiert ist.", bug2: "Hänge bitte die Logdatei an:", bug3: "Schalte in den Optionen Debug-Protokoll ein, klicke auf Protokoll exportieren und hänge den neuen Ordner an.",
-        open: "GitHub Issues öffnen", close: "Schließen",
-        send: "Bericht senden", notePh: "Beschreibe, was passiert ist (optional, aber sehr hilfreich)", sending: "Wird gesendet…", addShots: "Screenshots hinzufügen", pickTitle: "Screenshots auswählen",
-        pickSub: `Bis zu ${MAX_SHOTS}, neueste zuerst. Werden verkleinert gesendet, etwa 800 px breit.`, done: "Fertig", cancel: "Abbrechen",
-        noShots: "Noch keine Screenshots. Mach einen im Fotomodus und komm zurück.", loading: "Wird geladen…",
-        noConsent: "Zum direkten Senden in Optionen → Realistic EMS \"Ich stimme dem Senden von Berichten zu\" anhaken.",
-        states: { sent: "Bericht gesendet. Danke!", failed: "Senden fehlgeschlagen. Prüfe die Verbindung oder nutze GitHub.", cancelled: "Nicht gesendet.", noconsent: "Zustimmung fehlt: siehe Optionen → Realistic EMS.", sending: "Wird gesendet…" } as Record<string, string>,
+        logTitle: "Was ist neu",
+        logSub: "Neuigkeiten in Realistic Emergency Services",
+        latest: "Neu",
+        ok: "OK",
+        older: "Ältere Versionen findest du auf GitHub.",
+        releases: "Releases",
+        kinds: {"new":"Neu","fixed":"Behoben","removed":"Entfernt"},
+        bugTitle: "Komm auf den Discord",
+        bugSub: "Fehler, Ideen und erste Einblicke an einem Ort.",
+        vote: "Stimme ab, was als Nächstes gebaut wird.",
+        peek: "Sieh neue Funktionen, bevor sie erscheinen.",
+        ticket: "Melde einen Fehler oder sende einen Vorschlag. Ein Ticket öffnet einen privaten Chat mit dem Team.",
+        attach: "Hänge Screenshots und die Logdatei an dein Ticket:",
+        file: "Logs/RealisticEMS.log",
+        join: "Zum Discord",
+        issues: "GitHub Issues",
+        close: "Schließen",
+        asset: "Empfohlen: der VW Caddy Maxi 2021, gemacht für diesen Mod.",
+        getAsset: "Holen",
     },
     fr: {
-        logTitle: "Nouveautés", logSub: "Derniers changements de Realistic EMS", latest: "Nouveau", ok: "OK",
-        older: "Les versions plus anciennes sont sur GitHub.", releases: "Versions",
-        kinds: { new: "Nouveau", fixed: "Corrigé", removed: "Retiré" },
-        bugTitle: "Un bug ?", bugSub: "Envoyez un rapport directement depuis le jeu, ou ouvrez un ticket sur GitHub.",
-        bug1: "Ouvrez la page Issues et décrivez ce qui s'est passé.", bug2: "Joignez le fichier journal :", bug3: "Activez la journalisation Debug dans les options, puis cliquez sur Exporter le journal et joignez ce dossier.",
-        open: "Ouvrir GitHub Issues", close: "Fermer",
-        send: "Envoyer le rapport", notePh: "Décrivez ce qui s'est passé (facultatif, mais très utile)", sending: "Envoi…", addShots: "Ajouter des captures", pickTitle: "Choisir des captures",
-        pickSub: `Jusqu'à ${MAX_SHOTS}, les plus récentes d'abord. Envoyées réduites, environ 800 px de large.`, done: "Terminé", cancel: "Annuler",
-        noShots: "Pas encore de capture. Prenez-en une en mode photo, puis revenez.", loading: "Chargement…",
-        noConsent: "Pour envoyer directement, cochez « J'accepte l'envoi de rapports » dans Options → Realistic EMS.",
-        states: { sent: "Rapport envoyé. Merci !", failed: "Échec de l'envoi. Vérifiez votre connexion ou utilisez GitHub.", cancelled: "Non envoyé.", noconsent: "Accord manquant : voir Options → Realistic EMS.", sending: "Envoi…" } as Record<string, string>,
+        logTitle: "Nouveautés",
+        logSub: "Derniers changements de Realistic Emergency Services",
+        latest: "Nouveau",
+        ok: "OK",
+        older: "Les versions plus anciennes sont sur GitHub.",
+        releases: "Versions",
+        kinds: {"new":"Nouveau","fixed":"Corrigé","removed":"Retiré"},
+        bugTitle: "Rejoignez le Discord",
+        bugSub: "Bugs, idées et avant-premières au même endroit.",
+        vote: "Votez pour la prochaine fonctionnalité.",
+        peek: "Découvrez les nouveautés avant leur sortie.",
+        ticket: "Signalez un bug ou envoyez une suggestion. Un ticket ouvre un fil privé avec l'équipe.",
+        attach: "Joignez des captures et le fichier journal à votre ticket :",
+        file: "Logs/RealisticEMS.log",
+        join: "Rejoindre le Discord",
+        issues: "GitHub Issues",
+        close: "Fermer",
+        asset: "Recommandé : le Volkswagen Caddy Maxi 2021, fait pour ce mod.",
+        getAsset: "Obtenir",
     },
     es: {
-        logTitle: "Novedades", logSub: "Últimos cambios en Realistic EMS", latest: "Nuevo", ok: "OK",
-        older: "Las versiones anteriores están en GitHub.", releases: "Versiones",
-        kinds: { new: "Nuevo", fixed: "Corregido", removed: "Eliminado" },
-        bugTitle: "¿Has encontrado un error?", bugSub: "Envía un informe directamente desde el juego o abre una incidencia en GitHub.",
-        bug1: "Abre la página de Issues y describe lo que pasó.", bug2: "Adjunta el archivo de registro:", bug3: "Activa el registro Debug en las opciones, pulsa Exportar registro y adjunta esa carpeta.",
-        open: "Abrir GitHub Issues", close: "Cerrar",
-        send: "Enviar informe", notePh: "Describe lo que pasó (opcional, pero muy útil)", sending: "Enviando…", addShots: "Añadir capturas", pickTitle: "Elegir capturas",
-        pickSub: `Hasta ${MAX_SHOTS}, las más recientes primero. Se envían reducidas, unos 800 px de ancho.`, done: "Listo", cancel: "Cancelar",
-        noShots: "Aún no hay capturas. Haz una en el modo foto y vuelve.", loading: "Cargando…",
-        noConsent: "Para enviar directamente, marca «Acepto el envío de informes» en Opciones → Realistic EMS.",
-        states: { sent: "Informe enviado. ¡Gracias!", failed: "Error al enviar. Revisa tu conexión o usa GitHub.", cancelled: "No enviado.", noconsent: "Falta el consentimiento: ver Opciones → Realistic EMS.", sending: "Enviando…" } as Record<string, string>,
+        logTitle: "Novedades",
+        logSub: "Últimos cambios en Realistic Emergency Services",
+        latest: "Nuevo",
+        ok: "OK",
+        older: "Las versiones anteriores están en GitHub.",
+        releases: "Versiones",
+        kinds: {"new":"Nuevo","fixed":"Corregido","removed":"Eliminado"},
+        bugTitle: "Únete al Discord",
+        bugSub: "Errores, ideas y adelantos en un solo lugar.",
+        vote: "Vota qué se construye a continuación.",
+        peek: "Mira las novedades antes de que salgan.",
+        ticket: "Informa de un error o envía una sugerencia. Un ticket abre un hilo privado con el equipo.",
+        attach: "Adjunta capturas y el archivo de registro a tu ticket:",
+        file: "Logs/RealisticEMS.log",
+        join: "Unirse al Discord",
+        issues: "GitHub Issues",
+        close: "Cerrar",
+        asset: "Recomendado: el Volkswagen Caddy Maxi 2021, hecho para este mod.",
+        getAsset: "Obtener",
+    },
+    ru: {
+        logTitle: "Что нового",
+        logSub: "Последние изменения в Realistic Emergency Services",
+        latest: "Новое",
+        ok: "OK",
+        older: "Более старые версии есть на GitHub.",
+        releases: "Релизы",
+        kinds: {"new":"Новое","fixed":"Исправлено","removed":"Удалено"},
+        bugTitle: "Заходите в Discord",
+        bugSub: "Ошибки, идеи и первые показы в одном месте.",
+        vote: "Голосуйте, что сделать дальше.",
+        peek: "Смотрите новые функции до выхода.",
+        ticket: "Сообщите об ошибке или отправьте предложение. Тикет открывает закрытый чат с командой.",
+        attach: "Приложите к тикету скриншоты и файл журнала:",
+        file: "Logs/RealisticEMS.log",
+        join: "Перейти в Discord",
+        issues: "GitHub Issues",
+        close: "Закрыть",
+        asset: "Рекомендуем: Volkswagen Caddy Maxi 2021, сделан для этого мода.",
+        getAsset: "Скачать",
     },
 };
 
-// ---- Bug report animation: a bug runs in, writes an issue (title, text, log file), a green tick closes the loop.
-const clamp = (p: number) => Math.max(0, Math.min(1, p));
-const EO = (p: number) => 1 - (1 - clamp(p)) ** 3;
-const BUG_SVG = `<svg viewBox="0 -100 600 500" preserveAspectRatio="xMidYMid meet">
-<rect class="ncard" x="210" y="34" width="360" height="232" rx="24" fill="#131c2b" stroke="#2a374d" stroke-width="3"/>
-<circle class="o" cx="248" cy="78" r="14" fill="none" stroke="#4ade80" stroke-width="5" transform="rotate(-90 248 78)"/><circle class="od" cx="248" cy="78" r="4" fill="#4ade80"/>
-<path class="l l1" d="M278 78H520" stroke="#e8eef7" stroke-width="10" stroke-linecap="round" fill="none"/>
-<path class="l l2" d="M238 128H540" stroke="#3a465c" stroke-width="8" stroke-linecap="round" fill="none"/>
-<path class="l l3" d="M238 156H500" stroke="#3a465c" stroke-width="8" stroke-linecap="round" fill="none"/>
-<path class="l l4" d="M238 184H460" stroke="#3a465c" stroke-width="8" stroke-linecap="round" fill="none"/>
-<rect class="lchip" x="238" y="212" width="210" height="34" rx="17" fill="#182131" stroke="#3ea6ff" stroke-width="2"/>
-<text class="lchip" x="343" y="235" text-anchor="middle" font-size="16" fill="#8fa0b8">RealisticEMS.log</text>
-<circle class="ok" cx="530" cy="228" r="22" fill="none" stroke="#4ade80" stroke-width="5" stroke-linecap="round" transform="rotate(-90 530 228)"/>
-<path class="tick" d="M519 228l8 8 15-17" fill="none" stroke="#4ade80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-<g class="bug">
-<g class="lg"><path d="M-14 -14L-8 -34" /><path d="M0 -14L6 -34" /><path d="M14 -14L20 -34" /><path d="M-14 14L-8 34" /><path d="M0 14L6 34" /><path d="M14 14L20 34" /></g>
-<path d="M36 -6L54 -22M36 6L54 22" stroke="#7a1f1f" stroke-width="4" stroke-linecap="round" fill="none"/>
-<ellipse rx="30" ry="22" fill="#ff5d5d"/><circle cx="34" r="12" fill="#c43b3b"/>
-<circle cx="-8" cy="-8" r="5" fill="#8f2323"/><circle cx="6" cy="6" r="5" fill="#8f2323"/><circle cx="-14" cy="8" r="4" fill="#8f2323"/>
-<circle cx="39" cy="-5" r="2.6" fill="#fff"/><circle cx="39" cy="5" r="2.6" fill="#fff"/>
-</g></svg>`;
+// ---- Discord page: three channel messages slide in one after the other (vote bars grow, sneak-peek tiles pop, ticket gets answered).
+const Channel = ({ name, text, children, n }: { name: string; text: string; children: any; n: number }) => (
+    <div className="dcmsg" style={{ animationDelay: (0.15 + n * 0.14).toFixed(2) + "s" }}>
+        <div className="dcch"><b>#</b><span>{name}</span></div>
+        <div className="dctext">{text}</div>
+        {children}
+    </div>
+);
 
-function mountBug(root: HTMLElement) {
-    root.innerHTML = BUG_SVG;
-    const q = (s: string) => root.querySelector(s) as SVGElement;
-    const lines: [SVGElement, number, number][] = [[q(".l1"), 242, 1.9], [q(".l2"), 302, 2.4], [q(".l3"), 262, 2.8], [q(".l4"), 222, 3.2]];
-    const legs = Array.from(root.querySelectorAll(".lg path")) as SVGElement[];
-    legs.forEach(l => { l.setAttribute("stroke", "#7a1f1f"); l.setAttribute("stroke-width", "5"); l.setAttribute("stroke-linecap", "round"); l.setAttribute("fill", "none"); });
-    const draw = (el: SVGElement, len: number, p: number) => {
-        el.setAttribute("stroke-dasharray", `${p * len} ${len}`);
-        el.setAttribute("opacity", p > 0 ? "1" : "0");
-    };
-    const card = q(".ncard"), bug = q(".bug"), o = q(".o"), od = q(".od"), ok = q(".ok"), tick = q(".tick");
-    const chips = Array.from(root.querySelectorAll(".lchip"));
-    const t0 = performance.now();
-    let raf = 0, settled = false;
-    const frame = () => {
-        const t = (performance.now() - t0) / 1000;
-        const walking = t < 1.5;
-        const x = -60 + 170 * EO((t - 0.1) / 1.4);
-        const y = 150 - (t > 1.6 ? Math.abs(Math.sin((t - 1.6) * 2.2)) * 8 : Math.sin(t * 14) * 2);
-        bug.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
-        legs.forEach((l, i) => l.setAttribute("transform", `translate(${(Math.sin(t * (walking ? 20 : 4) + i * 1.6) * (walking ? 4 : 1.2)).toFixed(2)} 0)`));
-        if (!settled) { // everything but the idle bug reaches its end state by 5.15 s; one pass past that, then idle
-            settled = t >= 5.2;
-            card.setAttribute("opacity", String(clamp(t / 0.4)));
-            draw(o, 88, clamp((t - 1.5) / 0.5));
-            od.setAttribute("opacity", t > 1.9 ? "1" : "0");
-            lines.forEach(([el, len, at]) => draw(el, len, clamp((t - at) / 0.5)));
-            chips.forEach(c => c.setAttribute("opacity", String(clamp((t - 3.7) / 0.4))));
-            draw(ok, 138, clamp((t - 4.3) / 0.5));
-            draw(tick, 40, clamp((t - 4.8) / 0.35));
-        }
-        raf = requestAnimationFrame(frame);
-    };
-    frame();
-    return () => { cancelAnimationFrame(raf); root.innerHTML = ""; };
-}
-
-const BugAnim = () => {
-    const ref = useRef<HTMLDivElement>(null);
-    useEffect(() => (ref.current ? mountBug(ref.current) : undefined), []);
-    return <div className="bugstage" ref={ref} />;
-};
-
-// M3 full-screen dialog inside the card: thumbnails 3 per row, tap to toggle (max MAX_SHOTS), check badge on picked ones.
-const ShotPicker = ({ T, initial, onDone, onCancel }: { T: typeof TXT.en; initial: string[]; onDone: (p: string[]) => void; onCancel: () => void }) => {
-    const shots: Shot[] = JSON.parse(useValue(shots$) || "[]");
-    const [draft, setDraft] = useState<string[]>(initial);
-    const toggle = (n: string) => setDraft(d => d.includes(n) ? d.filter(x => x !== n) : d.length < MAX_SHOTS ? [...d, n] : d);
+// Changelog line; the translator's name opens their mod page. Gameface lays text nodes out as separate boxes, so the parts sit in a flex row.
+const CREDIT = "Arthaix";
+const Line = ({ text, n }: { text: string; n: number }) => {
+    const at = text.indexOf(CREDIT);
     return (
-        <div className="sp-picker">
-            <div className="sp-head">
-                <div>
-                    <h2>{T.pickTitle}</h2>
-                    <p className="sub">{T.pickSub}</p>
+        <div className="li" style={{ animationDelay: (n * 0.04).toFixed(2) + "s" }}>
+            <i />
+            {at < 0 ? <span>{text}</span> : (
+                <div className="credit">
+                    <div>{text.slice(0, at).trim()}</div>
+                    <button className="link" onClick={() => trigger("realisticEMS", "openArthaix")}>{CREDIT}</button>
+                    <div>{text.slice(at + CREDIT.length).trim()}</div>
                 </div>
-                <span className="sp-count">{draft.length}/{MAX_SHOTS}</span>
-            </div>
-            <div className="sp-grid">
-                {shots.length === 0 && <div className="sp-empty">{T.noShots}</div>}
-                {shots.map(s => {
-                    const on = draft.includes(s.name);
-                    const full = !on && draft.length >= MAX_SHOTS;
-                    return (
-                        <button key={s.name} className={`sp-shot${on ? " sel" : ""}${full ? " full" : ""}`} onClick={() => toggle(s.name)}>
-                            <div className="sp-img">
-                                {s.url ? <img src={s.url} /> : <span className="sp-load">{T.loading}</span>}
-                                {on && <i className="sp-badge">{draft.indexOf(s.name) + 1}</i>}
-                            </div>
-                            <span className="sp-time">{s.time}</span>
-                        </button>
-                    );
-                })}
-            </div>
-            <div className="nav">
-                <button id="back" onClick={onCancel}>{T.cancel}</button>
-                <button className="go" onClick={() => onDone(draft)}>{T.done}</button>
-            </div>
+            )}
         </div>
     );
 };
@@ -525,17 +608,9 @@ export const EmsNews = () => {
     const bug = useValue(newsBug$);
     const lang = useLang();
     const [page, setPage] = useState(0);
-    const [picking, setPicking] = useState(false);
-    const [picked, setPicked] = useState<string[]>([]);
-    const [note, setNote] = useState("");
     let dark = false; // follows the main panel's dark-mode toggle
-    try { dark = localStorage.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
-    const canSend = useValue(canSend$);
-    const reportState = useValue(reportState$);
-    const shots: Shot[] = JSON.parse(useValue(shots$) || "[]");
-    useEffect(() => { if (open) { setPage(bug ? 1 : 0); setPicking(false); } }, [open]);
-    useEffect(() => { if (open && page === 1) trigger("realisticEMS", "listShots"); }, [open, page]); // refreshes consent + list
-    useEffect(() => { if (reportState === "sent") { setPicked([]); setNote(""); } }, [reportState]);
+    try { dark = store.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
+    useEffect(() => { if (open) setPage(bug ? 1 : 0); }, [open]);
     if (!open) return null;
     const T = pick(lang, TXT);
     const close = () => trigger("realisticEMS", "closeNews");
@@ -552,70 +627,64 @@ export const EmsNews = () => {
                     <div className="nbody">
                         {LOG.map((e, n) => (
                             <div className="entry" key={e.v}>
-                                <div className="ver">{e.v}{n === 0 && <span className="tagnew">{T.latest}</span>}</div>
+                                <div className="ver"><span>{e.v}</span>{n === 0 && <span className="tagnew">{T.latest}</span>}</div>
                                 {pick(lang, e).map(s => (
                                     <div key={s.kind}>
                                         <div className={"sec " + s.kind}>{T.kinds[s.kind]}</div>
-                                        {s.items.map(t => <div className="li" key={t}><i /><span>{t}</span></div>)}
+                                        {s.items.map((t, i) => <Line key={t} text={t} n={i} />)}
                                     </div>
                                 ))}
                             </div>
                         ))}
                         <div className="older">
+                            <span>{T.asset}</span>
+                            <div className="btns">
+                                <button className="chip" onClick={() => trigger("realisticEMS", "openCaddy")}>{T.getAsset}</button>
+                            </div>
+                        </div>
+                        <div className="older">
                             <span>{T.older}</span>
-                            <div style={{ display: "flex", flexDirection: "row" }}>
-                                <button className="chip" onClick={() => trigger("realisticEMS", "openReleases")}>{T.releases}</button>
-                                <button className="chip" style={{ marginLeft: "8rem" }} onClick={() => trigger("realisticEMS", "openDiscord")}>Discord</button>
+                            <div className="btns">
+                                <button className="chip tonal" onClick={() => trigger("realisticEMS", "openReleases")}>{T.releases}</button>
+                                <button className="chip" onClick={() => trigger("realisticEMS", "openDiscord")}>Discord</button>
                             </div>
                         </div>
                     </div>
                 ) : (
-                    <>
-                        <BugAnim />
-                        <div className="bugtext">
-                            <div>{T.bug1}</div>
-                            <div>{T.bug2}</div>
-                            <div className="file">Logs/RealisticEMS.log</div>
-                            <div>{T.bug3}</div>
-                            <div className="url">github.com/BrickCraftLP/Realistic-EMS-CS2/issues</div>
-                        </div>
-                        <div className="sp-strip">
-                            {picked.map(n => {
-                                const s = shots.find(x => x.name === n);
-                                return (
-                                    <button key={n} className="sp-mini" title={n} onClick={() => setPicked(picked.filter(x => x !== n))}>
-                                        {s && s.url ? <img src={s.url} /> : null}
-                                        <i className="sp-x">×</i>
-                                    </button>
-                                );
-                            })}
-                            <button className="sp-add" disabled={!canSend} onClick={() => setPicking(true)}>
-                                <span className="sp-plus">+</span>{T.addShots}
-                            </button>
-                        </div>
-                        <textarea className="bugnote" value={note} maxLength={1500} placeholder={T.notePh}
-                            onChange={e => setNote(e.target.value)} />
-                        <div className={`sp-hint${reportState === "failed" || reportState === "noconsent" ? " err" : ""}`}>
-                            {!canSend ? T.noConsent : T.states[reportState] || ""}
-                        </div>
-                    </>
+                    <div className="dc">
+                        <Channel n={0} name="feature-votes" text={T.vote}>
+                            <div className="dcbars">
+                                {[78, 46, 24].map((w, i) => (
+                                    <div className={"dcrow" + (i === 0 ? " lead" : "")} key={w}>
+                                        <div className="dcfill" style={{ width: w + "%", animationDelay: (0.55 + i * 0.12).toFixed(2) + "s" }} />
+                                    </div>
+                                ))}
+                            </div>
+                        </Channel>
+                        <Channel n={1} name="sneak-peeks" text={T.peek}>
+                            <div className="dcpeek">
+                                {[0, 1, 2].map(i => <i key={i} style={{ animationDelay: (0.75 + i * 0.1).toFixed(2) + "s" }} />)}
+                            </div>
+                        </Channel>
+                        <Channel n={2} name="open-a-ticket" text={T.ticket}>
+                            <div className="dcticket">
+                                <i className="t1" /><i className="t2" />
+                                <span className="dccheck"><svg viewBox="0 0 24 24" style={{ width: "22rem", height: "22rem" }}><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
+                            </div>
+                        </Channel>
+                        <div className="dcnote"><span>{T.attach}</span><b>{T.file}</b></div>
+                    </div>
                 )}
                 <div className="nav">
                     {page === 0
                         ? <button className="go" onClick={() => setPage(1)}>{T.ok}</button>
                         : <>
-                            <button className="go" disabled={!canSend || reportState === "sending"}
-                                onClick={() => trigger("realisticEMS", "sendReport", picked.join("|") + String.fromCharCode(10) + note)}>
-                                {reportState === "sending" ? T.sending : T.send}
-                            </button>
-                            <button className="ghost" onClick={() => trigger("realisticEMS", "openIssues")}>GitHub</button>
-                            <button className="ghost" onClick={() => trigger("realisticEMS", "openBugDiscord")}>Discord</button>
-                            <button className="ghost" onClick={close}>{T.close}</button>
+                            <button className="go" onClick={() => trigger("realisticEMS", "openBugDiscord")}>{T.join}</button>
+                            <button className="ghost" onClick={() => trigger("realisticEMS", "openIssues")}>{T.issues}</button>
+                            <button className="ghost text" onClick={close}>{T.close}</button>
                         </>}
                 </div>
-                {picking && <ShotPicker T={T} initial={picked}
-                    onDone={p => { setPicked(p); setPicking(false); }} onCancel={() => setPicking(false)} />}
-                <div className="dots"><i className="on" /><i className={page === 1 ? "on" : ""} /></div>
+                <div className="dots"><i className={page === 0 ? "cur" : ""} /><i className={page === 1 ? "cur" : ""} /></div>
             </div>
         </div>
     );

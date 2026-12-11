@@ -34,12 +34,11 @@ namespace RealisticEMS
     {
         public enum Level { Small, Medium, Large, Industrial, Public }
         //                                     Small Medium Large Industrial Public
-        internal static readonly int[] Engines = { 2, 3, 5, 4, 5 };
+        // engines, escalation, minimum scene hours, ambulances and street closure per level: FireAao (editable table)
         /// <summary>Minimum fire brigade time on scene, from dispatch, in fire-clock hours (what the panel shows):
         /// after the fire is out the engines stay for overhaul and fire watch, the street stays closed.</summary>
-        private static readonly int[] MinHours = { 4, 4, 6, 6, 6 };
         // ponytail: fixed escalation timer, setting if players want it.
-        private const int EscalateMinutes = 20, MaxAlarm = 3;
+        private const int EscalateMinutes = 20;
         /// <summary>The fire's clock (dispatch time shown, escalation) runs this many times slower than game time.</summary>
         public const float FireClock = 2f;
         /// <summary>Share of the minimum scene time the fire burns once engines work; the rest is overhaul / fire watch.</summary>
@@ -56,7 +55,7 @@ namespace RealisticEMS
             public bool EnginesReleased; // controlled period over: held engines back to vanilla to put out the rest
             public uint OutAt; // frame the fire went out (0: still burning); the scene stays until MinHours are over
             public readonly HashSet<Entity> Engines = new HashSet<Entity>(); // engines that worked this fire: held after it is out
-            public uint MinFrames => (uint)(MinHours[(int)Level] * 60 * OnSceneCareSystem.FramesPerGameMinute * FireClock); // game frames
+            public uint MinFrames => (uint)(FireAao.Get(Level).Hours * 60 * OnSceneCareSystem.FramesPerGameMinute * FireClock); // game frames
             public uint BurnEnd => Start + (uint)(MinFrames * BurnShare) + SetupFrames; // setup delays the end of the fire
             public static uint SetupFrames => (uint)(Mod.Setting.FireSetupMinutes * OnSceneCareSystem.FramesPerGameMinute * FireClock); // the fire is out by then once engines work
             public bool Over(uint now) => OutAt != 0 && now - Start >= MinFrames;
@@ -120,7 +119,7 @@ namespace RealisticEMS
                 ComponentType.ReadOnly<CarCurrentLane>(), ComponentType.ReadOnly<Game.Pathfind.PathOwner>(),
                 ComponentType.Exclude<Game.Objects.Stopped>(), ComponentType.Exclude<ParkedCar>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_CarPathfind = GetEntityQuery(ComponentType.ReadWrite<PathfindCarData>());
-            m_Traffic = GetEntityQuery(ComponentType.ReadOnly<Car>(), ComponentType.ReadWrite<Game.Pathfind.PathOwner>(), ComponentType.ReadOnly<Game.Pathfind.PathElement>(),
+            m_Traffic = GetEntityQuery(ComponentType.ReadOnly<Car>(), ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadWrite<Game.Pathfind.PathOwner>(), ComponentType.ReadOnly<Game.Pathfind.PathElement>(),
                 ComponentType.Exclude<ParkedCar>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_FirePrefabs = GetEntityQuery(ComponentType.ReadOnly<FireData>(), ComponentType.ReadOnly<EventData>(), ComponentType.ReadOnly<PrefabData>());
         }
@@ -148,25 +147,25 @@ namespace RealisticEMS
                 alive.Add(b);
                 if (!Scenes.TryGetValue(b, out var s))
                 {
-                    var level = Classify(b);
+                    var level = Classify(b); var aao = FireAao.Get(level);
                     s = Scenes[b] = new Scene { Level = level, Alarm = 1, Since = now, Start = now, Road = em.GetComponentData<Building>(b).m_RoadEdge, Code = CodeFor(level, 1) };
                     FindEnds(b, s);
                     s.Staging = FindStaging(b, s.Road);
                     int closed = 0;
-                    if (Mod.Setting.CloseStreetAtFire) { foreach (var r in s.Roads) closed += SetClosed(r, true); RerouteThrough(s.Roads); }
-                    s.Closed = Mod.Setting.CloseStreetAtFire;
-                    Dispatch(b, s, Engines[(int)level] - 1); // vanilla already sends the first engine
+                    if (Mod.Setting.CloseStreetAtFire && aao.Close) { foreach (var r in s.Roads) closed += SetClosed(r, true); RerouteThrough(s.Roads); }
+                    s.Closed = Mod.Setting.CloseStreetAtFire && aao.Close;
+                    Dispatch(b, s, aao.Engines - 1); // vanilla already sends the first engine
                     SendEngines(b, s);
-                    Log.Info($"fire_alarm building={b.Index} code={s.Code} level={level} alarm=1 engines={Engines[(int)level]} " +
+                    Log.Info($"fire_alarm building={b.Index} code={s.Code} level={level} alarm=1 engines={aao.Engines} " +
                         $"closed_segments={s.Roads.Count} closed_lanes={closed} road_blocks={(s.Closed ? s.Cordons.Count : 0)} at_crossings={string.Join(",", s.Cordons.ConvertAll(c => c.node.Index))}");
                     continue;
                 }
                 // Next alarm only while no engine is at work yet (fire not under control); the debug button always.
-                if (s.Alarm < MaxAlarm && (ForceEscalate.Remove(b) || s.ControlFrom == 0 && FireFrames(now - s.Since) > EscalateMinutes * OnSceneCareSystem.FramesPerGameMinute))
+                if (s.Alarm < FireAao.Get(s.Level).MaxAlarm && (ForceEscalate.Remove(b) || s.ControlFrom == 0 && FireFrames(now - s.Since) > EscalateMinutes * OnSceneCareSystem.FramesPerGameMinute))
                 {
                     s.Alarm++; s.Since = now; s.Code = CodeFor(s.Level, s.Alarm);
-                    Dispatch(b, s, EscalateEngines);
-                    Log.Info($"fire_alarm building={b.Index} code={s.Code} level={s.Level} alarm={s.Alarm} +{EscalateEngines} engines");
+                    Dispatch(b, s, FireAao.Get(s.Level).Escalate);
+                    Log.Info($"fire_alarm building={b.Index} code={s.Code} level={s.Level} alarm={s.Alarm} +{FireAao.Get(s.Level).Escalate} engines");
                 }
             }
             foreach (var b in burning) if (Scenes.TryGetValue(b, out var sc) && sc.Pending > 0) SendEngines(b, sc);
@@ -231,7 +230,8 @@ namespace RealisticEMS
             if (!now && frame - s.RescueTry < RescueRetry) return;
             // Units keep vanishing on the way (no route to staging): stop; patients fall back to vanilla dispatch.
             if (ResponderDispatchSystem.StandbyLost.TryGetValue(b, out var lost) && lost >= MaxStandbyLost) return;
-            int rtw = math.max(0, s.Code.Rtw - m_Responders.StandbyCount(b, false));
+            int wantRtw = FireAao.Get(s.Level).Ambulances; if (wantRtw < 0) wantRtw = s.Code.Rtw;
+            int rtw = math.max(0, wantRtw - m_Responders.StandbyCount(b, false));
             int nef = Mod.Setting.EnableNef ? math.max(0, s.Code.Nef - m_Responders.StandbyCount(b, true)) : 0;
             if (rtw + nef == 0) return;
             s.RescueTry = frame;
@@ -254,12 +254,14 @@ namespace RealisticEMS
             var em = EntityManager;
             var at = em.GetComponentData<Game.Objects.Transform>(b).m_Position;
             using var all = m_Addresses.ToEntityArray(Allocator.Temp);
+            using var where = m_Addresses.ToComponentDataArray<Game.Objects.Transform>(Allocator.Temp); // every building of the city: copied at once, not looked up one by one
             Entity best = Entity.Null; float bestScore = float.MaxValue;
-            foreach (var o in all)
+            for (int i = 0; i < all.Length; i++)
             {
-                if (o == b) continue;
-                float d = math.distance(at.xz, em.GetComponentData<Game.Objects.Transform>(o).m_Position.xz);
+                float d = math.distance(at.xz, where[i].m_Position.xz);
                 if (d < 70f || d > 160f) continue;
+                var o = all[i];
+                if (o == b) continue;
                 float score = math.abs(d - 100f) + (em.GetComponentData<Building>(o).m_RoadEdge == road ? 0f : 40f);
                 if (score < bestScore) { bestScore = score; best = o; }
             }
@@ -341,7 +343,6 @@ namespace RealisticEMS
         private const int ArriveWait = 192; // frames standing still near the fire
         private const int ManoeuvreWait = 768; // frames moving near the fire without getting closer (turning around)
 
-        private const int EscalateEngines = 2;
         /// <summary>
         /// Sends pending engines (ResponderDispatchSystem.SpawnEngines: one column per station, nearest first, volunteers
         /// counted with their turnout). Engines still missing: asked again every RetryFrames (30 s).
@@ -377,7 +378,7 @@ namespace RealisticEMS
             int opened = 0;
             foreach (var r in s.Roads) if (!stillClosed.Contains(r)) opened += SetClosed(r, false);
             s.Closed = false;
-            Log.Info($"fire_under_control building={b.Index} fire watch engine={keep.Index} until {MinHours[(int)s.Level]} h after dispatch, engines_home={sent} reopened_lanes={opened}");
+            Log.Info($"fire_under_control building={b.Index} fire watch engine={keep.Index} until {FireAao.Get(s.Level).Hours} h after dispatch, engines_home={sent} reopened_lanes={opened}");
         }
 
         private bool AnyEngineLeft(Scene s)
@@ -461,13 +462,13 @@ namespace RealisticEMS
         private Entity PostNear(Entity b, Entity edge, Entity crossing)
         {
             var em = EntityManager;
-            if (crossing == Entity.Null) return Entity.Null;
+            if (crossing == Entity.Null || !em.HasBuffer<ConnectedBuilding>(edge)) return Entity.Null;
             var at = em.GetComponentData<Node>(crossing).m_Position;
-            using var all = m_Addresses.ToEntityArray(Allocator.Temp);
             Entity best = Entity.Null; float bestDist = float.MaxValue;
-            foreach (var o in all)
+            foreach (var cb in em.GetBuffer<ConnectedBuilding>(edge, true))
             {
-                if (o == b || em.GetComponentData<Building>(o).m_RoadEdge != edge) continue;
+                var o = cb.m_Building;
+                if (o == b || em.HasComponent<Owner>(o) || em.HasComponent<Deleted>(o) || !em.HasComponent<Game.Objects.Transform>(o)) continue;
                 float d = math.distance(at.xz, em.GetComponentData<Game.Objects.Transform>(o).m_Position.xz);
                 if (d < bestDist) { bestDist = d; best = o; }
             }
@@ -576,16 +577,27 @@ namespace RealisticEMS
         /// as arrived there (EndPathHere), like a driver turned away at the road block. Cars already inside drive out.
         /// </summary>
         // ponytail: buses are left alone (stopping one off its route breaks its line); a stop on a closed street is still served.
+        private const float ClosureLookout = 800f; // a car is stopped at most four path steps before the closed street
         private void StopAtClosure()
         {
             var em = EntityManager;
             var closed = new HashSet<Entity>();
+            var min = new float2(float.MaxValue); var max = new float2(float.MinValue); // box around the closed streets
             foreach (var s in Scenes.Values)
-                if (s.Closed) foreach (var r in s.Roads) foreach (var (lane, _) in Cordon.MainLanes(em, r)) closed.Add(lane);
+                if (s.Closed) foreach (var r in s.Roads) foreach (var (lane, curve) in Cordon.MainLanes(em, r))
+                {
+                    closed.Add(lane);
+                    min = math.min(min, math.min(curve.m_Bezier.a.xz, curve.m_Bezier.d.xz)); max = math.max(max, math.max(curve.m_Bezier.a.xz, curve.m_Bezier.d.xz));
+                }
             if (closed.Count == 0) return;
+            min -= ClosureLookout; max += ClosureLookout;
             using var cars = m_Traffic.ToEntityArray(Allocator.Temp);
-            foreach (var car in cars)
+            using var where = m_Traffic.ToComponentDataArray<Game.Objects.Transform>(Allocator.Temp);
+            for (int c = 0; c < cars.Length; c++)
             {
+                var at = where[c].m_Position.xz;
+                if (math.any(at < min) || math.any(at > max)) continue; // all traffic of the city passes here: the cheap test first
+                var car = cars[c];
                 if ((em.GetComponentData<Car>(car).m_Flags & CarFlags.Emergency) != 0) continue;
                 if (em.HasComponent<Game.Vehicles.PoliceCar>(car) || em.HasComponent<Game.Vehicles.FireEngine>(car) || em.HasComponent<Game.Vehicles.Ambulance>(car)
                     || em.HasComponent<Game.Vehicles.PublicTransport>(car) || !em.HasComponent<CarCurrentLane>(car)) continue;
@@ -642,7 +654,7 @@ namespace RealisticEMS
                 var s = new Scene { Level = level, Alarm = 1, Since = now, Start = now, Road = em.GetComponentData<Building>(b).m_RoadEdge, Code = CodeFor(level, 1) };
                 FindEnds(b, s);
                 Scenes[b] = s;
-                s.Closed = Mod.Setting.EnableFireAlarms && Mod.Setting.CloseStreetAtFire && s.Road != Entity.Null;
+                s.Closed = Mod.Setting.EnableFireAlarms && Mod.Setting.CloseStreetAtFire && FireAao.Get(level).Close && s.Road != Entity.Null;
                 if (s.Closed) roads.UnionWith(s.Roads);
             }
             using var lanes = m_CarLanes.ToEntityArray(Allocator.Temp);

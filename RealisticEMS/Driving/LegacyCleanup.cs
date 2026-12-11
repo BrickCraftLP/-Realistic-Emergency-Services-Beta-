@@ -77,10 +77,10 @@ namespace RealisticEMS
                         float d = MathUtils.Distance(em.GetComponentData<Curve>(sl.m_SubLane).m_Bezier, pos, out float t);
                         if (d < bestDistance) { best = sl.m_SubLane; bestDistance = d; bestT = t; }
                     }
-                if (best == Entity.Null) { em.AddComponent<Deleted>(car); return; }
-                // Unlist from the lanes it leaves, else the entries go stale (see HighwayExit.KeepGapLane).
+                // Unlist from the lanes it leaves (also when it is deleted), else the entries go stale (see HighwayExit.KeepGapLane).
                 if (em.HasBuffer<LaneObject>(cl.m_Lane)) NetUtils.RemoveLaneObject(em.GetBuffer<LaneObject>(cl.m_Lane), car);
                 if (em.HasBuffer<LaneObject>(cl.m_ChangeLane)) NetUtils.RemoveLaneObject(em.GetBuffer<LaneObject>(cl.m_ChangeLane), car);
+                if (best == Entity.Null) { em.AddComponent<Deleted>(car); return; }
                 cl.m_Lane = best;
                 cl.m_ChangeLane = Entity.Null;
                 cl.m_CurvePosition = new float3(bestT, bestT, 1f);

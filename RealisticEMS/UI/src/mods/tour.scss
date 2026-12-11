@@ -1,0 +1,16 @@
+// Tutorial pill (tour.tsx). Gameface: no grid/gap/variables. Positions in px (from getBoundingClientRect), sizes in rem.
+@keyframes et-ring { from { transform: scale(1); opacity: 0.9; } to { transform: scale(1.12); opacity: 0.15; } }
+@keyframes et-in { from { opacity: 0; } to { opacity: 1; } }
+
+.ems-tour { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 90; pointer-events: none; }
+.ems-tour .ring { position: absolute; border: 3rem solid #4db2ff; border-radius: 14rem; box-shadow: 0 0 14rem #4db2ff; animation: et-ring 0.9s ease-in-out infinite alternate; transition: left 0.35s, top 0.35s, width 0.35s, height 0.35s; }
+.ems-tour .pill {
+    position: absolute; display: flex; flex-direction: row; align-items: center; min-width: 260rem; max-width: 520rem; padding: 8rem 8rem 8rem 18rem; border-radius: 32rem;
+    background-color: #ffffff; color: #191c20; font-size: 15rem; box-shadow: 0 6rem 22rem rgba(0, 0, 0, 0.3); pointer-events: auto; animation: et-in 0.3s both;
+    transition: left 0.4s cubic-bezier(0.23, 1, 0.32, 1), top 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.ems-tour.dark .pill { background-color: #23272e; color: #e2e2e9; box-shadow: 0 6rem 22rem rgba(0, 0, 0, 0.6); }
+.ems-tour .n { flex: none; font-size: 12rem; font-weight: 700; opacity: 0.6; margin-right: 12rem; }
+.ems-tour .txt { flex: 1; min-width: 0; }
+.ems-tour button { flex: none; height: 32rem; margin-left: 6rem; padding: 0 14rem; border-radius: 16rem; font-size: 13rem; font-weight: 600; background-color: rgba(128, 128, 128, 0.25); color: inherit; }
+.ems-tour button.go { background-color: #4db2ff; color: #06223a; }

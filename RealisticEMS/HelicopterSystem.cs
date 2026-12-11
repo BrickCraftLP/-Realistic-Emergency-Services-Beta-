@@ -55,13 +55,13 @@ namespace RealisticEMS
 
         private readonly Dictionary<Entity, Mission> m_Missions = new Dictionary<Entity, Mission>(); // heli -> mission
         private readonly HashSet<Entity> m_Decided = new HashSet<Entity>();   // patients whose transport was decided
-        private readonly HashSet<Entity> m_Rolled = new HashSet<Entity>();    // patients with an on-scene roll done
         private readonly Dictionary<Entity, Entity> m_Handover = new Dictionary<Entity, Entity>(); // ambulance -> heli
-        private readonly Dictionary<(Entity, Entity), bool> m_Reach = new Dictionary<(Entity, Entity), bool>();
         private readonly List<(Entity site, float3 pos)> m_Sites = new List<(Entity, float3)>();
         private uint m_SitesAt = uint.MaxValue;
 
-        private EntityQuery m_Ambulances, m_Hospitals, m_HeliBases, m_MedHelis, m_Parks, m_NetChanges, m_Clutter;
+        private EntityQuery m_Ambulances, m_Hospitals, m_HeliBases, m_MedHelis, m_Parks;
+        private RoadReachSystem m_Roads;
+        private Game.Objects.SearchSystem m_Search;
         private TerrainSystem m_Terrain;
         private int m_BasesSeen; // hospitals with any helicopter slot, from the last NearestHeliBase (debug message)
         private PrefabSystem m_Prefabs;
@@ -118,6 +118,8 @@ namespace RealisticEMS
             m_Prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
             m_Sim = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
+            m_Roads = World.GetOrCreateSystemManaged<RoadReachSystem>();
+            m_Search = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
             m_Responders = World.GetOrCreateSystemManaged<ResponderDispatchSystem>();
             m_Ambulances = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Hospitals = GetEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.ReadOnly<Transform>(),
@@ -129,24 +131,12 @@ namespace RealisticEMS
             m_Parks = GetEntityQuery(ComponentType.ReadOnly<Game.Buildings.Park>(), ComponentType.ReadOnly<Transform>(), ComponentType.ReadOnly<PrefabRef>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Terrain = World.GetOrCreateSystemManaged<TerrainSystem>();
-            // Trees and static props (benches, lamps, goals...) block a landing spot; buildings do not (the park itself).
-            m_Clutter = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[] { ComponentType.ReadOnly<Transform>() },
-                Any = new[] { ComponentType.ReadOnly<Tree>(), ComponentType.ReadOnly<Static>() },
-                None = new[] { ComponentType.ReadOnly<Building>(), ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
-            });
-            m_NetChanges = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[] { ComponentType.ReadOnly<Game.Net.Edge>() },
-                Any = new[] { ComponentType.ReadOnly<Created>(), ComponentType.ReadOnly<Deleted>() },
-            });
         }
 
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_Missions.Clear(); m_Decided.Clear(); m_Rolled.Clear(); m_Handover.Clear(); m_NoRoute.Clear(); m_Reach.Clear(); m_Sites.Clear();
+            m_Missions.Clear(); m_Decided.Clear(); m_Handover.Clear(); m_NoRoute.Clear(); m_Sites.Clear();
             m_SitesAt = uint.MaxValue;
             m_LoggedBases.Clear(); m_FreeAt.Clear(); m_Recalled.Clear();
             m_Restore = true;
@@ -165,12 +155,11 @@ namespace RealisticEMS
             StartNoRouteHandovers();
             HoldArrivingHandovers(); // every frame
             if (now % 16 != 0) return;
-            if (!m_NetChanges.IsEmptyIgnoreFilter) m_Reach.Clear();
-            if (m_SitesAt == uint.MaxValue || now - m_SitesAt > 4096) RefreshSites(now);
 
             ScanAmbulances(now);
             foreach (var heli in new List<Entity>(m_Missions.Keys)) UpdateMission(heli, m_Missions[heli], now);
             CleanupHandedOver();
+            if (now % 256 == 0) m_Decided.RemoveWhere(p => !EntityManager.HasComponent<HealthProblem>(p)); // cured: the next emergency is a new case
             if (now % 256 == 0) ClinicTransfers(now);
             RefreshCallUnits();
         }
@@ -221,7 +210,7 @@ namespace RealisticEMS
         private readonly HashSet<Entity> m_Plain = new HashSet<Entity>(); // landing sites that are plain parks (open grass), not sports fields
 
         // ponytail: fixed landing-zone size; a CS2 medical heli needs roughly a 25-30 m circle.
-        private const float ClearRadius = 10f, MaxSlope = 1.5f, Cell = 64f;
+        private const float ClearRadius = 10f, MaxSlope = 1.5f;
 
         /// <summary>Flat enough to land: highest minus lowest terrain sample within MaxSlope metres.</summary>
         public static bool IsFlat(float[] heights)
@@ -231,14 +220,11 @@ namespace RealisticEMS
             return hi - lo <= MaxSlope;
         }
 
-        private static int2 CellOf(float3 p) => (int2)math.floor(p.xz / Cell);
-
         /// <summary>
         /// Parks whose centre is flat and free of trees and props. Sports fields first; plain parks (open grass)
-        /// count too, ranked behind. Runs every 4096 frames: objects only change when the player builds.
+        /// count too, ranked behind. Runs when a site is needed and the list is older than 4096 frames.
         /// </summary>
-        // ponytail: one pass over all trees/static props bucketed by a 64 m grid, O(objects + sites).
-        // Cars parked on the field are not checked.
+        // ponytail: cars parked on the field are not checked.
         private void RefreshSites(uint now)
         {
             m_SitesAt = now;
@@ -246,7 +232,6 @@ namespace RealisticEMS
             var em = EntityManager;
             var heights = m_Terrain.GetHeightData();
             var candidates = new List<(Entity site, float3 pos, bool sports)>();
-            var grid = new Dictionary<int2, List<int>>();
             using (var parks = m_Parks.ToEntityArray(Allocator.Temp))
                 foreach (var p in parks)
                 {
@@ -257,30 +242,31 @@ namespace RealisticEMS
                         samples[k++] = TerrainUtils.SampleHeight(ref heights, pos + new float3(off.x, 0, off.y));
                     if (!IsFlat(samples)) continue;
                     bool sports = m_Prefabs.TryGetPrefab(em.GetComponentData<PrefabRef>(p).m_Prefab, out PrefabBase prefab) && IsLandingName(prefab.name);
-                    var c = CellOf(pos);
-                    if (!grid.TryGetValue(c, out var list)) grid[c] = list = new List<int>();
-                    list.Add(candidates.Count);
                     candidates.Add((p, pos, sports));
                 }
             if (candidates.Count == 0) return;
 
+            // Trees and static props (benches, lamps, goals...) block a landing spot; buildings do not (the park itself).
             var blocked = new bool[candidates.Count];
-            using (var objects = m_Clutter.ToComponentDataArray<Transform>(Allocator.Temp))
-            using (var entities = m_Clutter.ToEntityArray(Allocator.Temp))
-                for (int o = 0; o < objects.Length; o++)
+            var tree = m_Search.GetStaticSearchTree(readOnly: true, out var deps);
+            deps.Complete();
+            var near = new SidewalkParkingSystem.Near { Found = new List<Entity>() };
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var (site, at, sports) = candidates[i];
+                near.Box = new Colossal.Mathematics.Bounds2(at.xz - ClearRadius, at.xz + ClearRadius);
+                near.Found.Clear();
+                tree.Iterate(ref near);
+                foreach (var o in near.Found)
                 {
-                    var t = objects[o];
+                    if (!em.HasComponent<Transform>(o) || em.HasComponent<Building>(o) || em.HasComponent<Deleted>(o)) continue;
                     // A sports field's own fittings (goals, line decals) belong to it; its trees still block.
-                    var owner = em.HasComponent<Owner>(entities[o]) && !em.HasComponent<Tree>(entities[o]) ? em.GetComponentData<Owner>(entities[o]).m_Owner : Entity.Null;
-                    var c = CellOf(t.m_Position);
-                    for (int dx = -1; dx <= 1; dx++)
-                        for (int dz = -1; dz <= 1; dz++)
-                        {
-                            if (!grid.TryGetValue(c + new int2(dx, dz), out var list)) continue;
-                            foreach (var i in list)
-                                if (!blocked[i] && !(candidates[i].sports && owner == candidates[i].site) && math.distancesq(t.m_Position.xz, candidates[i].pos.xz) < ClearRadius * ClearRadius) blocked[i] = true;
-                        }
+                    if (sports && !em.HasComponent<Tree>(o) && em.HasComponent<Owner>(o) && em.GetComponentData<Owner>(o).m_Owner == site) continue;
+                    if (math.distancesq(em.GetComponentData<Transform>(o).m_Position.xz, at.xz) >= ClearRadius * ClearRadius) continue;
+                    blocked[i] = true;
+                    break;
                 }
+            }
 
             for (int i = 0; i < candidates.Count; i++)
             {
@@ -294,6 +280,7 @@ namespace RealisticEMS
 
         private Entity NearestFreeSite(float3 at)
         {
+            if (m_SitesAt == uint.MaxValue || m_Sim.frameIndex - m_SitesAt > 4096) RefreshSites(m_Sim.frameIndex);
             Entity best = Entity.Null; float bestDist = SiteRadius;
             foreach (var (site, pos) in m_Sites)
             {
@@ -310,40 +297,11 @@ namespace RealisticEMS
             return false;
         }
 
-        /// <summary>Road connection between two buildings (BFS over road edges). Detects islands.</summary>
-        // ponytail: O(road edges) per new pair, cached until any edge is built or removed.
+        /// <summary>Both buildings have road access and some road links them. False: an island.</summary>
         private bool Reachable(Entity from, Entity to)
         {
-            if (m_Reach.TryGetValue((from, to), out var ok)) return ok;
-            var em = EntityManager;
-            Entity start = em.HasComponent<Building>(from) ? em.GetComponentData<Building>(from).m_RoadEdge : Entity.Null;
-            Entity goal = em.HasComponent<Building>(to) ? em.GetComponentData<Building>(to).m_RoadEdge : Entity.Null;
-            ok = false;
-            if (start != Entity.Null && goal != Entity.Null)
-            {
-                var seen = new HashSet<Entity> { start };
-                var queue = new Queue<Entity>();
-                queue.Enqueue(start);
-                while (queue.Count > 0 && !ok)
-                {
-                    var edge = queue.Dequeue();
-                    if (edge == goal) { ok = true; break; }
-                    if (!em.HasComponent<Game.Net.Edge>(edge)) continue;
-                    var e = em.GetComponentData<Game.Net.Edge>(edge);
-                    foreach (var node in new[] { e.m_Start, e.m_End })
-                    {
-                        if (!em.HasBuffer<Game.Net.ConnectedEdge>(node)) continue;
-                        var connected = em.GetBuffer<Game.Net.ConnectedEdge>(node);
-                        for (int i = 0; i < connected.Length; i++)
-                        {
-                            var next = connected[i].m_Edge;
-                            if (em.HasComponent<Game.Net.Road>(next) && seen.Add(next)) queue.Enqueue(next);
-                        }
-                    }
-                }
-            }
-            m_Reach[(from, to)] = m_Reach[(to, from)] = ok;
-            return ok;
+            var area = m_Roads.AreaOf(from);
+            return area != Entity.Null && area == m_Roads.AreaOf(to);
         }
 
         /// <summary>Nearest trauma hospital with free beds (any if none has room). traumaOnly false: clinics too, trauma preferred.</summary>

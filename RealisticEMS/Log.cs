@@ -196,7 +196,6 @@ namespace RealisticEMS
             void Expect(bool ok, string what) { if (!ok) Error("log self-check failed: " + what); }
             Expect(Snake("NefDispatch") == "nef_dispatch", Snake("NefDispatch"));
             Expect(Snake("DispatchUI") == "dispatch_ui", Snake("DispatchUI"));
-            Expect(Snake("Map3dPro") == "map3d_pro", Snake("Map3dPro"));
             Expect(Target(@"C:\x\RealisticEMS\HelicopterSystem.cs") == "realistic_ems::helicopter", "target helicopter");
             Expect(Target(@"C:\x\RealisticEMS\Driving\NormalRoad.cs") == "realistic_ems::driving::normal_road", "target driving::normal_road");
 

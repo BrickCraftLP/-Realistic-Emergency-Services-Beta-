@@ -40,7 +40,7 @@ namespace RealisticEMS
             lane.m_LaneFlags |= CarLaneFlags.FixedLane;
             st.Pinned.Add(lane.m_Lane);
             int at = Array.IndexOf(cw.Lanes, lane.m_Lane);
-            float target = at >= 0 ? cw.EvTarget(at, lane.m_CurvePosition.x, m_Frame) : 0f; // a lane the layout lacks (short turn lane): its centre
+            float target = at >= 0 ? AroundBuses(e, st, cw, at, cw.EvTarget(at, lane.m_CurvePosition.x, m_Frame)) : 0f; // a lane the layout lacks (short turn lane): its centre
             // Exit ahead its own lane has no connection to (ramp on the far side): change over lane by lane before the
             // junction, else it reaches the end on the wrong lane, re-plans and drives on past the exit.
             int exit = at >= 0 && !cw.TwoWay && RemainingDistance(lane) < ExitPrepDistance ? ExitLane(e, lane, cw, at) : -1;

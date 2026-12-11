@@ -69,7 +69,8 @@ namespace RealisticEMS
             }
             var p = m_Responders.PatientOf(e);
             if (p == Entity.Null) p = HelicopterSystem.PatientOf(e); // doctor shuttle police car
-            if (p != Entity.Null || !em.TryGetComponent<Target>(e, out var t) || t.m_Target == Entity.Null) return p;
+            if (p != Entity.Null || !(em.HasComponent<PoliceCar>(e) || em.HasComponent<FireEngine>(e))
+                || !em.TryGetComponent<Target>(e, out var t) || t.m_Target == Entity.Null) return p;
             // After a load ResponderDispatchSystem forgets its cars: match by call location instead.
             using var amb = m_Ambulances.ToEntityArray(Allocator.Temp);
             foreach (var v in amb)

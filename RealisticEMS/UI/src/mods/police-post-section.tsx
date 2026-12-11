@@ -14,6 +14,7 @@ export const PolicePostSection = (p: { post: boolean; cars: number; status: stri
             <PanelSectionRow left={t("Polizeiwache", "Police post")} right={
                 <button onClick={() => trigger("PolicePostSection", "toggle")}
                     style={{ padding: "4rem 12rem", borderRadius: "16rem", backgroundColor: "#aac7ff", color: "#0a305f", fontWeight: 600 }}>{label}</button>} />
+            {p.post && <PanelSectionRow left={t("Parkplatz vor dem Haus", "Parking out front")} right={t("Nur für Streifenwagen reserviert", "Reserved for police cars")} />}
             {note && <PanelSectionRow left={note} />}
         </PanelSection>
     );

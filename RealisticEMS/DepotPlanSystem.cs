@@ -213,6 +213,7 @@ namespace RealisticEMS
             var depot = DepotPrefab();
             if (depot == Entity.Null) { m_Status = "noprefab"; return; }
             var tried = new HashSet<Entity>();
+            var reaches = new Dictionary<Entity, Dictionary<Entity, float>>();
             while (m_After < 0.9f && m_Sites.Count < MaxNewDepots)
             {
                 var cands = new List<(Entity n, float w)>();
@@ -221,7 +222,7 @@ namespace RealisticEMS
                 Site best = null; HashSet<Entity> bestReach = null;
                 foreach (var (n, _) in cands.GetRange(0, math.min(Candidates, cands.Count)))
                 {
-                    var reach = Reach(new[] { n }, limit);
+                    if (!reaches.TryGetValue(n, out var reach)) reaches[n] = reach = Reach(new[] { n }, limit); // same in every pass
                     float gain = 0; foreach (var r in reach.Keys) if (!covered.Contains(r) && demand.TryGetValue(r, out var w)) gain += w;
                     if (best != null && gain <= best.gain) continue;
                     var site = lots.Find(n, m_Graph, depot, demolish, roads, ref heights);

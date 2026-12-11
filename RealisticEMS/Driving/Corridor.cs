@@ -95,6 +95,8 @@ namespace RealisticEMS
             public float[] Ev, RampEv;              // emergency vehicle line from each lane's centre
             public float[] KerbShift, KerbEv;       // kerb layout for fire engines (normal roads only, else null)
             public Entity Opposite;                 // a lane of the oncoming carriageway beside lane 0 (moves away too)
+            public Entity Track;                    // dedicated tram track beside lane 0 (TramTrack.cs), Null if none
+            public float TrackOffset;               // its centre from lane 0's centre
             public float Length;
             public bool Highway, TwoWay, RampStart, RampEnd, WasKerb;
             public int ActiveUntil = int.MinValue, ActiveSince, KerbUntil = int.MinValue, KerbSince;
@@ -162,6 +164,7 @@ namespace RealisticEMS
             for (int k = 0; k < n; k++) { cw.Ev[k] = line - offset[k]; cw.RampEv[k] = rampLine - offset[k]; }
             if (!highway)
             {
+                (cw.Track, cw.TrackOffset) = TrackBeside(cw.Lanes[0]);
                 // Fire engines: everyone to the kerb, the oncoming carriageway beside it too (it shares the space).
                 cw.Opposite = OncomingPartner(cw.Lanes[0], single: false).lane;
                 cw.KerbShift = new float[n];
@@ -396,7 +399,7 @@ namespace RealisticEMS
                     foreach (var o in objects)
                     {
                         var car = o.m_LaneObject;
-                        if (!IsCivilian(car) || (m_ShiftedAt.TryGetValue(car, out var at) && at == m_Frame)) continue;
+                        if (!IsCivilian(car) || IsBus(car) || (m_ShiftedAt.TryGetValue(car, out var at) && at == m_Frame)) continue;
                         var cl = em.GetComponentData<CarCurrentLane>(car);
                         if (cl.m_Lane != lane || cl.m_ChangeLane != Entity.Null) continue;
                         m_Visited++;
@@ -507,8 +510,8 @@ namespace RealisticEMS
         // ---- Cost, logged once a minute ----
 
         private readonly System.Diagnostics.Stopwatch m_Watch = new System.Diagnostics.Stopwatch();
-        private double m_MsSum, m_MsMax;
-        private long m_VisitedSum;
+        private double m_MsSum, m_MsMax, m_MsJams, m_MsCopy, m_MsDrive, m_MsRest; // parts: see UpdateAll
+        private long m_VisitedSum, m_EvSum;
         private int m_StatFrames;
 
         private void Stats()
@@ -519,10 +522,12 @@ namespace RealisticEMS
             m_VisitedSum += m_Visited;
             if (++m_StatFrames < 3600) return;
             if (m_ActiveCws.Count > 0 || m_MsMax > 1.0)
-                Log.Trace($"corridor perf ms_per_frame={m_MsSum / m_StatFrames:F3} ms_max={m_MsMax:F2} active_carriageways={m_ActiveCws.Count} " +
+                Log.Info($"corridor perf ms_per_step={m_MsSum / m_StatFrames:F3} ms_max={m_MsMax:F2} " +
+                             $"jams={m_MsJams / m_StatFrames:F3} copy_and_wait={m_MsCopy / m_StatFrames:F3} drive={m_MsDrive / m_StatFrames:F3} rest={m_MsRest / m_StatFrames:F3} " +
+                             $"vehicles={(double)m_EvSum / m_StatFrames:F1} active_carriageways={m_ActiveCws.Count} " +
                              $"cars_per_frame={m_VisitedSum / m_StatFrames} shifted={m_ShiftedAt.Count} hidden={m_Hidden.Count} " +
                              $"relisted={m_ReListed} highway_edges={m_HighwayEdges.Count}");
-            m_MsSum = m_MsMax = 0; m_VisitedSum = 0; m_StatFrames = 0; m_ReListed = 0;
+            m_MsSum = m_MsMax = m_MsJams = m_MsCopy = m_MsDrive = m_MsRest = 0; m_VisitedSum = m_EvSum = 0; m_StatFrames = 0; m_ReListed = 0;
         }
 
     }

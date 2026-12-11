@@ -150,7 +150,8 @@ namespace RealisticEMS
             m_PoliceStations = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<PrefabRef>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_RouteStations = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<PatrolRoute>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(m_PolState = new RawValueBinding(Group, "polState", WritePolice));
-            AddBinding(new TriggerBinding<string>(Group, "setApp", app => { m_App = app; if (app == "pol") m_PolState.Update(); else m_State.Update(); }));
+            CreateFire(); // FIRE app: fireState (FireBoard.cs)
+            AddBinding(new TriggerBinding<string>(Group, "setApp", app => { m_App = app; PushApp(); }));
         }
 
         private void ClearPolice()
@@ -276,6 +277,7 @@ namespace RealisticEMS
                 if (c.Key == Entity.Null) continue;
                 seen.Add(e);
                 if (m_PolCounted.Add(c.Key)) { m_Pol.NewCall(); m_Pol.Coded(LevelIndex(c.Level), c.Reason); PolCallInfo(c); }
+                if (Mod.Setting.KeepCallHistory && !c.Ems) { var ci = PolCallInfo(c); LogLive(c.Key, 'P', ci.no, ci.addr, c.Code, c.Level, c.Reason, m_Units.TryGetCallsign(e, out var cs) ? cs : $"#{e.Index}"); }
                 bool onScene = status == "am Einsatzort";
                 // first seen already on scene (e.g. just loaded): no response time, the alarm time is unknown
                 if (!m_PolDispatch.TryGetValue(e, out var d) || d.site != c.Key) d = (c.Key, now, onScene);
@@ -285,7 +287,7 @@ namespace RealisticEMS
             foreach (var gone in m_PolDispatch.Keys.Where(e => !seen.Contains(e)).ToList()) m_PolDispatch.Remove(gone);
             var live = new HashSet<Entity>(m_PolDispatch.Values.Select(d => d.site)); // finished calls drop their number
             m_PolCounted.IntersectWith(live);
-            foreach (var gone in m_PolCallInfo.Keys.Where(k => !live.Contains(k)).ToList()) m_PolCallInfo.Remove(gone);
+            foreach (var gone in m_PolCallInfo.Keys.Where(k => !live.Contains(k)).ToList()) { LogClosed(gone, 'P'); m_PolCallInfo.Remove(gone); }
         }
 
         private void PolSample()
@@ -296,7 +298,7 @@ namespace RealisticEMS
 
         private void WritePolice(IJsonWriter w)
         {
-            if (m_App != "pol") { w.WriteNull(); return; } // not built during load or while another app shows; setApp("pol") updates it
+            if (!Shows("pol")) { w.WriteNull(); return; } // not built during load or while another app shows; setApp("pol") updates it
             // Own type names (pol.*): a TypeBegin name written with a different property set than elsewhere (ems.* in Write)
             // crashed cohtml natively in TypeEnd. Shared names (ems.Station, ems.Stats) must keep identical properties.
             var em = EntityManager;
@@ -364,7 +366,7 @@ namespace RealisticEMS
             foreach (var (s, r) in rows)
             {
                 PatrolRoutes.TryGet(em, s, r.m_Id, out _, m_RouteWps);
-                var path = PatrolRoutes.Path(em, s, r.m_Id, m_RouteWps);
+                var path = PatrolLeg.Path(em, m_RouteWps);
                 var key = (s, r.m_Id);
                 PatrolRouteSystem.Running.TryGetValue(key, out var running);
                 PatrolRouteSystem.Warnings.TryGetValue(key, out var warn);
@@ -397,6 +399,7 @@ namespace RealisticEMS
             ems.Clear(); foreach (var v in m_Ems.Save()) ems.Add(v);
             var pol = EntityManager.HasBuffer<PolHistory>(city) ? EntityManager.GetBuffer<PolHistory>(city) : EntityManager.AddBuffer<PolHistory>(city);
             pol.Clear(); foreach (var v in m_Pol.Save()) pol.Add(new PolHistory { v = v });
+            PersistCallLog(city);
         }
 
         private void LoadHistories()
@@ -405,6 +408,7 @@ namespace RealisticEMS
             if (city == Entity.Null) return;
             if (EntityManager.HasBuffer<EmsHistory>(city)) { var b = EntityManager.GetBuffer<EmsHistory>(city, true); var l = new List<int>(b.Length); for (int i = 0; i < b.Length; i++) l.Add(b[i].v); m_Ems.Load(l); }
             if (EntityManager.HasBuffer<PolHistory>(city)) { var b = EntityManager.GetBuffer<PolHistory>(city, true); var l = new List<int>(b.Length); for (int i = 0; i < b.Length; i++) l.Add(b[i].v); m_Pol.Load(l); }
+            LoadCallLog(city);
         }
 
         internal static void SelfCheck() => StatLog.SelfCheck();

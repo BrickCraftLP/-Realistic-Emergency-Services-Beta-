@@ -1,0 +1,255 @@
+// Home screen (home.tsx), port of UI/prototype/home-android-auto.html with its own palette (.pd dark / .pl light).
+// Game UI limits: no gap, color-mix, container units, :has, grid, inset: margins, JS-mixed colours and JS sizing instead.
+$ease: cubic-bezier(0.2, 0, 0, 1);
+$ez: cubic-bezier(0.32, 0.72, 0, 1);
+
+// ---- palette (prototype :root / [data-theme]) ----
+.pd, .pl { --acc: #ffd54a; --on-acc: #3b2f00; --danger: #ff5449; }
+.pd { --h-bg: #0d1016; --h-card: #1a1d24; --h-card2: #23272f; --h-map: #16213a; --h-ink: #f1f3f8; --h-ink2: #aab0bd; --h-pill: #2d3139; --h-act: #4a3f1a; --h-sh: 0 2rem 6rem rgba(0, 0, 0, 0.25), 0 12rem 32rem rgba(0, 0, 0, 0.35); }
+.pl { --h-bg: #e9ecf3; --h-card: #ffffff; --h-card2: #f1f3f9; --h-map: #dfe7f5; --h-ink: #1b1e26; --h-ink2: #5a6070; --h-pill: #e3e6ee; --h-act: #fdecb0; --h-sh: 0 1rem 3rem rgba(30, 40, 70, 0.06), 0 10rem 30rem rgba(30, 40, 70, 0.10); }
+
+// ---- rail ----
+.rail { position: relative; z-index: 50; /* above the dock overlays: the game ignores pointer-events: none on them */ flex: none; width: 104rem; margin-left: 24rem; // shell has margin -10rem: this centres the rail between the panel edge and the grid
+    display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--h-ink); }
+.rclk { position: absolute; top: 8rem; left: 0; width: 104rem; display: block; text-align: center;
+    > svg, > div { margin-left: auto; margin-right: auto; } .fl { justify-content: center; } border-radius: 12rem; color: var(--h-ink); user-select: none; }
+.rclkEdit { cursor: pointer; outline: 2rem dashed var(--acc); outline-offset: 2rem; }
+.ct { font-weight: 600; line-height: 1; white-space: nowrap; }
+.ctRail { line-height: 1.3; letter-spacing: 0.5rem; }
+.cs { font-weight: 700; line-height: 0.95; text-align: center; i { display: block; font-style: normal; font-size: 0.4em; font-weight: 500; color: var(--h-ink2); } }
+.fl { display: flex; align-items: center; span { margin: 0 1.5rem; border-radius: 6rem; font-weight: 600; line-height: 1; } em { font-style: normal; color: var(--h-ink2); } }
+.hh, .mh { stroke: var(--h-ink); stroke-linecap: round; }
+.sh { stroke: var(--acc); stroke-linecap: round; }
+.tk { stroke: var(--h-ink2); stroke-width: 2; }
+.dt { fill: var(--h-ink2); }
+.rg { fill: none; stroke-width: 6; stroke: var(--h-ink2); stroke-opacity: 0.25; }
+.ra { fill: none; stroke-width: 6; stroke: var(--acc); stroke-linecap: round; }
+
+// rail clock popup: face picker (wheel / dots) + options
+.cpop { position: absolute; top: 124rem; left: 8rem; z-index: 20; width: 168rem; padding: 8rem; display: flex; flex-direction: column; background-color: var(--h-card); border-radius: 16rem; box-shadow: var(--h-sh);
+    > b { padding: 4rem 8rem; font-size: 13rem; font-weight: 500; color: var(--h-ink2); }
+    > button { margin-top: 4rem; padding: 10rem 12rem; border: 0; border-radius: 12rem; text-align: left; font-size: 14rem; background-color: var(--h-card2); color: var(--h-ink); cursor: pointer; }
+    > button.on { background-color: var(--acc); color: #3b2f00; font-weight: 600; } }
+.railR { margin-left: 0; margin-right: 24rem; }
+.railR .cpop { left: auto; right: 8rem; }
+.cfw { position: relative; flex: none; margin-top: 4rem; }
+.cfaces { height: 112rem; overflow: hidden; border-radius: 12rem; background-color: var(--h-card2); }
+.cfStrip { transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1); }
+.cface { position: relative; height: 112rem; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--h-ink); small { position: absolute; left: 10rem; bottom: 6rem; font-size: 11rem; color: var(--h-ink2); } }
+.cdots { position: absolute; right: 7rem; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center;
+    i { width: 6rem; height: 6rem; margin: 3rem 0; border-radius: 3rem; background-color: var(--h-ink2); opacity: 0.4; cursor: pointer; transition: height 0.2s, opacity 0.2s, background-color 0.2s; }
+    i.on { background-color: var(--acc); opacity: 1; height: 14rem; border-radius: 4rem; } }
+
+// dock: Material 3 surface container; slides out sideways in edit mode
+.apps { display: flex; flex-direction: column; align-items: center; padding: 14rem 8rem 12rem; background-color: var(--h-card); border-radius: 28rem;
+    transition: transform 0.6s $ez 0.1s, opacity 0.4s ease-out 0.1s; }
+.appsOut { transform: translateX(-140rem); opacity: 0; pointer-events: none; transition: transform 0.5s $ez, opacity 0.3s ease-out; }
+.railR .appsOut { transform: translateX(140rem); }
+.app {
+    position: relative; width: 80rem; margin-bottom: 10rem; display: flex; flex-direction: column; align-items: center; padding: 0;
+    color: var(--h-ink2); font-size: 12rem; font-weight: 500; letter-spacing: 0.5rem; background: none; border: 0; cursor: pointer; transition: opacity 0.2s;
+    &:last-child { margin-bottom: 0; }
+    .ic { position: relative; width: 60rem; height: 60rem; margin-bottom: 4rem; border-radius: 16rem; display: flex; align-items: center; justify-content: center; transition: background-color 0.2s, border-radius 0.2s, transform 0.15s; }
+    &:hover .ic { border-radius: 20rem; }
+    &:active .ic { transform: scale(0.94); }
+}
+.appOn .ic { border-radius: 24rem; box-shadow: 0 0 0 3rem var(--primary); }
+.soon { opacity: 0.55; cursor: default; }
+.badge { position: absolute; top: -4rem; right: 4rem; min-width: 18rem; height: 18rem; padding: 0 5rem; border-radius: 9rem; background-color: var(--danger); color: #fff; font-size: 11rem; font-weight: 500; line-height: 18rem; text-align: center; border-width: 2rem; border-style: solid; border-color: var(--h-card); box-sizing: content-box; }
+
+// edit pill (Add / Reset / Done); Add grows it sideways over the grid into the widget panel
+.ePill {
+    position: absolute; left: 8rem; top: 50%; z-index: 10; width: 88rem; height: 226rem; margin-top: -113rem; padding: 14rem 8rem 12rem; box-sizing: border-box;
+    display: flex; flex-direction: row; align-items: center; border-radius: 28rem; background-color: var(--h-card); box-shadow: var(--h-sh);
+    opacity: 0; visibility: hidden; pointer-events: none; transform: translateX(-140rem);
+    transition: transform 0.45s $ez, opacity 0.3s ease-out, visibility 0s linear 0.45s, width 0.5s $ez, height 0.5s $ez, margin-top 0.5s $ez;
+}
+.ePillOn { opacity: 1; visibility: visible; pointer-events: auto; transform: translateX(0);
+    transition: transform 0.7s $ez 0.15s, opacity 0.45s ease-out 0.15s, visibility 0s, width 0.55s $ez, height 0.55s $ez, margin-top 0.55s $ez; }
+.ePillBig { width: 680rem; height: 380rem; margin-top: -190rem; }
+.railR .ePill { left: auto; right: 8rem; flex-direction: row-reverse; transform: translateX(140rem); }
+.railR .ePillOn { transform: translateX(0); }
+.eBtns { flex: none; width: 72rem; display: flex; flex-direction: column; align-items: stretch;
+    > span { text-align: center; font-size: 12rem; font-weight: 500; letter-spacing: 0.5rem; color: var(--h-ink2); padding-bottom: 4rem; margin-bottom: 8rem; } }
+.pill { height: 52rem; margin-bottom: 8rem; padding: 0; border: 0; border-radius: 26rem; display: flex; align-items: center; justify-content: center;
+    background-color: var(--h-card2); color: var(--h-ink); font-size: 14rem; font-weight: 500; cursor: pointer; transition: transform 0.15s;
+    &:last-child { margin-bottom: 0; } &:hover { background-color: var(--h-pill); } &:active { transform: scale(0.97); } }
+.pillOn { background-color: var(--h-act); }
+.primary { background-color: var(--acc); color: var(--on-acc); &:hover { background-color: #ffe27a; } }
+.tPanel { position: absolute; left: 96rem; top: 12rem; height: 356rem; width: 580rem; overflow-x: hidden; overflow-y: auto; opacity: 0; visibility: hidden; color: var(--h-ink);
+    transition: opacity 0.2s ease-out, visibility 0s 0.3s; }
+.ePillBig .tPanel { opacity: 1; visibility: visible; transition: opacity 0.35s ease-out 0.2s, visibility 0s; }
+.railR .tPanel { left: auto; right: 96rem; }
+
+// panel: widget tiles -> detail page in the same place
+.tPane { display: flex; flex-direction: column; animation: tIn 0.3s cubic-bezier(0.23, 1, 0.32, 1) both; }
+.tPaneFull { height: 100%; }
+.tCat { height: 356rem; } // game Scrollable: overflow-y: auto doesn't scroll in cohtml
+@keyframes tIn { from { opacity: 0; transform: translateX(10rem); } to { opacity: 1; transform: translateX(0); } }
+.tNone { padding: 18rem 12rem; text-align: center; font-size: 14rem; color: var(--h-ink2); }
+.tGrid { display: flex; flex-wrap: wrap; margin: -4rem; }
+.wp { width: 185rem; margin: 4rem; padding: 8rem 6rem 10rem; box-sizing: border-box; border-radius: 20rem; background-color: var(--h-card2); display: flex; flex-direction: column; align-items: center; justify-content: center;
+    cursor: pointer; transition: background-color 0.2s, transform 0.15s;
+    b { margin-top: 6rem; font-size: 12rem; font-weight: 500; text-align: center; }
+    &:hover { background-color: var(--h-pill); } &:active { transform: scale(0.98); } }
+.wpv { position: relative; flex: none; margin: 0 auto; overflow: hidden; border-radius: 14rem; pointer-events: none;
+    > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; } }
+.tDet { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 2rem; }
+.tHead { flex: none; display: flex; align-items: center; margin-bottom: 10rem;
+    > div { flex: 1; min-width: 0; margin: 0 14rem; }
+    h3 { margin: 0; font-size: 17rem; font-weight: 500; }
+    p { margin: 2rem 0 0; font-size: 12rem; line-height: 1.3; color: var(--h-ink2); } }
+.tBack { flex: none; width: 40rem; height: 40rem; padding: 0; border: 0; border-radius: 20rem; display: flex; align-items: center; justify-content: center; background-color: var(--h-card2); color: var(--h-ink); cursor: pointer;
+    transition: border-radius 0.2s, transform 0.15s; &:hover { border-radius: 13rem; } &:active { transform: scale(0.92); } }
+.tGo { flex: none; height: 40rem; padding: 0 18rem; border: 0; border-radius: 20rem; display: flex; align-items: center; justify-content: center; background-color: var(--acc); color: var(--on-acc);
+    font-size: 13rem; font-weight: 600; cursor: pointer; transition: border-radius 0.2s, transform 0.15s;
+    svg { margin-right: 8rem; } &:hover { border-radius: 14rem; } &:active { transform: scale(0.96); } &:disabled { opacity: 0.5; pointer-events: none; } }
+.tSvc { flex: none; display: flex; flex-wrap: wrap; justify-content: center; margin-bottom: 10rem; }
+.tSz { height: 32rem; margin: 3rem; padding: 0 14rem; border: 0; border-radius: 16rem; display: flex; align-items: center; background-color: var(--h-card2); color: var(--h-ink);
+    font-size: 12rem; font-weight: 500; cursor: pointer; transition: border-radius 0.2s, background-color 0.2s, transform 0.15s;
+    svg { margin-right: 6rem; } &:hover { border-radius: 10rem; } &:active { transform: scale(0.94); } &:disabled { opacity: 0.35; pointer-events: none; } }
+.tSzOn { background-color: var(--acc); color: var(--on-acc); }
+.tStage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; margin-bottom: 10rem; padding: 12rem; border-radius: 20rem; background-color: var(--h-card2); }
+.tSizes { flex: none; display: flex; flex-wrap: wrap; justify-content: center; }
+
+// multi widget editor: preview + numbered slots (reorder / remove), then what can still be added
+.tEd { flex: none; display: flex; align-items: stretch; margin-bottom: 10rem; }
+.tEdStage { min-height: 158rem; margin-bottom: 0; }
+.tSlots { flex: none; width: 232rem; margin-left: 10rem; display: flex; flex-direction: column; justify-content: center; }
+.tSlot { display: flex; align-items: center; height: 46rem; margin-bottom: 6rem; padding: 0 4rem 0 8rem; border-radius: 18rem; background-color: var(--h-card2); cursor: pointer;
+    transition: background-color 0.2s ease-out, box-shadow 0.2s ease-out, transform 0.16s ease-out;
+    &:last-child { margin-bottom: 0; } &:active { transform: scale(0.98); }
+    b { flex: 1; min-width: 0; margin-left: 8rem; font-size: 13rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.n { flex: none; width: 24rem; height: 24rem; border-radius: 12rem; display: flex; align-items: center; justify-content: center; font-size: 12rem; font-weight: 600; background-color: var(--acc); color: var(--on-acc); }
+.tSlotCur { box-shadow: inset 0 0 0 2rem var(--acc); }
+.vac { background-color: transparent; box-shadow: inset 0 0 0 1.5rem var(--h-pill); color: var(--h-ink2); cursor: default; .n { background-color: var(--h-pill); color: var(--h-ink2); } b { font-weight: 400; } }
+.fresh { animation: slotIn 0.32s cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes slotIn { from { opacity: 0; transform: translateY(8rem) scale(0.97); } to { opacity: 1; transform: none; } }
+.tIc { flex: none; width: 30rem; height: 30rem; padding: 0; border: 0; border-radius: 15rem; background-color: transparent; color: var(--h-ink2); display: flex; align-items: center; justify-content: center; cursor: pointer;
+    transition: background-color 0.15s, transform 0.15s, opacity 0.15s;
+    &:hover { background-color: rgba(127, 127, 127, 0.15); color: var(--h-ink); } &:active { transform: scale(0.88); } &:disabled { opacity: 0.25; pointer-events: none; } }
+.dn svg { transform: rotate(180deg); }
+.tAddRow { flex: none; display: flex; flex-direction: column; margin-bottom: 10rem;
+    > span { padding: 0 4rem; margin-bottom: 6rem; font-size: 12rem; font-weight: 500; color: var(--h-ink2); } }
+.tPick { display: flex; flex-wrap: wrap; margin: -3rem;
+    .tSz { height: 28rem; padding: 0 12rem 0 8rem; font-size: 12rem; } .tSz svg { margin-right: 4rem; } }
+
+// ---- grid ----
+.slot { position: absolute; box-sizing: border-box; background-color: rgba(127, 127, 127, 0.05); border-width: 2rem; border-style: solid; border-color: rgba(127, 127, 127, 0.35); border-radius: 28rem; pointer-events: none; }
+.grid { position: relative; margin: 0 auto; color: var(--h-ink); }
+.w { position: absolute; user-select: none; transition: left 0.28s $ease, top 0.28s $ease, width 0.28s $ease, height 0.28s $ease, transform 0.2s; }
+.pressing { transform: scale(0.98); }
+.drag { transition: transform 0.2s; z-index: 5; transform: scale(1.03); .card { box-shadow: 0 18rem 40rem rgba(0, 0, 0, 0.55); } }
+.rs { z-index: 5; transition: none; }
+.size { position: absolute; left: 50%; top: 50%; margin: -22rem 0 0 -45rem; width: 90rem; height: 44rem; line-height: 44rem; text-align: center; border-radius: 20rem; background-color: var(--acc); color: var(--on-acc); font-size: 22rem; font-weight: 600; pointer-events: none; z-index: 8; }
+.ghost { position: absolute; border-radius: 28rem; background-color: rgba(255, 213, 74, 0.22); border-width: 2rem; border-style: solid; border-color: var(--acc); pointer-events: none; z-index: 4; transition: left 0.12s, top 0.12s, width 0.12s, height 0.12s; }
+.bad { background-color: rgba(255, 84, 73, 0.2); border-color: var(--danger); }
+.edit .card > * { pointer-events: none; }
+.wOut { position: absolute; left: 0; top: 0; width: 100%; height: 100%; box-sizing: border-box; border-width: 3rem; border-style: solid; border-color: var(--acc); border-radius: 28rem; pointer-events: none; z-index: 5; } // a real element: ::before with left/right stretch does not draw in game
+.wEdit .pad > .wt:first-child, .wEdit .svcHead { padding-left: 48rem; transition: padding 0.3s ease-out; }
+.wEdit .liveHead { padding: 0 48rem; small { display: none; } }
+
+.card { position: relative; width: 100%; height: 100%; box-sizing: border-box; background-color: var(--h-card); border-radius: 28rem; overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--h-sh); color: var(--h-ink); }
+.cardMap { background-color: var(--h-map); }
+.mapPh { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--h-ink2); opacity: 0.6; }
+.pad { flex: 1; min-height: 0; padding: 20rem 22rem; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; }
+.wEmpty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16rem; font-size: 15rem; color: var(--h-ink2); text-align: center; }
+.wt { flex: none; font-size: 15rem; font-weight: 500; color: var(--h-ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wtCalls { margin-bottom: 6rem; }
+.wtList { margin-bottom: 8rem; }
+.wtOv { margin-bottom: 10rem; }
+.grow { flex: 1; min-height: 0; }
+.big { flex: none; font-size: 52rem; line-height: 1.1; font-weight: 500; white-space: nowrap; small { font-size: 22rem; font-weight: 400; color: var(--h-ink2); } }
+.bigTop { margin-top: 6rem; }
+.sub { flex: none; font-size: 14rem; color: var(--h-ink2); margin-top: 2rem; }
+.meter { flex: none; height: 10rem; margin-top: 14rem; border-radius: 5rem; background-color: var(--h-pill); overflow: hidden; i { display: block; height: 100%; border-radius: 5rem; transition: width 0.4s; } }
+.dot { flex: none; border-radius: 11rem; display: flex; align-items: center; justify-content: center; }
+.svcHead { flex: none; display: flex; align-items: center; font-size: 15rem; font-weight: 500; color: var(--h-ink2); .dot { margin-right: 10rem; } }
+.stats { flex: 1; display: flex; align-items: center; justify-content: space-around; padding-top: 4rem; }
+.stat { text-align: center; b { display: block; font-size: 26rem; font-weight: 500; white-space: nowrap; } span { font-size: 13rem; color: var(--h-ink2); } }
+.ovr { flex: 1; min-height: 0; display: flex; align-items: center; .dot { margin-right: 12rem; } > div { flex: 1; min-width: 0; } b { font-size: 15rem; font-weight: 500; } small { display: block; font-size: 12rem; color: var(--h-ink2); margin-bottom: 4rem; } .meter { margin-top: 0; } }
+.hrow { flex: 1; min-height: 0; display: flex; align-items: center; font-size: 13rem;
+    span { width: 74rem; flex: none; margin-right: 10rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .meter { flex: 1; margin: 0; }
+    em { width: 38rem; margin-left: 10rem; text-align: right; font-style: normal; color: var(--h-ink2); } }
+.crow { flex: none; display: flex; align-items: center; padding: 9rem 0; border-top-width: 1rem; border-top-style: solid; border-top-color: var(--h-pill); font-size: 16rem; em { font-style: normal; font-size: 14rem; color: var(--h-ink2); white-space: nowrap; } }
+.crowT { flex: 1; min-width: 0; margin: 0 12rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv { flex: none; width: 30rem; height: 30rem; border-radius: 15rem; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14rem; color: #14171a; }
+.spark { flex: 1; min-height: 0; width: 100%; margin-top: 8rem; }
+.ring { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.ringBox { position: relative; b { position: absolute; left: 0; right: 0; top: 50%; margin-top: -20rem; height: 40rem; line-height: 40rem; text-align: center; font-size: 30rem; font-weight: 500; white-space: nowrap; } }
+
+// live widget: pulsing dot, three tonal tiles with meters, two pills; shrinks with the widget (liveS short, liveN narrow)
+.live { flex: 1; min-height: 0; padding: 16rem 18rem 18rem; box-sizing: border-box; display: flex; flex-direction: column; }
+.liveHead { flex: none; display: flex; align-items: center; font-size: 17rem; font-weight: 500;
+    em { margin-left: 8rem; padding: 3rem 10rem; border-radius: 10rem; font-style: normal; font-size: 12rem; font-weight: 500; color: var(--h-ink); white-space: nowrap; }
+    small { flex: 1; min-width: 0; text-align: right; font-size: 12rem; font-weight: 400; color: var(--h-ink2); white-space: nowrap; overflow: hidden; } }
+.liveDot { flex: none; width: 10rem; height: 10rem; margin-right: 8rem; border-radius: 5rem; background-color: #3ddc97; animation: livePulse 2s ease-out infinite; }
+@keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(61, 220, 151, 0.53); } 70% { box-shadow: 0 0 0 10rem rgba(61, 220, 151, 0); } 100% { box-shadow: 0 0 0 10rem rgba(61, 220, 151, 0); } }
+.liveTiles { flex: 1; min-height: 0; display: flex; margin-top: 12rem; }
+.lt { flex: 1; min-width: 0; margin-right: 8rem; padding: 12rem 14rem; box-sizing: border-box; border-radius: 22rem; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden;
+    &:last-child { margin-right: 0; }
+    .dot { flex: none; }
+    b { margin-top: 2rem; font-size: 30rem; font-weight: 500; line-height: 1.1; white-space: nowrap; small { font-size: 14rem; font-weight: 400; color: var(--h-ink2); } }
+    .meter { height: 6rem; margin-top: 8rem; } }
+.ll { margin-top: 2rem; font-size: 12rem; color: var(--h-ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.liveS .lt b { font-size: 24rem; }
+.liveN .liveTiles { flex-direction: column; }
+.liveN .lt { flex-direction: row; align-items: center; margin: 0 0 8rem 0; &:last-child { margin-bottom: 0; } .dot { margin: 0 10rem 0 0; } b { margin-top: 0; } .meter { display: none; } }
+.liveN .ll { flex: 1; text-align: right; padding-left: 10rem; }
+.btns { flex: none; display: flex; margin-top: 12rem; }
+.lpill { flex: 1; height: 48rem; margin-right: 12rem; padding: 0; border: 0; border-radius: 24rem; display: flex; align-items: center; justify-content: center; background-color: var(--h-card2); color: var(--h-ink);
+    font-size: 17rem; font-weight: 500; cursor: pointer; transition: transform 0.15s;
+    &:last-child { margin-right: 0; } svg { margin-right: 10rem; } &:active { transform: scale(0.97); } }
+.clkw { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--h-ink); }
+
+// multi widget: slides scroll upward one after another
+.stk { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.slide { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+.slideAnim { transition: transform 0.75s cubic-bezier(0.77, 0, 0.175, 1), opacity 0.75s cubic-bezier(0.77, 0, 0.175, 1); }
+.dots { position: absolute; right: 7rem; top: 0; bottom: 0; z-index: 2; display: flex; flex-direction: column; justify-content: center;
+    i { width: 6rem; height: 6rem; margin: 2.5rem 0; border-radius: 3rem; background-color: var(--h-ink2); opacity: 0.35; transition: height 0.4s $ez, opacity 0.4s; }
+    .dotOn { height: 16rem; opacity: 0.9; } }
+
+// edit chrome: accent frame, a dot in the middle of each side, pen (left) and remove (right)
+.wpen, .wx { position: absolute; top: 10rem; z-index: 6; width: 40rem; height: 40rem; padding: 0; border: 0; border-radius: 20rem; display: flex; align-items: center; justify-content: center; box-shadow: var(--h-sh); cursor: pointer; &:active { transform: scale(0.94); } }
+.wpen { left: 10rem; background-color: var(--acc); color: var(--on-acc); }
+.wx { right: 10rem; background-color: var(--danger); color: #fff; }
+.wh { position: absolute; z-index: 7; width: 16rem; height: 16rem; margin: -8rem; box-sizing: border-box; border-radius: 8rem; background-color: var(--acc); border-width: 2rem; border-style: solid; border-color: var(--h-bg); box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.5); transition: transform 0.12s; &:hover, &:active { transform: scale(1.3); } }
+.h_n { left: 50%; top: 0; cursor: ns-resize; } .h_s { left: 50%; bottom: 0; top: auto; cursor: ns-resize; }
+.h_w { left: 0; top: 50%; cursor: ew-resize; } .h_e { right: 0; left: auto; top: 50%; cursor: ew-resize; }
+.empty { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--h-ink2); font-size: 18rem; span { margin-bottom: 14rem; } }
+.emptyPill { height: 62rem; padding: 0 32rem; border: 0; border-radius: 31rem; display: flex; align-items: center; background-color: var(--acc); color: var(--on-acc); font-size: 17rem; font-weight: 500; cursor: pointer; }
+
+// rail clock extras: day line, stat chip (CityStats.cs)
+.cd { font-size: 12rem; color: var(--h-ink2); white-space: nowrap; }
+.rst { margin: 8rem 8rem 0; padding: 4rem 12rem; border-radius: 12rem; background-color: var(--h-card); text-align: center;
+    span { display: block; font-size: 10rem; letter-spacing: 0.5rem; text-transform: uppercase; color: var(--h-ink2); } b { font-size: 15rem; white-space: nowrap; } }
+
+// app dashboard widgets (APP_TYPES): severity columns, alerts
+.sevChart { flex: 1; min-height: 0; display: flex; flex-direction: row; }
+.sevCol { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center;
+    span { font-size: 13rem; font-weight: 500; white-space: nowrap; } em { font-style: normal; font-size: 12rem; color: var(--h-ink2); } }
+.sevTrack { position: relative; flex: 1; width: 22rem; margin: 6rem 0; border-radius: 11rem; background-color: var(--h-pill); overflow: hidden;
+    i { position: absolute; left: 0; bottom: 0; width: 100%; border-radius: 11rem; } }
+.aRow { display: flex; flex-direction: row; align-items: flex-start; margin-bottom: 10rem;
+    > i { flex: none; width: 10rem; height: 10rem; margin: 5rem 10rem 0 0; border-radius: 5rem; } > div { flex: 1; min-width: 0; }
+    b { display: block; font-size: 14rem; font-weight: 500; } small { display: block; font-size: 12rem; color: var(--h-ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.wOut2 { position: absolute; left: -6rem; top: -6rem; box-sizing: border-box; border-width: 2rem; border-style: solid; border-color: rgba(127, 127, 127, 0.45); border-radius: 34rem; pointer-events: none; z-index: 4; } // app dashboards: dashed ring outside the accent outline (prototype)
+.mapTitle { position: absolute; left: 16rem; top: 16rem; z-index: 3; padding: 8rem 16rem; border-radius: 20rem; background-color: var(--h-card); color: var(--h-ink); font-size: 15rem; font-weight: 500; box-shadow: var(--h-sh); pointer-events: none; }
+
+// app dashboard edit chrome: design chip, neutral close, bottom edit bar (prototype)
+.wvar { position: absolute; top: 12rem; right: 58rem; z-index: 6; height: 34rem; padding: 0 12rem; border: 0; border-radius: 17rem; background-color: var(--h-card2); color: var(--h-ink); font-size: 13rem; font-weight: 600; cursor: pointer; white-space: nowrap; &:active { transform: scale(0.95); } }
+.wxApp { width: 34rem; height: 34rem; top: 12rem; right: 14rem; background-color: var(--h-card2); color: var(--h-ink); box-shadow: none; svg { width: 18rem; height: 18rem; } }
+.mBig { flex: none; font-size: 40rem; font-weight: 500; line-height: 1.1; white-space: nowrap; }
+.wave { position: relative; flex: none; height: 16rem; margin-top: 10rem; }
+.waveTrack { position: absolute; left: 0; top: 6rem; width: 100%; height: 4rem; border-radius: 2rem; background-color: var(--h-pill); }
+.waveFill { position: absolute; left: 0; top: 0; height: 16rem; overflow: hidden; }
+.eBar { position: absolute; left: 50%; bottom: 18rem; z-index: 40; width: 720rem; margin-left: -360rem; display: flex; flex-direction: column; align-items: center; color: var(--h-ink); }
+.eBarRow { display: flex; flex-direction: row; align-items: center; padding: 8rem 8rem 8rem 24rem; border-radius: 34rem; background-color: var(--h-card); box-shadow: var(--h-sh);
+    > span { margin-right: 14rem; font-size: 15rem; color: var(--h-ink2); white-space: nowrap; }
+    .pill { width: 104rem; height: 52rem; margin: 0 0 0 8rem; font-size: 16rem; } }
+.eBarPanel { width: 720rem; height: 0; margin-bottom: 0; border-radius: 28rem; background-color: var(--h-card); box-shadow: var(--h-sh); overflow: hidden; opacity: 0;
+    transition: height 0.45s $ez, margin-bottom 0.45s $ez, opacity 0.25s; }
+.eBarPanelOn { height: 380rem; margin-bottom: 12rem; opacity: 1; }
+.eBarTray { width: 680rem; height: 356rem; margin: 12rem 20rem; overflow-x: hidden; overflow-y: auto; color: var(--h-ink); }
+.dashed { position: absolute; z-index: 4; pointer-events: none; overflow: visible; }

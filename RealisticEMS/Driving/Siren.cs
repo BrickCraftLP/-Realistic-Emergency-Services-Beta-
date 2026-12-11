@@ -25,7 +25,7 @@ namespace RealisticEMS
         /// <summary>Per emergency vehicle, after Drive(). Returns true when its quiet state changed.</summary>
         private bool UpdateSiren(Entity e, EvState st, CarCurrentLane lane)
         {
-            bool need = st.InGap || st.InSqueeze || st.Oncoming != null || st.Blocked > SirenJamFrames || RedAhead(e, lane);
+            bool need = st.InGap || st.InSqueeze || st.Oncoming != null || st.Track != null || st.Blocked > SirenJamFrames || RedAhead(e, lane);
             m_SirenHold.TryGetValue(e, out int hold);
             hold = need ? SirenHoldFrames : System.Math.Max(0, hold - 1);
             m_SirenHold[e] = hold;

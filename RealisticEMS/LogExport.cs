@@ -20,9 +20,9 @@ namespace RealisticEMS
 
         private static string LogsDir => Path.Combine(Application.persistentDataPath, "Logs");
 
-        private static byte[] ReadLog()
+        private static byte[] ReadLog(string dir = null)
         {
-            using (var fs = new FileStream(Path.Combine(LogsDir, "RealisticEMS.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var fs = new FileStream(Path.Combine(dir ?? LogsDir, "RealisticEMS.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var ms = new MemoryStream()) { fs.CopyTo(ms); return ms.ToArray(); }
         }
 
@@ -59,96 +59,11 @@ namespace RealisticEMS
             catch (Exception e) { Log.Warn("Quick report failed: " + e.Message); }
         }
 
-        // Google Form: form's /formResponse URL + the paragraph field's entry id (from "Get pre-filled link").
-        private const string FormUrl = "https://docs.google.com/forms/d/e/1FAIpQLSdKT7o8tlhFNv1esBeWHzdCE6gcsUltWF8m3Ex9MjN6wMTO9A/formResponse";
-        private const string FormField = "entry.1750832341";
-        private const string NoteField = "entry.173188793"; // player's own description
-        // One Paragraph field per screenshot (ReportShots.Max). Placeholder ids = screenshots are skipped.
-        private static readonly string[] ShotFields = { "entry.1800094794", "entry.256618540", "entry.613124281" };
-        private const int SheetCellLimit = 45000; // Google Sheets cell max is 50k chars
-        private static bool s_Sending;
-
-        /// <summary>Send progress for the UI: "sending", "sent", "failed", "cancelled", "noconsent".</summary>
-        public static event Action<string> StateChanged;
-        private static void State(string s, string log) { Log.Warn(log); StateChanged?.Invoke(s); }
         // "D:\Max\Games\Mods\Foo.dll" -> "<path>\Foo.dll": folder names can hold real names, the file name is what helps debugging.
         // ponytail: may also swallow text between two paths on one line; over-scrubbing is the safe side
         private static readonly Regex s_Path = new Regex(@"[A-Za-z]:[\\/]+(?:[^\\/\r\n""]*[\\/]+)*");
 
         internal static string Scrub(string s) => s_Path.Replace(s, @"<path>\");
-
-        /// <summary>Posts the quick report (plus up to ReportShots.Max screenshot file names) to the Google Form.
-        /// If other mods look involved, asks first whether to name them. Non-blocking; result is logged and sent to StateChanged.</summary>
-        public static void Send(IList<string> shots = null, string note = "")
-        {
-            if (Mod.Setting == null || !Mod.Setting.ReportConsent) { State("noconsent", "Report not sent: consent not given"); return; }
-            if (s_Sending) return; // ponytail: no cooldown beyond in-flight; Google Forms has its own spam limits
-            var picked = new List<string>();
-            if (shots != null)
-                foreach (var s in shots)
-                    if (picked.Count < ReportShots.Max && ReportShots.IsValid(s) && !picked.Contains(s)) picked.Add(s);
-            try
-            {
-                string text = Scrub(Encoding.UTF8.GetString(ReadLog()));
-                var mods = OtherMods();
-                var sus = Suspects(text, mods);
-                if (sus.Count == 0) { Post(text, mods, sus, picked, note); return; }
-
-                var names = new List<string>();
-                foreach (var s in sus) names.Add(s.Name);
-                var L = (Func<string, Game.UI.Localization.LocalizedString>)Game.UI.Localization.LocalizedString.Value;
-                var dialog = new Game.UI.ConfirmationDialog(
-                    L("Realistic EMS"),
-                    L(Mod.T("Diese Mods tauchen in den Fehlern zusammen mit Realistic EMS auf: ", "These mods show up in the errors together with Realistic EMS: ")
-                      + string.Join(", ", names)
-                      + Mod.T(". Ihre Namen, Versionen und Ladefehler zum Bericht hinzufügen?", ". Add their names, versions and load errors to the report?")),
-                    L(Mod.T("Hinzufügen und senden", "Add and send")),
-                    L(Mod.T("Abbrechen", "Cancel")),
-                    new[] { L(Mod.T("Ohne senden", "Send without")) });
-                // game UI: 0 = confirm, 1 = cancel/close, 2+ = otherActions
-                Game.SceneFlow.GameManager.instance.userInterface.appBindings.ShowConfirmationDialog(dialog, choice =>
-                {
-                    if (choice == 0) Post(text, mods, sus, picked, note);
-                    else if (choice == 2) Post(text, mods, new List<ModEntry>(), picked, note);
-                    else State("cancelled", "Report cancelled");
-                });
-            }
-            catch (Exception e) { State("failed", "Report send failed: " + e.Message); }
-        }
-
-        private static void Post(string text, List<ModEntry> mods, List<ModEntry> suspects, List<string> shots, string note)
-        {
-            if (s_Sending) return;
-            try
-            {
-                s_Sending = true;
-                StateChanged?.Invoke("sending");
-                var form = new WWWForm();
-                int sent = 0;
-                for (int i = 0; i < shots.Count && i < ShotFields.Length; i++)
-                {
-                    if (ShotFields[i].StartsWith("entry.SHOT")) { Log.Warn("screenshot skipped: form field id not set in LogExport.ShotFields"); break; }
-                    string data = ReportShots.ToDataUrl(shots[i], SheetCellLimit);
-                    if (data == null) { Log.Warn("screenshot skipped: could not shrink " + shots[i]); continue; }
-                    form.AddField(ShotFields[sent], data);
-                    sent++;
-                }
-                string json = BuildQuick(text, DateTime.UtcNow.ToString("o"), mods, suspects, sent);
-                if (json.Length > SheetCellLimit) json = json.Substring(0, SheetCellLimit) + "\n...truncated";
-                form.AddField(FormField, json);
-                note = Scrub((note ?? "").Trim());
-                form.AddField(NoteField, note.Length == 0 ? "-" : note.Length > 1500 ? note.Substring(0, 1500) : note); // required field in the form
-                var req = UnityEngine.Networking.UnityWebRequest.Post(FormUrl, form);
-                req.SendWebRequest().completed += _ =>
-                {
-                    s_Sending = false;
-                    if (req.result == UnityEngine.Networking.UnityWebRequest.Result.Success) State("sent", $"Report sent, thank you (screenshots={sent})");
-                    else State("failed", $"Report send failed: {req.responseCode} {req.error}");
-                    req.Dispose();
-                };
-            }
-            catch (Exception e) { s_Sending = false; State("failed", "Report send failed: " + e.Message); }
-        }
 
         private class Group { public string Level, Source, First, Last; public int Count; public List<string> Samples = new List<string>(); }
 
@@ -243,7 +158,7 @@ namespace RealisticEMS
 
         // Namespace roots every mod shares with the game; matching them would flag everyone.
         private static readonly HashSet<string> s_CommonRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "System", "Unity", "UnityEngine", "Game", "Colossal", "Microsoft", "Mono", "HarmonyLib", "Harmony", "Newtonsoft", "cohtml", "RealisticEMS" };
+            { "System", "Unity", "UnityEngine", "Game", "Colossal", "Microsoft", "Mono", "HarmonyLib", "Harmony", "Newtonsoft", "cohtml", "RealisticEMS", "MonoMod", "0Harmony" };
 
         /// <summary>Other code mods with the names to look for in stack traces (assembly name + root namespaces).
         /// Asset-only subscriptions (maps, buildings) are not listed by ModManager.</summary>
@@ -278,7 +193,7 @@ namespace RealisticEMS
                     e.Tokens.RemoveAll(tok => tok.Length < 4 || s_CommonRoots.Contains(tok));
                     list.Add(e);
                     }
-                    catch (Exception ex) { Log.Warn("mod skipped in list: " + ex.GetType().Name + " " + (ex.StackTrace ?? "").Split((char)10)[0]); }
+                    catch (Exception ex) { Log.Debug("mod skipped in list: " + ex.GetType().Name + " " + (ex.StackTrace ?? "").Split((char)10)[0]); }
                 }
             }
             catch (Exception ex) { Log.Warn("mod list unavailable: " + ex.Message + " " + (ex.StackTrace ?? "").Split((char)10)[0]); }
@@ -304,7 +219,7 @@ namespace RealisticEMS
                 bool hit = mod.State.EndsWith("Error");
                 foreach (var tok in mod.Tokens)
                     if (!hit && Regex.IsMatch(text, @"\b" + Regex.Escape(tok) + @"\.")) hit = true;
-                if (hit) found.Add(mod);
+                if (hit && !found.Exists(f => f.Name == mod.Name && f.Version == mod.Version && f.State == mod.State)) found.Add(mod); // many mods bundle the same dll
             }
             return found;
         }

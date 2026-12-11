@@ -2,24 +2,31 @@
 // Gameface: flexbox with margins instead of grid/gap, no CSS variables, no inset shorthand, no color-mix.
 // Material 3, same blue scheme as the Dispatch panel (ems-panel.module.scss .shell / .shell.dark).
 // Layout lives in .ems-intro; colours come from the `scheme` mixin, applied once for light and once for .dark.
+@use "sass:math";
 $ease: cubic-bezier(0.23, 1, 0.32, 1);
 $ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1);
 $g: 16rem;
 
+// Blue scheme, same as the Dispatch panel (ems-panel.module.scss .shell / .shell.dark). acc-text = acc here.
 $light: (surface: #f9f9ff, low: #f3f3fa, cont: #ecedf5, high: #e7e8ee, highest: #e1e2ea,
     ink: #191c20, mute: #44474e, outline: #74777f, line: #c4c6d0,
-    acc: #415f91, on-acc: #ffffff, sec: #dae2f9, on-sec: #131c2c, err: #ba1a1a, shade: rgba(25, 28, 32, 0.18));
+    acc: #415f91, acc-text: #415f91, on-acc: #ffffff, sec: #dae2f9, on-sec: #131c2c, err: #ba1a1a, shade: rgba(25, 28, 32, 0.18));
 $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #2c3036,
     ink: #e2e2e9, mute: #c4c6d0, outline: #8e9099, line: #44474e,
-    acc: #aac7ff, on-acc: #0a305f, sec: #3e4759, on-sec: #dae2f9, err: #ffb4ab, shade: rgba(0, 0, 0, 0.4));
+    acc: #aac7ff, acc-text: #aac7ff, on-acc: #0a305f, sec: #3e4759, on-sec: #dae2f9, err: #ffb4ab, shade: rgba(0, 0, 0, 0.4));
+$spring: cubic-bezier(0.34, 1.36, 0.64, 1); // tablet pop-in (home.module.scss)
 
 @keyframes ei-in { from { opacity: 0; transform: translateY(10rem); } to { opacity: 1; transform: translateY(0); } }
 @keyframes ei-pop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes ei-ping { from { transform: scale(1); opacity: 0.8; } to { transform: scale(3.2); opacity: 0; } }
 @keyframes ei-grow { from { height: 0; } }
-@keyframes ei-draw { to { stroke-dashoffset: 0; } }
 @keyframes ei-dialog { from { opacity: 0; transform: translateY(16rem) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes ei-scrim { from { opacity: 0; } to { opacity: 1; } }
+
+// saved screen: sparks fly out in 8 directions
+@for $i from 0 to 8 {
+    @keyframes ei-spark-#{$i} { 0% { opacity: 1; transform: translate(0, 0) scale(1); } 100% { opacity: 0; transform: translate(math.cos($i * 45deg) * 96rem, math.sin($i * 45deg) * 96rem) scale(0.3); } }
+}
 
 @mixin scheme($c) {
     $acc: map-get($c, acc);
@@ -29,8 +36,8 @@ $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #
     .card { background-color: map-get($c, surface); box-shadow: 0 4rem 14rem map-get($c, shade), 0 1rem 3rem map-get($c, shade); }
     h2 { color: map-get($c, ink); }
     .sub, .top, .bedval, .bars > div { color: map-get($c, mute); }
-    #skip, #back { color: $acc; }
-    #skip:hover, #back:hover { background-color: rgba($acc, 0.08); }
+    #skip, #back { color: map-get($c, acc-text); }
+    #skip:hover { background-color: rgba(map-get($c, acc-text), 0.1); }
     .panel { background-color: map-get($c, highest); }
     .panel.sel { border-color: $acc; }
     .tag { background-color: map-get($c, low); color: map-get($c, ink); box-shadow: 0 1rem 3rem map-get($c, shade); }
@@ -51,24 +58,8 @@ $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #
     .bslider { background-color: map-get($c, sec); }
     .bfill, .bthumb { background-color: $acc; }
     .bthumb { box-shadow: 0 0 0 6rem map-get($c, low); }
-    // screenshot picker (news.tsx ShotPicker) + strip on the bug page
-    .sp-picker { background-color: map-get($c, surface); }
-    .sp-count { background-color: map-get($c, sec); color: map-get($c, on-sec); }
-    .sp-img { background-color: map-get($c, highest); }
-    .sp-shot.sel .sp-img { border-color: $acc; }
-    .sp-shot:hover .sp-img { border-color: map-get($c, outline); }
-    .sp-shot.sel:hover .sp-img { border-color: $acc; }
-    .sp-badge { background-color: $acc; color: map-get($c, on-acc); box-shadow: 0 0 0 3rem map-get($c, surface); }
-    .sp-time, .sp-load, .sp-empty, .sp-hint { color: map-get($c, mute); }
-    .sp-hint.err { color: map-get($c, err); }
-    .sp-mini { background-color: map-get($c, highest); }
-    .sp-x { background-color: map-get($c, ink); color: map-get($c, surface); }
-    .sp-add { border-color: map-get($c, outline); color: $acc; }
-    .sp-add:hover { background-color: rgba($acc, 0.08); }
-    .go:disabled, .sp-add:disabled { background-color: rgba(map-get($c, ink), 0.12); color: rgba(map-get($c, ink), 0.38); border-color: rgba(map-get($c, ink), 0.12); }
+    .go:disabled { background-color: rgba(map-get($c, ink), 0.12); color: rgba(map-get($c, ink), 0.38); border-color: rgba(map-get($c, ink), 0.12); }
 }
-
-@keyframes sp-in { from { opacity: 0; transform: translateY(24rem); } to { opacity: 1; transform: translateY(0); } }
 
 .ems-intro {
     position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 100;
@@ -99,10 +90,10 @@ $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #
     // two panels side by side, or three stacked; gap g everywhere
     .stage { flex: 2; min-height: 0; display: flex; flex-direction: row; padding: $g; }
     .stage.stack { flex-direction: column; }
-    .panel { position: relative; flex: 1; min-width: 0; min-height: 0; border: 3rem solid transparent; border-radius: 28rem; overflow: hidden; cursor: pointer; transition: border-color 0.3s ease, transform 0.3s $ease-emph; }
+    .panel { position: relative; flex: 1; min-width: 0; min-height: 0; border: 3rem solid transparent; border-radius: 28rem; animation: ei-pop 0.45s $spring both; overflow: hidden; cursor: pointer; transition: border-color 0.3s ease, transform 0.3s $ease-emph; }
     .panel:hover { transform: translateY(-2rem); }
     .panel:active { transform: scale(0.985); }
-    .panel + .panel { margin-left: $g; }
+    .panel + .panel { margin-left: $g; animation-delay: 0.05s; }
     .stage.stack .panel + .panel { margin-left: 0; margin-top: $g; }
     .panel svg { width: 100%; height: 100%; }
     // M3 assist chip
@@ -123,15 +114,24 @@ $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #
     .card.intro .stage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; visibility: hidden; pointer-events: none; }
     .card.intro .top { flex: 1; align-items: flex-end; padding-bottom: 24rem; }
     .card.intro .head { height: auto; }
+    // saved: title + icon form one ~240rem group, centred in the 860rem card
+    .card.fin .top { flex: none; padding: 308rem 24rem 16rem 24rem; }
     .card.bare .lower { flex: none; }
     .card.bare .stage { flex: 1; }
     .langs { display: flex; flex-direction: row; padding-top: 8rem; }
     .lbox { flex: 1; height: 96rem; font-size: 22rem; border: 1rem solid transparent; border-radius: 16rem; animation: ei-in 0.4s 1.2s $ease-emph both; }
     .lbox + .lbox { margin-left: $g; animation-delay: 1.26s; }
 
+    // saved: ring draws, disc pops (spring), tick draws, pulse + sparks
     .done { display: flex; justify-content: center; padding-top: 8rem; }
-    .done .ring { stroke-dasharray: 283; stroke-dashoffset: 283; animation: ei-draw 0.7s $ease-emph 0.2s forwards; }
-    .done .tick { stroke-dasharray: 70; stroke-dashoffset: 70; animation: ei-draw 0.45s $ease-emph 0.85s forwards; }
+    .dwrap { position: relative; width: 150rem; height: 150rem; }
+    .dwrap svg { position: absolute; left: 0; top: 0; }
+    .ddisc { position: absolute; left: 21rem; top: 21rem; width: 108rem; height: 108rem; border-radius: 54rem; background-color: #4ade80; animation: ei-pop 0.5s 0.55s $spring both; }
+    .dping { position: absolute; left: 21rem; top: 21rem; width: 108rem; height: 108rem; border-radius: 54rem; border: 3rem solid #4ade80; opacity: 0; animation: ei-ping 1s 0.95s ease-out forwards; } // forwards, not both: 'both' would show the first keyframe during the delay
+    .sp { position: absolute; left: 71rem; top: 71rem; width: 8rem; height: 8rem; border-radius: 4rem; background-color: #4ade80; }
+    .sp.y { background-color: #ffd54a; }
+    .sp { opacity: 0; }
+    @for $i from 0 to 8 { .sp.s#{$i} { animation: ei-spark-#{$i} 0.8s 0.95s ease-out forwards; } }
 
     // stacked option rows: name left, picture right
     .mixp { display: flex; flex-direction: row; align-items: center; padding: 12rem 24rem; }
@@ -141,14 +141,14 @@ $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #
     .bars i { width: 100%; max-width: 64rem; margin: 4rem 0; border-radius: 12rem 12rem 4rem 4rem; animation: ei-grow 0.7s 0.4s $ease-emph both; }
 
     .calls { flex: 1; align-self: stretch; position: relative; margin: 6rem 0; border-radius: 16rem; overflow: hidden; }
-    .call { position: absolute; width: 12rem; height: 12rem; margin: -6rem 0 0 -6rem; border-radius: 6rem; animation: ei-pop 0.4s both; }
+    .call { position: absolute; width: 12rem; height: 12rem; margin: -6rem 0 0 -6rem; border-radius: 6rem; animation: ei-pop 0.45s $spring both; }
     .call b { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 6rem; border: 2rem solid; animation: ei-ping 1.8s ease-out infinite; }
 
     .bedp .mname { width: 190rem; }
     .bedval { font-weight: 400; }
     .beds { flex: 1; display: flex; flex-direction: row; align-items: center; justify-content: center; }
-    .bed { position: relative; flex: 1; min-width: 0; max-width: 44rem; height: 30rem; margin: 0 5rem; border-radius: 8rem; border: 2rem dashed; }
-    .bed.on { border: none; animation: ei-pop 0.5s both; }
+    .bed { position: relative; flex: 1; min-width: 0; max-width: 44rem; height: 30rem; margin: 0 5rem; border-radius: 8rem; border: 2rem solid; /* dashed draws nothing in game */ }
+    .bed.on { border: none; animation: ei-pop 0.5s $spring both; }
     .bed b { position: absolute; left: 5rem; top: 6rem; width: 10rem; height: 18rem; border-radius: 4rem; opacity: 0.85; }
     // M3 expressive slider: thick track, bar handle
     .bslider { position: relative; height: 16rem; margin: 14rem 12rem 4rem 12rem; border-radius: 8rem; cursor: pointer; }
@@ -156,35 +156,6 @@ $dark: (surface: #111318, low: #191c20, cont: #1e2227, high: #282a2f, highest: #
     .bthumb { position: absolute; top: 50%; width: 4rem; height: 44rem; margin: -22rem 0 0 -2rem; border-radius: 2rem; transition: width 0.16s $ease; }
     .bthumb:active { width: 2rem; margin-left: -1rem; }
 
-    // ---- screenshot picker: M3 full-screen dialog over the card. 3 thumbnails per row (16:9), margins instead of gap.
-    // card 720 - 2*24 padding = 672; 3 cells of 216 + 2*12 margin.
-    .sp-picker { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; z-index: 5;
-        animation: sp-in 0.36s $ease-emph both; }
-    .sp-head { flex: none; display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; padding: 24rem 24rem 12rem 24rem; }
-    .sp-count { flex: none; height: 32rem; line-height: 32rem; padding: 0 12rem; border-radius: 8rem; font-size: 14rem; font-weight: 500; }
-    .sp-grid { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: row; flex-wrap: wrap; align-content: flex-start; padding: 4rem 24rem 8rem 24rem; }
-    .sp-shot { width: 216rem; margin: 0 12rem 16rem 0; padding: 0; background: none; border: none; text-align: left; }
-    .sp-shot:nth-child(3n) { margin-right: 0; }
-    .sp-shot.full { opacity: 0.5; cursor: default; }
-    .sp-img { position: relative; width: 216rem; height: 122rem; border-radius: 12rem; border: 3rem solid transparent; overflow: hidden;
-        display: flex; align-items: center; justify-content: center; transition: border-color 0.2s ease; }
-    .sp-img img { width: 100%; height: 100%; object-fit: cover; }
-    .sp-shot.sel .sp-img img { transform: scale(0.94); border-radius: 8rem; transition: transform 0.24s $ease-emph; }
-    .sp-badge { position: absolute; right: 8rem; top: 8rem; width: 28rem; height: 28rem; line-height: 28rem; border-radius: 14rem; text-align: center;
-        font-style: normal; font-size: 14rem; font-weight: 700; animation: ei-pop 0.3s $ease-emph both; }
-    .sp-time { display: block; margin-top: 6rem; font-size: 12rem; }
-    .sp-load { font-size: 12rem; }
-    .sp-empty { width: 100%; padding: 64rem 24rem; text-align: center; line-height: 1.4; }
-
-    .sp-strip { flex: none; display: flex; flex-direction: row; align-items: center; justify-content: center; padding: 12rem 24rem 0 24rem; }
-    .sp-mini { position: relative; width: 96rem; height: 54rem; margin-right: 8rem; padding: 0; border: none; border-radius: 8rem; overflow: hidden; animation: ei-pop 0.3s $ease-emph both; }
-    .sp-mini img { width: 100%; height: 100%; object-fit: cover; }
-    .sp-x { position: absolute; right: 4rem; top: 4rem; width: 20rem; height: 20rem; line-height: 18rem; border-radius: 10rem; text-align: center; font-style: normal; font-size: 16rem; opacity: 0.85; }
-    // M3 outlined button with leading icon
-    .sp-add { height: 40rem; display: flex; flex-direction: row; align-items: center; padding: 0 24rem 0 16rem; border-radius: 20rem; border: 1rem solid; background: none; font-size: 14rem; font-weight: 500; }
-    .sp-plus { margin-right: 8rem; font-size: 20rem; line-height: 20rem; }
-    .sp-hint { flex: none; min-height: 20rem; padding: 8rem 32rem 0 32rem; text-align: center; font-size: 13rem; line-height: 18rem; }
-    .go:disabled, .sp-add:disabled { cursor: default; transform: none; }
 
     @include scheme($light);
     &.dark { @include scheme($dark); }

@@ -37,10 +37,21 @@ namespace RealisticEMS
             if (!Mod.Setting.OnlyDepotsDispatch || m_DepotQuery.IsEmpty) return;
             // Per road area (RoadReachSystem): a hospital stops sending only if a depot can reach its area by road.
             // A hospital on an island without a depot keeps its ambulances.
-            var reach = World.GetOrCreateSystemManaged<RoadReachSystem>();
-            var depotAreas = new HashSet<Entity>();
-            using (var depots = m_DepotQuery.ToEntityArray(Allocator.Temp)) foreach (var d in depots) depotAreas.Add(reach.AreaOf(d));
-            bool Covered(Entity building) { var a = reach.AreaOf(building); return a == Entity.Null || depotAreas.Contains(a); }
+            // Built on first use: this runs every frame, and mostly nothing has to change.
+            RoadReachSystem reach = null;
+            HashSet<Entity> depotAreas = null;
+            bool Covered(Entity building)
+            {
+                if (depotAreas == null)
+                {
+                    reach = World.GetOrCreateSystemManaged<RoadReachSystem>();
+                    depotAreas = new HashSet<Entity>();
+                    using var depots = m_DepotQuery.ToEntityArray(Allocator.Temp);
+                    foreach (var d in depots) depotAreas.Add(reach.AreaOf(d));
+                }
+                var a = reach.AreaOf(building);
+                return a == Entity.Null || depotAreas.Contains(a);
+            }
 
             using var hospitalEntities = m_HospitalQuery.ToEntityArray(Allocator.Temp);
             var hospitals = m_HospitalQuery.ToComponentDataArray<Hospital>(Allocator.Temp);

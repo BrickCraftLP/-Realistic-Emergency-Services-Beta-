@@ -63,8 +63,17 @@ namespace RealisticEMS
         public Entity m_Edge;
         public float m_Curve;
         public byte m_Stop; // stand minutes at this waypoint, 0 = drive through; 1 (old saves) = the route's default (PatrolRoutes.StopMinutes)
-        public void Serialize<TWriter>(TWriter w) where TWriter : IWriter { w.Write(m_Route); w.Write(m_Edge); w.Write(m_Curve); w.Write(m_Stop); }
-        public void Deserialize<TReader>(TReader r) where TReader : IReader { r.Read(out m_Route); r.Read(out m_Edge); r.Read(out m_Curve); r.Read(out m_Stop); }
+        public float3 m_Pos; // clicked point on a driving lane, like a bus line's waypoint: picks the side of the road. Zero = any lane (old saves, hotspot routes)
+        public bool HasSide => math.any(m_Pos != 0f);
+
+        // Old saves have no version here. Route ids are never negative, so a negative first number (~m_Route) marks the format with m_Pos.
+        public void Serialize<TWriter>(TWriter w) where TWriter : IWriter { w.Write(~m_Route); w.Write(m_Edge); w.Write(m_Curve); w.Write(m_Stop); w.Write(m_Pos); }
+        public void Deserialize<TReader>(TReader r) where TReader : IReader
+        {
+            r.Read(out m_Route); r.Read(out m_Edge); r.Read(out m_Curve); r.Read(out m_Stop);
+            m_Pos = default;
+            if (m_Route < 0) { m_Route = ~m_Route; r.Read(out m_Pos); }
+        }
     }
 
     /// <summary>A police car driving a route. Saved, so cars keep their route after loading.</summary>
@@ -80,7 +89,7 @@ namespace RealisticEMS
         { r.Read(out m_Station); r.Read(out m_Route); r.Read(out m_Next); r.Read(out m_Done); r.Read(out m_OneRun); r.Read(out m_Sent); r.Read(out m_StopUntil); }
     }
 
-    /// <summary>Route reading/writing on the station and the road path between waypoints (for drawing and statistics).</summary>
+    /// <summary>Route reading/writing on the station, and the lane a waypoint is on. The way between waypoints: PatrolLeg.</summary>
     public static class PatrolRoutes
     {
         /// <summary>Stand time of a waypoint in game minutes.</summary>
@@ -157,7 +166,6 @@ namespace RealisticEMS
             if (em.TryGetBuffer(station, false, out DynamicBuffer<PatrolRoute> routes))
                 for (int i = routes.Length - 1; i >= 0; i--) if (routes[i].m_Id == id) routes.RemoveAt(i);
             SetWaypoints(em, station, id, new List<PatrolWaypoint>());
-            Paths.Remove((station, id));
         }
 
         public static void SetWaypoints(EntityManager em, Entity station, int id, List<PatrolWaypoint> points)
@@ -167,77 +175,71 @@ namespace RealisticEMS
             foreach (var p in points) { var q = p; q.m_Route = id; all.Add(q); }
         }
 
-        // ---- road path between waypoints (Dijkstra on the road graph; straight edge lengths) ----
+        // ---- side of the road: the lane nearest to the clicked point, like vanilla's RouteToolSystem ----
 
-        /// <summary>Cached loop path per route: road segments in driving order and length in metres.</summary>
-        private static readonly Dictionary<(Entity, int), (int key, List<Entity> edges, float length)> Paths = new Dictionary<(Entity, int), (int, List<Entity>, float)>();
-
-        public static void ClearCache() => Paths.Clear();
-
-        public static (List<Entity> edges, float length) Path(EntityManager em, Entity station, int id, List<PatrolWaypoint> wps)
+        /// <summary>Car lane of the road nearest to pos. Multi-lane directions count as one (their master lane), which is also what a path can end on.</summary>
+        public static bool NearestLane(EntityManager em, Entity edge, float3 pos, out Entity lane, out float t)
         {
-            int key = wps.Count;
-            foreach (var w in wps) key = key * 31 + w.m_Edge.GetHashCode();
-            if (Paths.TryGetValue((station, id), out var c) && c.key == key && c.edges.All(e => em.Exists(e) && !em.HasComponent<Deleted>(e))) return (c.edges, c.length);
-            var loop = Loop(em, wps.Select(w => w.m_Edge).ToList());
-            Paths[(station, id)] = (key, loop.edges, loop.length);
-            return loop;
+            lane = Entity.Null; t = 0f;
+            if (!em.TryGetBuffer(edge, true, out DynamicBuffer<Game.Net.SubLane> lanes)) return false;
+            float best = float.MaxValue;
+            for (int i = 0; i < lanes.Length; i++)
+            {
+                if (!Usable(em, lanes[i], out var c)) continue;
+                float dist = Colossal.Mathematics.MathUtils.Distance(c.m_Bezier, pos, out float at);
+                if (dist < best) { best = dist; lane = lanes[i].m_SubLane; t = at; }
+            }
+            return lane != Entity.Null;
         }
 
-        /// <summary>Closed loop through the waypoint edges (last back to first).</summary>
-        public static (List<Entity> edges, float length) Loop(EntityManager em, List<Entity> points)
+        /// <summary>A lane a patrol car's path can start or end on.</summary>
+        public static bool Usable(EntityManager em, Game.Net.SubLane sub, out Curve curve)
         {
-            var edges = new List<Entity>();
-            float length = 0f;
-            if (points.Count == 0) return (edges, 0f);
-            int n = points.Count;
-            for (int i = 0; i < n; i++)
-            {
-                var a = points[i];
-                if (edges.Count == 0 || edges[edges.Count - 1] != a) edges.Add(a);
-                length += Length(em, a);
-                if (n == 1) break;
-                foreach (var e in Between(em, a, points[(i + 1) % n])) { edges.Add(e); length += Length(em, e); }
-            }
-            return (edges, length);
+            curve = default;
+            var l = sub.m_SubLane;
+            return (sub.m_PathMethods & PathMethod.Road) != 0 && !em.HasComponent<SlaveLane>(l)
+                && em.TryGetComponent(l, out Game.Net.CarLane cl) && (cl.m_Flags & Game.Net.CarLaneFlags.Unsafe) == 0
+                && em.TryGetComponent(l, out PrefabRef pr) && em.TryGetComponent(pr.m_Prefab, out CarLaneData d) && (d.m_RoadTypes & RoadTypes.Car) != 0
+                && em.TryGetComponent(l, out curve);
         }
 
-        private static float Length(EntityManager em, Entity e) => em.TryGetComponent(e, out Curve c) ? c.m_Length : 0f;
-
-        private static bool Drivable(EntityManager em, Entity e) => em.HasComponent<Road>(e) && em.HasComponent<Edge>(e) && !em.HasComponent<Deleted>(e) && !em.HasComponent<Temp>(e);
-
-        /// <summary>Road segments strictly between two segments. ponytail: ignores one-way roads and turn bans; the car's own pathfind decides the real way.</summary>
-        public static List<Entity> Between(EntityManager em, Entity from, Entity to)
+        /// <summary>Where the waypoint's dot is drawn.</summary>
+        public static bool Position(EntityManager em, PatrolWaypoint wp, out float3 pos)
         {
-            var result = new List<Entity>();
-            if (from == to || !em.TryGetComponent(from, out Edge fe) || !em.TryGetComponent(to, out Edge te)) return result;
-            var dist = new Dictionary<Entity, float>();
-            var prev = new Dictionary<Entity, (Entity node, Entity edge)>();
-            var open = new SortedSet<(float d, int i, Entity n)>(Comparer<(float d, int i, Entity n)>.Create((x, y) => x.d != y.d ? x.d.CompareTo(y.d) : x.i.CompareTo(y.i)));
-            int seq = 0;
-            foreach (var n in new[] { fe.m_Start, fe.m_End }) { dist[n] = 0f; open.Add((0f, seq++, n)); }
-            Entity goal = Entity.Null;
-            for (int pops = 0; open.Count > 0 && pops < 40000; pops++)
+            pos = wp.m_Pos;
+            if (wp.HasSide) return true;
+            if (!em.TryGetComponent(wp.m_Edge, out Curve c)) return false;
+            pos = Colossal.Mathematics.MathUtils.Position(c.m_Bezier, wp.m_Curve);
+            return true;
+        }
+
+        private static readonly Dictionary<(Entity, float3), Entity> Targets = new Dictionary<(Entity, float3), Entity>();
+
+        /// <summary>
+        /// What a route car drives to. A road or lane entity as target means "any lane of the road" to vanilla's pathfind; only
+        /// RouteLane (what bus waypoints have) pins it to one lane, so a waypoint with a side gets a small helper entity with it.
+        ///  - Owner = the road: if the lane is gone (road upgraded on the way), the pathfind falls back to the whole road.
+        ///  - VerifiedPath: keeps RoutesModifiedSystem off it, which would treat it as a real line waypoint after loading.
+        ///  - Never give it Created/Updated/Deleted: WaypointConnectionSystem expects a full waypoint then.
+        ///  - Not saved (no PrefabRef): PatrolRouteSystem.Drive sends cars again whose target is gone after loading.
+        /// </summary>
+        public static Entity TargetOf(EntityManager em, PatrolWaypoint wp)
+        {
+            if (!wp.HasSide || !NearestLane(em, wp.m_Edge, wp.m_Pos, out var lane, out float t)) return wp.m_Edge;
+            var key = (wp.m_Edge, wp.m_Pos);
+            if (!Targets.TryGetValue(key, out var e) || !em.Exists(e))
             {
-                var cur = open.Min; open.Remove(cur);
-                if (cur.d > dist[cur.n]) continue;
-                if (cur.n == te.m_Start || cur.n == te.m_End) { goal = cur.n; break; }
-                if (!em.TryGetBuffer(cur.n, true, out DynamicBuffer<ConnectedEdge> conn)) continue;
-                for (int k = 0; k < conn.Length; k++)
-                {
-                    var e = conn[k].m_Edge;
-                    if (e == from || !Drivable(em, e)) continue;
-                    var ed = em.GetComponentData<Edge>(e);
-                    var other = ed.m_Start == cur.n ? ed.m_End : ed.m_Start;
-                    float nd = cur.d + Length(em, e);
-                    if (dist.TryGetValue(other, out var old) && old <= nd) continue;
-                    dist[other] = nd; prev[other] = (cur.n, e);
-                    open.Add((nd, seq++, other));
-                }
+                Targets[key] = e = em.CreateEntity(ComponentType.ReadWrite<Game.Routes.RouteLane>(), ComponentType.ReadWrite<Owner>(), ComponentType.ReadWrite<Game.Routes.VerifiedPath>());
+                em.SetComponentData(e, new Owner(wp.m_Edge));
             }
-            for (var n = goal; n != Entity.Null && prev.TryGetValue(n, out var p); n = p.node) result.Add(p.edge);
-            result.Reverse();
-            return result;
+            em.SetComponentData(e, new Game.Routes.RouteLane(lane, lane, t, t));
+            return e;
+        }
+
+        public static void ClearTargets(EntityManager em)
+        {
+            foreach (var e in Targets.Values) if (em.Exists(e)) em.DestroyEntity(e);
+            Targets.Clear();
         }
 
         internal static void SelfCheck()
@@ -301,7 +303,7 @@ namespace RealisticEMS
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_Resume.Clear(); m_EmptySince.Clear(); Warnings.Clear(); Trend.Clear(); Running.Clear(); PatrolRoutes.ClearCache();
+            m_Resume.Clear(); m_EmptySince.Clear(); Warnings.Clear(); Trend.Clear(); Running.Clear(); PatrolLeg.Clear(EntityManager); PatrolRoutes.ClearTargets(EntityManager);
             m_LastCost = m_LastSample = 0;
         }
 
@@ -337,6 +339,14 @@ namespace RealisticEMS
                 var p = em.GetComponentData<PoliceCar>(car);
                 if ((p.m_State & PoliceCarFlags.ShiftEnded) != 0) { HandOver(car, pc, false); continue; }
                 if (Taken(car, p)) { HandOver(car, pc, true); continue; }
+                // Lane targets are not saved: after loading the car gets its waypoint again before vanilla sends it home.
+                if (pc.m_StopUntil == 0 && em.TryGetComponent(car, out Target target) && !em.Exists(target.m_Target))
+                {
+                    SendTo(car, PatrolRoutes.TargetOf(em, m_Wps[pc.m_Next]));
+                    pc.m_Sent = now;
+                    em.SetComponentData(car, pc);
+                    continue;
+                }
                 if (em.HasComponent<TripSource>(car))
                 {
                     // Check stop over (ours), or still leaving the station (vanilla's spawn timer).
@@ -384,14 +394,14 @@ namespace RealisticEMS
                 if (pc.m_OneRun != 0 || !PatrolRoutes.Active(route.m_From, route.m_To, Hour) || route.m_Mode != 0) { Drop(car, pc); return; }
             }
             pc.m_Next = (pc.m_Next + 1) % n;
-            SendTo(car, m_Wps[pc.m_Next].m_Edge);
+            SendTo(car, PatrolRoutes.TargetOf(EntityManager, m_Wps[pc.m_Next]));
             pc.m_Sent = now;
             EntityManager.SetComponentData(car, pc);
         }
 
         /// <summary>Like ResponderDispatchSystem.PickPolice: no vanilla jobs, new target, path from where it is.
         /// EndOfPath must go: vanilla would otherwise send it home again (or delete a returning car at its path end).</summary>
-        private void SendTo(Entity car, Entity edge)
+        private void SendTo(Entity car, Entity target)
         {
             var em = EntityManager;
             var p = em.GetComponentData<PoliceCar>(car);
@@ -406,7 +416,7 @@ namespace RealisticEMS
             }
             var po = em.GetComponentData<PathOwner>(car);
             var t = em.GetComponentData<Target>(car);
-            VehicleUtils.SetTarget(ref po, ref t, edge);
+            VehicleUtils.SetTarget(ref po, ref t, target);
             em.SetComponentData(car, po);
             em.SetComponentData(car, t);
         }
@@ -568,7 +578,7 @@ namespace RealisticEMS
                 if (start < 0) start = 0;
             }
             start = math.clamp(start, 0, m_Wps.Count - 1);
-            var car = m_Responders.SpawnPolice(station, m_Wps[start].m_Edge, PolicePurpose.Patrol);
+            var car = m_Responders.SpawnPolice(station, PatrolRoutes.TargetOf(EntityManager, m_Wps[start]), PolicePurpose.Patrol);
             if (car == Entity.Null) return Entity.Null;
             EntityManager.AddComponentData(car, new PatrolCar { m_Station = station, m_Route = route.m_Id, m_Next = start, m_Done = done, m_OneRun = (byte)(oneRun ? 1 : 0), m_Sent = now });
             Log.Info($"patrol: station={station.Index} route {route.m_Id} car={car.Index} starts at waypoint {start}{(done > 0 ? $" (takes over, {done} done)" : "")}");
@@ -637,7 +647,7 @@ namespace RealisticEMS
                     if (!PatrolRoutes.TryGet(em, s, r.m_Id, out _, m_Wps) || m_Wps.Count == 0) continue;
                     var key = (s, r.m_Id);
                     if (!Trend.TryGetValue(key, out var list)) Trend[key] = list = new List<int>();
-                    list.Add((int)math.round(100f * CrimeAlong(em, PatrolRoutes.Path(em, s, r.m_Id, m_Wps).edges) / max));
+                    list.Add((int)math.round(100f * CrimeAlong(em, PatrolLeg.Path(em, m_Wps).edges) / max));
                     if (list.Count > 24) list.RemoveAt(0);
                 }
         }
@@ -772,9 +782,10 @@ namespace RealisticEMS
                 if (em.TryGetBuffer(edge, true, out DynamicBuffer<Game.Net.ServiceCoverage> cov))
                     g = 5f / (5f + NetUtils.GetServiceCoverage(cov, CoverageService.Police, building.m_CurvePosition));
                 float age = LastVisitAge(edge, now);
-                float sum = f.cover * (1f - g) + (age > stale ? f.unvisited : 0f) + (night ? f.night : 0f);
+                float sum = f.cover * (1f - g) + (age > stale ? f.unvisited : 0f) + f.night * HotspotSystem.TimeFactor(em, b, night);
                 if (age > recent && em.TryGetComponent(edge, out Edge ed) && (m_PatrolledNodes.Contains(ed.m_Start) || m_PatrolledNodes.Contains(ed.m_End))) sum += f.displaced;
                 if (sum <= 0f) continue;
+                if (em.HasComponent<Game.Buildings.TransportStation>(b)) sum *= 2f; // train / metro stations are always more criminal (shown by HotspotSystem)
                 var cp = em.GetComponentData<CrimeProducer>(b);
                 cp.m_Crime = math.min(config.m_MaxCrimeAccumulation, cp.m_Crime + rate * sum * dayShare);
                 em.SetComponentData(b, cp);

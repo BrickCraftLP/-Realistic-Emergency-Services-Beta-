@@ -19,6 +19,7 @@ namespace RealisticEMS
     /// Per vehicle, in this order:
     ///  1. Push blockers immediately (vanilla waits 5 s).                                    PushBlockers
     ///  2. Roundabout: vanilla behaviour, nothing else.
+    ///     Tram track beside the lane: pass the queue on it, trams stop (TramTrack.cs).     TramTrackOvertake
     ///  3. Any road with lanes of 2.7 m or more: Rettungsgasse, every lane shifted as a block
     ///     (Corridor.cs; highways open it in every jam, other roads when the vehicle comes;
     ///     one lane each way: both directions to their kerb). The vehicle drives the
@@ -50,7 +51,10 @@ namespace RealisticEMS
             public float Offset;                 // squeeze offset kept between two gaps in the queue
             public OncomingPass Oncoming;
             public int OncomingRetryFrame;
+            public TrackPass Track;              // passing the queue on the tram track (TramTrack.cs)
+            public int TrackRetryFrame;
             public readonly HashSet<Entity> Forced = new HashSet<Entity>(); // vehicles it stood behind in the gap: driven through
+            public readonly HashSet<Entity> Buses = new HashSet<Entity>(); // buses close by: they stop in their lane, the line goes around them
             public readonly HashSet<Entity> Pinned = new HashSet<Entity>(); // lanes given FixedLane in the gap (HighwayExit.cs)
             public Entity Retargeted;            // junction lane already chosen at the corridor end
         }
@@ -67,20 +71,21 @@ namespace RealisticEMS
                 None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
             });
             m_RoadEdges = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Game.Net.Road>(), ComponentType.ReadOnly<Game.Net.SubLane>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-            m_ChangedEdges = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Updated>());
+            m_TramStops = GetEntityQuery(ComponentType.ReadOnly<Game.Routes.TramStop>(), ComponentType.ReadOnly<Game.Routes.RouteLane>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_ChangedEdges = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Updated>(), ComponentType.Exclude<Temp>()); // Temp: the preview while the player drags a road
         }
 
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
-            if (!Log.Enabled(LogLevel.Trace)) { UpdateAll(); return; } // cost log is Trace only
             m_Watch.Restart();
             UpdateAll();
             m_Watch.Stop();
             Stats();
         }
 
+        private readonly List<(Entity e, CarCurrentLane lane)> m_ChangedLanes = new List<(Entity, CarCurrentLane)>();
         private readonly List<Entity> m_SirenChanged = new List<Entity>();
         private readonly HashSet<Entity> m_SirenSeen = new HashSet<Entity>();
 
@@ -92,17 +97,25 @@ namespace RealisticEMS
             var sirenChanged = m_SirenChanged;
             sirenChanged.Clear();
             if (!s.SirenOnlyWhenNeeded && Quiet.Count > 0) { ReleaseSirens(null, sirenChanged); RefreshEffects(sirenChanged); sirenChanged.Clear(); }
-            if (!s.PushBlockers && !s.EmergencyLaneChange && !s.EmergencyCorridor && !s.OncomingOvertake && !s.ClearRedLight && !s.SirenOnlyWhenNeeded && !s.JamReroute
+            if (!s.PushBlockers && !s.EmergencyLaneChange && !s.EmergencyCorridor && !s.OncomingOvertake && !s.TramTrackOvertake && !s.ClearRedLight && !s.SirenOnlyWhenNeeded && !s.JamReroute
                 && m_Held.Count == 0 && m_Hidden.Count == 0 && m_ShiftedAt.Count == 0) return;
             m_Side = m_City.leftHandTraffic ? -1f : 1f;
             var em = EntityManager;
             m_GapEvs.Clear();
-            if (s.EmergencyCorridor) ScanJams(); else if (m_ActiveCws.Count > 0 || m_HighwayEdges.Count > 0) ClearCorridors();
+            double t0 = m_Watch.Elapsed.TotalMilliseconds;
+            if (s.EmergencyCorridor) ScanJams();
+            else
+            {
+                if (m_ActiveCws.Count > 0 || m_HighwayEdges.Count > 0) ClearCorridors();
+                if (s.TramTrackOvertake) InvalidateCw(); // the tram track reads the carriageway cache too
+            }
+            double t1 = m_Watch.Elapsed.TotalMilliseconds;
             using var entities = m_Query.ToEntityArray(Allocator.Temp);
-            var lanes = m_Query.ToComponentDataArray<CarCurrentLane>(Allocator.Temp);
+            using var lanes = m_Query.ToComponentDataArray<CarCurrentLane>(Allocator.Temp);
             using var cars = m_Query.ToComponentDataArray<Car>(Allocator.Temp);
             using var blockers = m_Query.ToComponentDataArray<Blocker>(Allocator.Temp);
-            bool changed = false;
+            double t2 = m_Watch.Elapsed.TotalMilliseconds; // the copies wait for vanilla's car navigation job
+            m_ChangedLanes.Clear();
             m_SirenSeen.Clear();
             var sirenSeen = s.SirenOnlyWhenNeeded ? m_SirenSeen : null;
 
@@ -110,21 +123,24 @@ namespace RealisticEMS
             {
                 var e = entities[i];
                 var lane = lanes[i];
+                if ((cars[i].m_Flags & CarFlags.Emergency) != 0) YieldPedestrians(e, ref lane, blockers[i]); // also on pedestrian streets
                 if ((cars[i].m_Flags & CarFlags.Emergency) == 0 || IsPedestrianStreet(em, lane.m_Lane))
                 {
                     // Lights off (returning) or on a pedestrian street: give back the lanes it pinned in the corridor.
-                    if (m_State.TryGetValue(e, out var old)) { ReleasePins(e, old, ref lane); if (!lane.Equals(lanes[i])) { lanes[i] = lane; changed = true; } }
+                    if (m_State.TryGetValue(e, out var old)) ReleasePins(e, old, ref lane);
+                    if (!lane.Equals(lanes[i])) m_ChangedLanes.Add((e, lane));
                     m_State.Remove(e);
                     continue;
                 }
                 if (!m_State.TryGetValue(e, out var st)) m_State[e] = st = new EvState();
-                var before = lane;
+                var before = lanes[i];
                 Drive(e, st, ref lane, blockers[i]);
-                if (!lane.Equals(before)) { lanes[i] = lane; changed = true; }
+                if (!lane.Equals(before)) m_ChangedLanes.Add((e, lane));
                 if (sirenSeen != null) { sirenSeen.Add(e); if (UpdateSiren(e, st, lane)) sirenChanged.Add(e); }
             }
-            if (changed) m_Query.CopyFromComponentDataArray(lanes);
-            lanes.Dispose();
+            double t3 = m_Watch.Elapsed.TotalMilliseconds;
+            // Only the changed ones: writing the whole snapshot back undid what the manoeuvres above did to ambulances without lights.
+            foreach (var (e, lane) in m_ChangedLanes) em.SetComponentData(e, lane);
             if (sirenSeen != null) ReleaseSirens(sirenSeen, sirenChanged); // lights off, parked, gone: vanilla siren again
             RefreshEffects(sirenChanged);
 
@@ -136,6 +152,8 @@ namespace RealisticEMS
             if ((m_Frame & 255) == 0) { CleanupJamReroute(); CleanupParkAside(); }
             if ((m_Frame & 255) == 0)
                 foreach (var e in new List<Entity>(m_State.Keys)) if (!em.Exists(e) || em.HasComponent<Deleted>(e)) m_State.Remove(e);
+            m_MsJams += t1 - t0; m_MsCopy += t2 - t1; m_MsDrive += t3 - t2; m_MsRest += m_Watch.Elapsed.TotalMilliseconds - t3;
+            m_EvSum += m_State.Count;
         }
 
         private void Drive(Entity e, EvState st, ref CarCurrentLane lane, Blocker blocker)
@@ -160,7 +178,14 @@ namespace RealisticEMS
             if (lane.m_ChangeLane != Entity.Null && st.Changing) lane.m_LaneFlags |= CarLaneFlags.IgnoreBlocker;
             else if (st.Changing) { st.Changing = false; ReprojectAfterChange(e, ref lane); }
 
-            if (InRoundabout(e, lane)) { st.InGap = false; ReleasePins(e, st, ref lane); EndSqueeze(st); EndOncoming(e, st); return; }
+            if (InRoundabout(e, lane)) { st.InGap = false; ReleasePins(e, st, ref lane); EndSqueeze(st); EndOncoming(e, st); EndTrack(e, st); return; }
+
+            if (TramTrack(e, st, ref lane, speed, blockerCar))
+            {
+                st.InGap = false; st.GapGrace = st.GapStill = 0; st.Forced.Clear();
+                ReleasePins(e, st, ref lane); EndSqueeze(st); EndOncoming(e, st);
+                return;
+            }
 
             bool gap = s.EmergencyCorridor && DriveGap(e, st, ref lane);
             if (gap != st.InGap) Log.Debug($"vehicle={e.Index} corridor {(gap ? "formed" : "ended")}");
@@ -219,7 +244,7 @@ namespace RealisticEMS
             m_State.Clear(); m_Held.Clear(); m_ParkAside.Clear(); m_Rerouted.Clear(); m_Eased.Clear(); m_Slide.Clear(); m_ObstaclePass.Clear();
             m_Cw.Clear(); ClearCorridors(); m_ShiftedAt.Clear(); m_Settled.Clear(); m_Sliding.Clear(); m_Hidden.Clear(); m_GapEvs.Clear();
             m_LaneSpeed.Clear(); m_DetourLoad.Clear(); m_NextJamCheck.Clear();
-            ForcedGreen.Clear();
+            ForcedGreen.Clear(); TramYieldSystem.Clear();
             Quiet.Clear(); m_SirenHold.Clear(); SirenMuteSystem.Masked.Clear();
         }
 

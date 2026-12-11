@@ -37,6 +37,12 @@ namespace RealisticEMS
 
         protected override void OnUpdate() { }
 
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            m_Count = -1;
+        }
+
         /// <summary>True if <paramref name="a"/> and <paramref name="b"/> (buildings, or anything standing at one) are linked by road.
         /// Unknown (no road access found): true, so nothing is blocked by a guess.</summary>
         public bool Connected(Entity a, Entity b)
@@ -66,7 +72,8 @@ namespace RealisticEMS
         {
             int n = m_Roads.CalculateEntityCount();
             uint now = m_Sim.frameIndex;
-            if (n == m_Count && now - m_BuiltAt < RebuildFrames) return;
+            // Roads changed: rebuilt at most every few seconds, not for every segment the player places. A segment not in the map yet counts as connected.
+            if (m_Count >= 0 && now - m_BuiltAt < (n == m_Count ? RebuildFrames : 256)) return;
             m_Count = n; m_BuiltAt = now;
             m_Parent.Clear(); m_EdgeNode.Clear();
             using var edges = m_Roads.ToEntityArray(Allocator.Temp);

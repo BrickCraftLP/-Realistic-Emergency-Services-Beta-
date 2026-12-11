@@ -2,6 +2,7 @@
 // Slides in from the top; swipe it sideways or press Dismiss to hide it. "Share logs" opens Options on the "Errors & logs" tab.
 // Once per module and session (Guard). Gameface: flexbox with margins, no CSS variables.
 import { useEffect, useRef, useState } from "react";
+import { store } from "./store";
 import { bindValue, trigger, useValue } from "cs2/api";
 import { pick, useLang } from "./i18n";
 import "./crash.scss";
@@ -82,7 +83,7 @@ export const EmsCrash = () => {
     if (!module) return null;
     const T = pick(lang, TXT);
     let dark = false; // follows the main panel's dark-mode toggle
-    try { dark = localStorage.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
+    try { dark = store.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
 
     const dragging = drag.current != null;
     const style = leave === "" ? {
@@ -99,7 +100,7 @@ export const EmsCrash = () => {
             <div className="ec-card">
                 <div className="ec-head">
                     <div className="ec-icon"><div className="ec-pulse" /><span>!</span></div>
-                    <span className="ec-app">Realistic EMS</span>
+                    <span className="ec-app">Realistic Emergency Services</span>
                     <span className="ec-dot">•</span>
                     <span className="ec-time">{T.now}</span>
                 </div>

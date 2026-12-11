@@ -18,7 +18,10 @@ namespace RealisticEMS
     public partial class NefPrefabSystem : GameSystemBase
     {
         public const string NefName = "RealisticEMS_NEF";
+        public const string CaddyName = "VWCaddyNotarzt"; // asset made for the mod: NEF body only, never a police car
         public static Entity NefPrefab = Entity.Null;
+        public static bool OwnLivery; // body is the Caddy asset: tinted with the vanilla ambulance colours, not the NEF ones
+        public static Game.Rendering.ColorSet AmbulanceColors; // vanilla ambulance mesh, first colour variation
 
         private PrefabSystem m_PrefabSystem;
         private EntityQuery m_CarQuery;
@@ -42,6 +45,7 @@ namespace RealisticEMS
             {
                 if (!m_PrefabSystem.TryGetEntity(m_Custom[i], out var c) || !EntityManager.HasComponent<ObjectData>(c)) continue;
                 if (EntityManager.HasComponent<AmbulanceData>(c)) EntityManager.RemoveComponent<AmbulanceData>(c);
+                if (EntityManager.HasComponent<PoliceCarData>(c)) EntityManager.RemoveComponent<PoliceCarData>(c); // the Caddy is a police car prefab
                 m_Custom.RemoveAt(i);
             }
             if (m_Stripped || m_Nef == null || !m_PrefabSystem.TryGetEntity(m_Nef, out var e)) return;
@@ -56,7 +60,7 @@ namespace RealisticEMS
         private void AddNef()
         {
             m_Added = true;
-            CarPrefab ambulance = null, police = null, tintPolice = null, tintCar = null;
+            CarPrefab ambulance = null, police = null, tintPolice = null, tintCar = null, caddy = null;
             using var cars = m_CarQuery.ToEntityArray(Allocator.Temp);
             foreach (var c in cars)
             {
@@ -64,6 +68,7 @@ namespace RealisticEMS
                 // Installed custom NEF models are never used: only the default (cloned) NEF spawns. They are hidden
                 // from vanilla vehicle selection too (see OnUpdate), or they would drive as regular ambulances.
                 if (car.name == NefName || car.name == "NEFVan") { m_Custom.Add(car); Log.Info($"NEF: ignoring custom model {car.name}"); continue; }
+                if (car.name == CaddyName) { caddy = car; m_Custom.Add(car); Log.Info($"NEF: using {car.name} as body"); continue; }
                 if (car.Has<Game.Prefabs.MaintenanceVehicle>()) DumpLights(car); // fire/crash diversion: find the arrow board lights
                 if (ambulance == null && car.Has<AmbulancePrefab>()) ambulance = car;
                 if (car.Has<PoliceCarPrefab>())
@@ -77,18 +82,20 @@ namespace RealisticEMS
 
             // NEF colours need a body whose mesh supports tint (ColorProperties -> MeshColor/CustomMeshColor).
             // Police liveries may be baked into the texture; then a tintable passenger car body is used instead.
-            var body = tintPolice ?? tintCar ?? police;
-            Log.Info($"NEF body: {body.name} ({(body == tintPolice ? "tintable police car" : body == tintCar ? "no tintable police car, using passenger car" : "nothing tintable, colours stay vanilla")})");
+            var body = caddy ?? tintPolice ?? tintCar ?? police;
+            OwnLivery = caddy != null;
+            if (OwnLivery) AmbulanceColors = FirstColors(ambulance);
+            Log.Info($"NEF body: {body.name} ({(body == caddy ? "custom NEF asset" : body == tintPolice ? "tintable police car" : body == tintCar ? "no tintable police car, using passenger car" : "nothing tintable, colours stay vanilla")})");
 
-            // A custom asset may already own NefName.
+            // A custom asset may already own NefName. The clone keeps NefName either way, so saved NEFs still load.
             var nef = (CarPrefab)ambulance.Clone(m_Custom.Exists(c => c.name == NefName) ? NefName + "_Default" : NefName);
             nef.Remove<ObsoleteIdentifiers>();
             nef.m_Meshes = body.m_Meshes;
-            if (police.TryGet(out EffectSource policeLights)) // light bar positions match the police body
+            if ((caddy ?? police).TryGet(out EffectSource lights)) // light positions match the body
             {
                 nef.Remove<EffectSource>();
-                nef.AddComponentFrom(policeLights);
-                ApplyFlashPattern(nef.GetComponent<EffectSource>());
+                nef.AddComponentFrom(lights);
+                if (caddy == null) ApplyFlashPattern(nef.GetComponent<EffectSource>()); // the asset brings its own pattern
             }
             nef.GetComponent<AmbulancePrefab>().m_PatientCapacity = 0;
             m_PrefabSystem.AddPrefab(nef);
@@ -192,6 +199,21 @@ namespace RealisticEMS
             if (car.TryGet(out EffectSource src) && src.m_Effects != null)
                 foreach (var e in src.m_Effects)
                     Log.Info($"light_dump car={car.name} effect={e.m_Effect?.name} pos={e.m_PositionOffset} anim={e.m_AnimationIndex}");
+        }
+
+        // ponytail: channel order assumed equal on both meshes (0 body, 1 stripe, 2 accent); swap here if it lands wrong.
+        private static Game.Rendering.ColorSet FirstColors(CarPrefab car)
+        {
+            if (car.m_Meshes != null)
+                foreach (var m in car.m_Meshes)
+                    if (m?.m_Mesh != null && m.m_Mesh.TryGet(out ColorProperties cp) && cp.m_ColorVariations?.Count > 0 && cp.m_ColorVariations[0].m_Colors?.Length >= 3)
+                    {
+                        var c = cp.m_ColorVariations[0].m_Colors;
+                        Log.Info($"NEF ambulance colours from {car.name}: {string.Join(", ", c)}");
+                        return new Game.Rendering.ColorSet { m_Channel0 = c[0], m_Channel1 = c[1], m_Channel2 = c[2] };
+                    }
+            Log.Warn($"NEF: {car.name} has no colour variation, using white/red");
+            return new Game.Rendering.ColorSet { m_Channel0 = new Color(0.95f, 0.95f, 0.95f), m_Channel1 = new Color(0.85f, 0.08f, 0.08f), m_Channel2 = new Color(0.95f, 0.75f, 0.1f) };
         }
 
         private static bool Tintable(CarPrefab car)

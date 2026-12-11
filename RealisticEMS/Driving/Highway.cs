@@ -38,8 +38,16 @@ namespace RealisticEMS
             float tail = VehicleLength(e), speed = Speed(e);
             float brake = speed * speed / (2f * Braking(e));
             float reach = math.max(GapNear, brake + 30f), enter = math.max(GapEnter, brake + 30f);
-            bool kerb = em.HasComponent<Game.Vehicles.FireEngine>(e); // fire engine: everyone to the kerb, it drives the centre line
-            if (scan) ScanRoute(e, st, lane, tail, reach, enter, kerb);
+            // Fire engines use the same Rettungsgasse as everyone (it is sized for a truck, CorridorVehicleWidth).
+            // ponytail: the old kerb layout (Corridor.KerbLayout, OpenKerb) is no longer started; delete it if nobody misses it.
+            const bool kerb = false;
+            if (scan)
+            {
+                ScanRoute(e, st, lane, tail, reach, enter, kerb);
+                foreach (var c in m_GapCars) if (IsBus(c.car)) st.Buses.Add(c.car);
+            }
+            // Kept here, not read from the lane lists: a bus being passed is hidden from those.
+            st.Buses.RemoveWhere(b => !IsCivilian(b) || Along(e, b) > BusAhead || Along(e, b) < -((tail + VehicleLength(b)) * 0.5f + 2f));
             if (st.GapGrace <= 0) return false;
             bool onEdge = em.HasComponent<EdgeLane>(lane.m_Lane);
             if (!st.InGap && (!onEdge || NearOwnBuilding(e))) return false; // a gap starts on a segment, never at the own station
@@ -50,6 +58,7 @@ namespace RealisticEMS
             {
                 var cw = GetCw(lane.m_Lane);
                 if (cw == null) return false;
+                if (PassBusOncoming(e, st, lane, cw)) return false;
                 // Stays open behind the vehicle for the rest of a convoy.
                 if (kerb && !cw.Highway) OpenKerb(cw); else Activate(cw, JamHoldFrames);
                 formed = m_Frame - cw.Since(m_Frame) >= FormedFrames;
@@ -71,6 +80,55 @@ namespace RealisticEMS
             ForceThrough(e, st, ref lane);
             CapSpeed(e, formed ? GapSpeedFormed : GapSpeed);
             return true;
+        }
+
+        private const float BusAhead = 40f; // a bus this close ahead moves the vehicle's line
+
+        /// <summary>One lane in our direction and a bus in it: no gap past it, the oncoming overtake (SingleLane) takes over. If that fails: gap mode again.</summary>
+        private bool PassBusOncoming(Entity e, EvState st, CarCurrentLane lane, Cw cw)
+        {
+            if (!Mod.Setting.OncomingOvertake || (!cw.TwoWay && cw.Lanes.Length > 1)) return false;
+            foreach (var b in st.Buses)
+                if (EntityManager.GetComponentData<CarCurrentLane>(b).m_Lane == lane.m_Lane
+                    && (st.Oncoming != null || (m_Frame >= st.OncomingRetryFrame && Along(e, b) > 0f))) return true;
+            return false;
+        }
+
+        /// <summary>The vehicle's line (from the centre of lane <paramref name="at"/>) moved onto the lane beside a stopped bus.</summary>
+        // ponytail: never leaves the carriageway; buses side by side in all lanes are driven through as before.
+        private float AroundBuses(Entity e, EvState st, Cw cw, int at, float target)
+        {
+            if (st.Buses.Count == 0) return target;
+            // Lane k's centre seen from lane at; the two lanes of a two-way road have mirrored frames.
+            float Centre(int k) => k == at ? 0f : cw.TwoWay ? cw.Ev[at] + cw.Ev[k] : cw.Ev[at] - cw.Ev[k];
+            var centres = new List<float>();
+            float width = 0f;
+            foreach (var b in st.Buses)
+            {
+                var l = EntityManager.GetComponentData<CarCurrentLane>(b).m_Lane;
+                var on = GetCw(l);
+                // On the next segment: the same lane number, when the road continues alike.
+                if (on == null || (on != cw && (cw.TwoWay || on.TwoWay || on.Lanes.Length != cw.Lanes.Length))) continue;
+                int k = System.Array.IndexOf(on.Lanes, l);
+                if (k < 0) continue;
+                centres.Add(Centre(k));
+                width = math.max(width, VehicleWidth(b));
+            }
+            float min = 0f, max = 0f;
+            for (int k = 0; k < cw.Lanes.Length; k++) { min = math.min(min, Centre(k)); max = math.max(max, Centre(k)); }
+            return ClearLine(target, centres, (width + VehicleWidth(e)) * 0.5f + Gap, min - 0.75f, max + 0.75f);
+        }
+
+        /// <summary>The line nearest <paramref name="target"/> within min..max at least <paramref name="need"/> from every bus; the target itself if there is none.</summary>
+        private static float ClearLine(float target, List<float> buses, float need, float min, float max)
+        {
+            bool Clear(float x) => !buses.Exists(b => math.abs(x - b) < need - 0.01f);
+            if (Clear(target)) return target;
+            float best = float.MaxValue;
+            foreach (var b in buses)
+                foreach (var x in new[] { b - need, b + need })
+                    if (x >= min && x <= max && Clear(x) && math.abs(x - target) < math.abs(best - target)) best = x;
+            return best == float.MaxValue ? target : best;
         }
 
         /// <summary>

@@ -64,9 +64,18 @@ namespace RealisticEMS
             if (!VehicleUtils.PathEndReached(lane) && !VehicleUtils.ParkingSpaceReached(lane, pathOwner)) return false;
             var target = em.HasComponent<Game.Common.Target>(vehicle) ? em.GetComponentData<Game.Common.Target>(vehicle).m_Target : Entity.Null;
             if (!em.HasComponent<Game.Objects.Transform>(target)) return false;
-            // ponytail: 150 m covers large lots; huge industrial lots could be further.
-            return math.distance(em.GetComponentData<Game.Objects.Transform>(target).m_Position.xz, em.GetComponentData<Game.Objects.Transform>(vehicle).m_Position.xz) < 150f;
+            float d = math.distance(em.GetComponentData<Game.Objects.Transform>(target).m_Position.xz, em.GetComponentData<Game.Objects.Transform>(vehicle).m_Position.xz);
+            // Vanilla stops an ambulance only once it has arrived (LoadPatients; our own holds have a TripSource). Its path can
+            // end far from the building's centre: not counted as on scene, it waited there for an hour and left without the patient.
+            return d < SceneRadius(em, target) || d < StoppedRadius && em.HasComponent<Game.Objects.Stopped>(vehicle) && !em.HasComponent<Game.Objects.TripSource>(vehicle);
         }
+
+        private const float StoppedRadius = 600f; // ponytail: seen up to 521 m; further away (6 km seen) the unit is useless and gets recalled
+
+        /// <summary>This close to the call's centre a vehicle at the end of its path is on scene: 150 m, more on lots bigger than that.</summary>
+        public static float SceneRadius(EntityManager em, Entity target) =>
+            em.TryGetComponent(target, out Game.Prefabs.PrefabRef pr) && em.TryGetComponent(pr.m_Prefab, out Game.Prefabs.BuildingData bd)
+                ? math.max(150f, math.length((float2)bd.m_LotSize) * 4f + 60f) : 150f; // lot cells are 8 m, half the diagonal plus the road
 
         private readonly HashSet<Entity> m_Silenced = new HashSet<Entity>();
 
@@ -128,7 +137,7 @@ namespace RealisticEMS
             m_Search = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
             m_Stats = World.GetOrCreateSystemManaged<CityStatisticsSystem>();
             m_Triggers = World.GetOrCreateSystemManaged<Game.Triggers.TriggerSystem>();
-            m_Citizens = GetEntityQuery(ComponentType.ReadWrite<Game.Citizens.Citizen>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_Citizens = GetEntityQuery(ComponentType.ReadWrite<Game.Citizens.Citizen>(), ComponentType.ReadOnly<UpdateFrame>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Ambulances = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<PathOwner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
         }
 
@@ -199,7 +208,7 @@ namespace RealisticEMS
 
                 bool hold = c.Start == 0 || now - c.Start < care;
                 // ponytail: fixed +30 min wait for police/fire at a locked door, then the ambulance goes on without them.
-                if (hold && now - c.Arrive > cap + (doorShut ? (uint)(30 * FramesPerGameMinute) : 0)) { hold = false; Log.Warn($"unit={unit} exceeded max on-scene time, loading patient"); }
+                if (hold && now - c.Arrive > cap + (doorShut ? (uint)(30 * FramesPerGameMinute) : 0)) { hold = false; if (CrewHoldSystem.Held.Contains(rtw)) Log.Warn($"unit={unit} exceeded max on-scene time, loading patient"); } // once, on release
                 if (hold)
                 {
                     held.Add(rtw);
@@ -217,25 +226,35 @@ namespace RealisticEMS
             CityWellbeing(now);
         }
 
-        /// <summary>Once per game hour: the hour's response balance nudges every citizen's wellbeing by up to +-3.</summary>
+        private int m_NudgeSlice = 16, m_NudgeDelta; // slice 16 = done
+
+        /// <summary>
+        /// Once per game hour: the hour's response balance nudges every citizen's wellbeing by up to +-3.
+        /// One of the 16 vanilla update groups per tick, so a big city causes no hitch.
+        /// </summary>
         private void CityWellbeing(uint now)
         {
+            if (m_NudgeSlice < 16)
+            {
+                m_Citizens.SetSharedComponentFilter(new UpdateFrame((uint)m_NudgeSlice++));
+                var part = m_Citizens.ToComponentDataArray<Game.Citizens.Citizen>(Allocator.Temp);
+                for (int i = 0; i < part.Length; i++) { var c = part[i]; c.m_WellBeing = (byte)math.clamp(c.m_WellBeing + m_NudgeDelta, 0, 100); part[i] = c; }
+                m_Citizens.CopyFromComponentDataArray(part);
+                part.Dispose();
+            }
             if (m_CityNext == 0) m_CityNext = now + (uint)(60 * FramesPerGameMinute);
             if (now < m_CityNext) return;
             m_CityNext = now + (uint)(60 * FramesPerGameMinute);
             int delta = (int)math.clamp(math.round(m_CityScore / 10f), -3f, 3f);
             m_CityScore = 0;
             if (delta == 0 || !Mod.Setting.ResponseWellbeing) return;
-            var all = m_Citizens.ToComponentDataArray<Game.Citizens.Citizen>(Allocator.Temp);
-            for (int i = 0; i < all.Length; i++) { var c = all[i]; c.m_WellBeing = (byte)math.clamp(c.m_WellBeing + delta, 0, 100); all[i] = c; }
-            m_Citizens.CopyFromComponentDataArray(all);
-            int n = all.Length;
-            all.Dispose();
-            Log.Debug($"city wellbeing {delta:+0;-0} from response times, citizens={n}");
+            m_NudgeDelta = delta; m_NudgeSlice = 0;
+            Log.Debug($"city wellbeing {delta:+0;-0} from response times");
         }
 
         // ponytail: fixed 60 game min en route (4x the 15 min Hilfsfrist); make it a setting if players want it tunable.
         private const uint EnRouteCap = (uint)(60 * FramesPerGameMinute);
+        private readonly Dictionary<Entity, int> m_Recalls = new Dictionary<Entity, int>(); // diagnostics: recalls per unit this session
 
         /// <summary>
         /// Stuck in traffic and never arrived: send it home (never delete a driving car) and drop its dispatch so vanilla
@@ -247,7 +266,14 @@ namespace RealisticEMS
             var em = EntityManager;
             var owner = em.GetComponentData<Owner>(rtw).m_Owner;
             if (!em.Exists(owner)) return;
-            Log.Warn($"unit={m_Units.CallsignOf(rtw)} en route minutes={(m_Sim.frameIndex - m_Care[a.m_TargetPatient].Dispatch) / FramesPerGameMinute:0} without arriving, sending home");
+            // Diagnostics: why it never arrived (unreachable target? never left the depot? same unit again and again?).
+            float speed = em.HasComponent<Game.Objects.Moving>(rtw) ? Unity.Mathematics.math.length(em.GetComponentData<Game.Objects.Moving>(rtw).m_Velocity) : 0f;
+            float dist = em.HasComponent<Game.Objects.Transform>(a.m_TargetLocation)
+                ? Unity.Mathematics.math.distance(em.GetComponentData<Game.Objects.Transform>(rtw).m_Position, em.GetComponentData<Game.Objects.Transform>(a.m_TargetLocation).m_Position) : -1f;
+            var po0 = em.GetComponentData<PathOwner>(rtw);
+            m_Recalls[rtw] = m_Recalls.TryGetValue(rtw, out var nRecalls) ? nRecalls + 1 : 1;
+            Log.Warn($"unit={m_Units.CallsignOf(rtw)} en route minutes={(m_Sim.frameIndex - m_Care[a.m_TargetPatient].Dispatch) / FramesPerGameMinute:0} without arriving, sending home " +
+                     $"state={a.m_State} dist={dist:0}m speed={speed:0.0} path={po0.m_State} tripsource={em.HasComponent<Game.Objects.TripSource>(rtw)} recalls={m_Recalls[rtw]}");
             a.m_State = (a.m_State & ~(AmbulanceFlags.Dispatched | AmbulanceFlags.AtTarget | AmbulanceFlags.Critical)) | AmbulanceFlags.Returning | AmbulanceFlags.Disabled;
             a.m_TargetPatient = Entity.Null;
             a.m_TargetLocation = Entity.Null;

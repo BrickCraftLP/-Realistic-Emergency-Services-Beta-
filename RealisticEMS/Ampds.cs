@@ -167,7 +167,7 @@ namespace RealisticEMS
         private static AmpdsCode PickLevel(Random rnd, int protocol, HealthProblemFlags flags, int health, CallMix mix)
         {
             if (!s_ByProtocol.TryGetValue(protocol, out var all)) return null;
-            var w = WeightsFor(health, (flags & HealthProblemFlags.Dead) != 0, mix);
+            var w = WeightsFor(health, (flags & HealthProblemFlags.Dead) != 0 || protocol == 9, mix); // arrest is always D/E (09B01 is "obvious death")
             // Only levels this protocol has; weights of missing levels drop out.
             var present = Enumerable.Range(0, 6).Where(l => w[l] > 0 && all.Any(c => (int)c.Level == l)).ToList();
             int level;
@@ -198,8 +198,14 @@ namespace RealisticEMS
         {
             if (Forced.TryGetValue(patient, out var forced)) { Forced.Remove(patient); return forced; }
             var hp = em.HasComponent<HealthProblem>(patient) ? em.GetComponentData<HealthProblem>(patient) : new HealthProblem(Entity.Null, HealthProblemFlags.Sick);
+            return Situation(em, patient, hp.m_Flags, hp.m_Event);
+        }
+
+        /// <summary>The code Classify gives this patient for these flags and event. CallVolumeSystem reads it from the
+        /// AddHealthProblem event before vanilla applies it; same seed, so it is the code the call will get.</summary>
+        public static AmpdsCode Situation(EntityManager em, Entity patient, HealthProblemFlags flags, Entity ev)
+        {
             var cause = CallCause.None;
-            var ev = hp.m_Event;
             if (ev != Entity.Null && em.Exists(ev))
                 cause = em.HasComponent<TrafficAccident>(ev) ? CallCause.TrafficAccident
                       : em.HasComponent<Fire>(ev) ? CallCause.Fire
@@ -209,7 +215,7 @@ namespace RealisticEMS
                       : CallCause.OtherEvent;
             var c = em.HasComponent<Citizen>(patient) ? em.GetComponentData<Citizen>(patient) : default;
             bool female = (c.m_State & CitizenFlags.Male) == 0;
-            return Pick(hp.m_Flags, cause, c.GetAge(), female, c.m_Health, patient.Index * 31 + patient.Version, Mod.Setting?.CallMix ?? CallMix.Realistic);
+            return Pick(flags, cause, c.GetAge(), female, c.m_Health, patient.Index * 31 + patient.Version, Mod.Setting?.CallMix ?? CallMix.Realistic);
         }
 
         /// <summary>Runs at load; logs an error if parsing or selection regresses.</summary>
@@ -235,6 +241,7 @@ namespace RealisticEMS
             int Deltas(CallMix m) => Enumerable.Range(0, 1000).Count(s => Pick(HealthProblemFlags.Sick, CallCause.None, CitizenAge.Adult, false, 30, s, m)?.Level >= AmpdsLevel.Delta);
             int balanced = Deltas(CallMix.Balanced);
             Expect(Deltas(CallMix.Realistic) < balanced && balanced < Deltas(CallMix.Dramatic), "call mix presets order D/E share");
+            CallCurves.SelfCheck(Expect);
         }
     }
 }

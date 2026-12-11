@@ -8,7 +8,7 @@ import { M3, Switch } from "./station-section";
 export interface Route {
     id: number; name: string; color: string; mode: number; cars: number; from: number; to: number; interval: number; stop: number; enabled: boolean;
     waypoints: number; stops: number; lengthM: number; lapMin: number; running: number; laps: number; missed: number; interrupts: number;
-    lastLapMin: number; coverage: number; trend: number[]; warn: string; costDay: number; nextDep: string;
+    lastLapMin: number; coverage: number; trend: number[]; warn: string; costDay: number; nextDep: string; covers: number; gaps: { idx: number; name: string; crime: number }[];
 }
 
 const G = "PatrolRouteSection";
@@ -115,6 +115,14 @@ const RouteCard = ({ r, t, limit }: { r: Route; t: (de: string, en: string, fr?:
                     {t(`Unterbrochen ${r.interrupts}× · ausgefallen ${r.missed}× · Kosten ${money(r.costDay)}/Tag`, `Interrupted ${r.interrupts}× · missed ${r.missed}× · cost ${money(r.costDay)}/day`,
                         `Interrompue ${r.interrupts}× · annulée ${r.missed}× · coût ${money(r.costDay)}/jour`, `Interrumpida ${r.interrupts}× · perdida ${r.missed}× · coste ${money(r.costDay)}/día`)}
                 </div>
+                {<div style={{ fontSize: "13rem", color: M3.ink2, margin: "4rem 0" }}>
+                    <div style={{ fontWeight: 700, color: M3.ink }}>{t(`Deckt ${r.covers} Brennpunkte ab`, `Covers ${r.covers} hotspots`, `Couvre ${r.covers} points chauds`, `Cubre ${r.covers} puntos calientes`)}</div>
+                    {r.gaps.map(g => <div key={g.idx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "2rem 0" }}>
+                        <span onClick={() => trigger(G, "jump", g.idx)} style={{ cursor: "pointer", color: "#ffb4ab" }}>{t("Nicht abgedeckt: ", "Missed: ", "Manqué : ", "Sin cubrir: ")}{`${g.name} · ${g.crime} %`}</span>
+                        <button onClick={() => trigger(G, "addStop", r.id, g.idx)} style={{ height: "26rem", padding: "0 10rem", borderRadius: "13rem", border: `1rem solid ${M3.outline}`, backgroundColor: "transparent", color: M3.primary, fontSize: "12rem", fontWeight: 700 }}>
+                            + {t("Halt", "Stop", "Arrêt", "Parada")}</button>
+                    </div>)}
+                </div>}
                 {r.trend.length > 1 && <div style={{ fontSize: "12rem", color: M3.ink2 }}>{t("Kriminalität entlang der Route, letzte 24 h", "Crime along the route, last 24 h")}<Spark values={r.trend} color={r.color} /></div>}
                 <div style={{ display: "flex", marginTop: "8rem" }}>
                     <button onClick={() => trigger(G, "edit", r.id)} style={{ flex: 2, marginRight: "8rem", height: "36rem", borderRadius: "18rem", border: "none", backgroundColor: M3.primary, color: M3.onPrimary, fontSize: "14rem", fontWeight: 700 }}>
@@ -130,7 +138,8 @@ const RouteCard = ({ r, t, limit }: { r: Route; t: (de: string, en: string, fr?:
 // Palette order matches PatrolRoutes.Palette (C#); the C# side wraps the index.
 const PALETTE = ["#2f6fde", "#d23c3c", "#1f9d55", "#e08a00", "#8e44ad", "#00a5a8", "#d6338a", "#6b7280"];
 
-export const PatrolSection = (p: { maxRoutes: number; carLimit: number; assigned: number; costDay: number; editing: boolean; routes: Route[] }) => {
+export const PatrolSection = (p: { maxRoutes: number; carLimit: number; assigned: number; costDay: number; editing: boolean; hotspots: boolean; alerts: { idx: number; name: string; crime: number }[]; routes: Route[] }) => {
+    const [night, setNight] = useState(false);
     const lang = useLang(), t = (de: string, en: string, fr?: string, es?: string) => tr(lang, de, en, fr, es);
     const full = p.routes.length >= p.maxRoutes;
     return (
@@ -150,6 +159,25 @@ export const PatrolSection = (p: { maxRoutes: number; carLimit: number; assigned
                     style={{ height: "36rem", padding: "0 16rem", borderRadius: "18rem", border: "none", fontSize: "14rem", fontWeight: 700,
                         backgroundColor: full ? M3.track : M3.primary, color: full ? M3.ink2 : M3.onPrimary }}>+ {t("Neue Route", "New route")}</button>
             </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4rem 0" }}>
+                <span style={{ fontSize: "14rem", color: M3.ink }}>{t("Brennpunkte auf der Karte", "Hotspots on the map")}</span>
+                <Switch on={p.hotspots} label={t("Brennpunkte", "Hotspots")} onClick={() => trigger(G, "hotspots", !p.hotspots)} />
+            </div>
+            <div style={{ fontSize: "12rem", color: M3.ink2 }}>{t("Automatische Route aus Brennpunkten:", "Auto route from hotspots:")}</div>
+            <div style={{ display: "flex", margin: "4rem -3rem 6rem" }}>
+                <Chip on={false} onClick={() => !full && !p.editing && trigger(G, "auto", 0 + (night ? 10 : 0))}>{t("Bahnhöfe", "Stations")}</Chip>
+                <Chip on={false} onClick={() => !full && !p.editing && trigger(G, "auto", 1 + (night ? 10 : 0))}>{t("Firmen", "Firms")}</Chip>
+                <Chip on={false} onClick={() => !full && !p.editing && trigger(G, "auto", 2 + (night ? 10 : 0))}>{t("Schlimmste", "Worst crime")}</Chip>
+                <Chip on={false} onClick={() => !full && !p.editing && trigger(G, "auto", 3 + (night ? 10 : 0))}>{t("Posten Bahnhof", "Station post")}</Chip>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 0 6rem" }}>
+                <span style={{ fontSize: "13rem", color: M3.ink2 }}>{t("Nur nachts (22–06 Uhr)", "Night only (22–06)")}</span>
+                <Switch on={night} label={t("Nachts", "Night")} onClick={() => setNight(!night)} />
+            </div>
+            {p.alerts.length > 0 && <div role="alert" style={{ padding: "6rem 8rem", marginBottom: "6rem", borderRadius: "8rem", backgroundColor: "rgba(255,180,171,0.12)" }}>
+                <div style={{ fontSize: "13rem", fontWeight: 700, color: M3.error }}>{t("Brennpunkte ohne Streife", "Hotspots without patrol")}</div>
+                {p.alerts.map(a => <div key={a.idx} onClick={() => trigger(G, "jump", a.idx)} style={{ fontSize: "13rem", color: M3.ink, cursor: "pointer" }}>{`${a.name} · ${a.crime} %`}</div>)}
+            </div>}
             {p.routes.length === 0 && <div style={{ fontSize: "13rem", color: M3.ink2, padding: "4rem 0 8rem" }}>
                 {t("Ohne Route fährt diese Wache keine Streife: Wagen warten auf Einsätze und die Kriminalität steigt.",
                     "Without a route this station does not patrol: cars wait for calls and crime goes up.")}</div>}

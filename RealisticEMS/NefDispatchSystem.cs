@@ -1,3 +1,4 @@
+using Colossal.Entities;
 using Game;
 using Game.Buildings;
 using Game.Citizens;
@@ -45,7 +46,9 @@ namespace RealisticEMS
         private readonly Dictionary<Entity, Mission> m_Missions = new Dictionary<Entity, Mission>(); // nef -> mission
         private readonly Dictionary<Entity, (Entity location, int frames)> m_Pending = new Dictionary<Entity, (Entity, int)>(); // patient -> wait
         private readonly HashSet<Entity> m_Handled = new HashSet<Entity>(); // patients already decided (sent or rolled)
-        private readonly HashSet<Entity> m_NoStart = new HashSet<Entity>(); // hospitals whose NEF could not leave (no route)
+        private readonly Dictionary<Entity, uint> m_NoStart = new Dictionary<Entity, uint>(); // hospital whose NEF could not leave (no route, jam) -> frame it is tried again
+        private const uint NoStartFrames = (uint)(180 * OnSceneCareSystem.FramesPerGameMinute);
+        private SimulationSystem m_Sim;
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => 16;
 
@@ -57,6 +60,7 @@ namespace RealisticEMS
         protected override void OnCreate()
         {
             base.OnCreate();
+            m_Sim = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
             m_Heli = World.GetOrCreateSystemManaged<HelicopterSystem>();
             m_Responders = World.GetOrCreateSystemManaged<ResponderDispatchSystem>();
@@ -98,7 +102,7 @@ namespace RealisticEMS
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
-            if (!Mod.Setting.EnableNef || Prefab == Entity.Null) { NefByPatient.Clear(); return; }
+            if (!Mod.Setting.EnableNef || Prefab == Entity.Null) { NefByPatient.Clear(); m_Pending.Clear(); RetireNefs(); return; }
             var em = EntityManager;
             using var vehicles = m_Ambulances.ToEntityArray(Allocator.Temp);
             if (m_Restore) { m_Restore = false; RestoreMissions(vehicles); }
@@ -137,11 +141,29 @@ namespace RealisticEMS
                 if (!kv.Value.Escorting && rtwByPatient.TryGetValue(kv.Value.Patient, out var rtw)) MaybeEscort(kv.Key, kv.Value, rtw);
 
             AssignPending();
+            m_Handled.RemoveWhere(p => !rtwByPatient.ContainsKey(p) && !em.HasComponent<HealthProblem>(p)); // cured: the next emergency is a new case
             foreach (var gone in new List<Entity>(m_Missions.Keys)) if (!em.Exists(gone) || em.HasComponent<Deleted>(gone)) m_Missions.Remove(gone);
 
             NefByPatient.Clear();
             foreach (var p in m_Pending.Keys) NefByPatient[p] = Entity.Null;
             foreach (var kv in m_Missions) NefByPatient[kv.Value.Patient] = kv.Key;
+        }
+
+        /// <summary>Setting switched off with NEFs still out: they finish their call, but never serve as ordinary ambulances (see class summary).</summary>
+        private void RetireNefs()
+        {
+            if (Prefab == Entity.Null) return;
+            var em = EntityManager;
+            using var vehicles = m_Ambulances.ToEntityArray(Allocator.Temp);
+            foreach (var v in vehicles)
+            {
+                if (!IsNef(em, v)) continue;
+                if (em.HasComponent<ParkedCar>(v)) { em.AddComponent<Deleted>(v); m_Missions.Remove(v); continue; }
+                var a = em.GetComponentData<Ambulance>(v);
+                if ((a.m_State & (AmbulanceFlags.Returning | AmbulanceFlags.Disabled)) != AmbulanceFlags.Returning) continue;
+                a.m_State |= AmbulanceFlags.Disabled;
+                em.SetComponentData(v, a);
+            }
         }
 
         /// <summary>Patients with an NEF (Entity.Null = requested, not yet on the way). Read by OnSceneCareSystem.</summary>
@@ -190,7 +212,7 @@ namespace RealisticEMS
             {
                 var prefab = em.GetComponentData<PrefabRef>(h).m_Prefab;
                 // Map-edge outside connections have a Hospital too, but an NEF spawned on their node never finds a route.
-                if (m_NoStart.Contains(h) || HospitalSelectionSystem.IsOutside(em, h) || !em.HasComponent<HospitalData>(prefab)) continue;
+                if (m_NoStart.TryGetValue(h, out uint until) && m_Sim.frameIndex < until || HospitalSelectionSystem.IsOutside(em, h) || !em.HasComponent<HospitalData>(prefab)) continue;
                 if (!m_Reach.Connected(h, location)) continue; // across the water: never by road
                 var data = em.GetComponentData<HospitalData>(prefab);
                 bool fireNef = em.HasComponent<Game.Buildings.FireStation>(h) && StationFleetSystem.Mode(em, h) == 2;
@@ -274,7 +296,7 @@ namespace RealisticEMS
             {
                 // Sent home right after spawning (vanilla found no route), or frozen in its bay at the hospital
                 // (still on the parking lane, no navigation lanes): use another hospital.
-                m_NoStart.Add(mission.Hospital);
+                m_NoStart[mission.Hospital] = m_Sim.frameIndex + NoStartFrames;
                 m_Missions.Remove(nef);
                 if (!m_Pending.ContainsKey(mission.Patient)) m_Pending[mission.Patient] = (mission.Location, 0);
                 if (em.HasComponent<ParkedCar>(nef)) em.AddComponent<Deleted>(nef);
@@ -387,11 +409,15 @@ namespace RealisticEMS
                 if (m_NoTintLogged.Add(nef)) Log.Warn($"nef={nef.Index} body supports no custom colours");
                 return;
             }
+            // Fire station with fire livery: same red as its ambulances (StationFleetSystem.Livery paints them too).
+            var owner = em.HasComponent<Owner>(nef) ? em.GetComponentData<Owner>(nef).m_Owner : Entity.Null;
+            var colors = owner != Entity.Null && em.TryGetComponent(owner, out FireLivery fl) && fl.m_On == 1 ? StationFleetSystem.FireColors
+                : NefPrefabSystem.OwnLivery ? NefPrefabSystem.AmbulanceColors : NefColors;
             var custom = em.GetBuffer<CustomMeshColor>(nef);
             bool enabled = em.IsComponentEnabled<CustomMeshColor>(nef);
-            if (enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel0.Equals(NefColors.m_Channel0)) return;
+            if (enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel0.Equals(colors.m_Channel0)) return;
             custom.Clear();
-            custom.Add(new CustomMeshColor { m_ColorSet = NefColors });
+            custom.Add(new CustomMeshColor { m_ColorSet = colors });
             em.SetComponentEnabled<CustomMeshColor>(nef, true);
             if (!em.HasComponent<BatchesUpdated>(nef)) em.AddComponent<BatchesUpdated>(nef);
         }

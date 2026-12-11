@@ -27,7 +27,7 @@ namespace RealisticEMS
         // call into the closed street got no driving help and waited forever behind the parked engines.
         public static bool IsPedestrianStreet(EntityManager em, Entity lane)
         {
-            if (!em.HasComponent<CarLane>(lane) || (em.GetComponentData<CarLane>(lane).m_Flags & Game.Net.CarLaneFlags.Forbidden) == 0) return false;
+            if (lane == Entity.Null || !em.HasComponent<CarLane>(lane) || (em.GetComponentData<CarLane>(lane).m_Flags & Game.Net.CarLaneFlags.Forbidden) == 0) return false;
             var road = em.HasComponent<Owner>(lane) ? em.GetComponentData<Owner>(lane).m_Owner : Entity.Null;
             if (em.HasComponent<Game.Events.AccidentSite>(road)) return false;
             foreach (var s in FireAlarmSystem.Scenes.Values) if (s.Roads.Contains(road)) return false;
@@ -88,6 +88,12 @@ namespace RealisticEMS
                 && (em.GetComponentData<Car>(car).m_Flags & CarFlags.Emergency) == 0;
         }
 
+        /// <summary>
+        /// A bus only stops, it never moves aside: it fills its lane, so a sideways target while it creeps turns it
+        /// across the road. The emergency vehicle goes around it (AroundBuses, or the oncoming overtake).
+        /// </summary>
+        private bool IsBus(Entity car) => EntityManager.HasComponent<Game.Vehicles.PublicTransport>(car);
+
         /// <summary>A trailer is listed on lanes by itself; the vehicle pulling it is the one that steers.</summary>
         private Entity Tractor(Entity v) =>
             !EntityManager.HasComponent<Car>(v) && EntityManager.HasComponent<Controller>(v) ? EntityManager.GetComponentData<Controller>(v).m_Controller : v;
@@ -95,6 +101,7 @@ namespace RealisticEMS
         /// <summary>Metres a car can move from its lane centre to the lane edge without leaving it; into a free parking space beside it when held.</summary>
         private float EdgeShift(Entity car)
         {
+            if (IsBus(car)) return 0f;
             var cl = EntityManager.GetComponentData<CarCurrentLane>(car);
             return WithPark(car, math.max(0f, LaneWidth(cl.m_Lane) * 0.5f - VehicleWidth(car) * 0.5f - 0.05f));
         }
@@ -390,12 +397,19 @@ namespace RealisticEMS
         private void PassOnRoadObstacles()
         {
             var em = EntityManager;
-            foreach (var v in new List<Entity>(m_ObstaclePass.Keys))
+            if (m_ObstaclePass.Count > 0) foreach (var v in new List<Entity>(m_ObstaclePass.Keys))
                 if (!SidewalkParkingSystem.OnRoad.Contains(v)) EndObstaclePass(v, "emergency vehicle moved on");
             foreach (var v in SidewalkParkingSystem.OnRoad)
             {
                 if (!em.Exists(v) || !em.HasComponent<CarCurrentLane>(v)) continue;
-                if (m_ObstaclePass.ContainsKey(v)) { ContinueObstaclePass(v); continue; }
+                if (m_ObstaclePass.ContainsKey(v))
+                {
+                    // One bad pass must not stop all emergency driving (this runs first in every update): drop it, go on.
+                    try { ContinueObstaclePass(v); }
+                    catch (System.Exception ex) { Log.Warn(ex, $"pass around vehicle={v.Index} failed"); if (m_ObstaclePass.ContainsKey(v)) EndObstaclePass(v, "failed"); }
+                    continue;
+                }
+                if (((v.Index + m_Frame) & 3) != 0) continue; // looking for waiting cars: every 4th frame is enough
                 var road = em.GetComponentData<CarCurrentLane>(v).m_Lane;
                 if (!em.HasBuffer<LaneObject>(road) || !em.HasComponent<Curve>(road)) continue;
                 float laneLength = math.max(1f, em.GetComponentData<Curve>(road).m_Length);
@@ -548,9 +562,9 @@ namespace RealisticEMS
                 return;
             }
             var cl = em.GetComponentData<CarCurrentLane>(car);
-            var front = p.Block[p.Block.Count - 1];
-            float clear = VehicleLength(front) * 0.5f + VehicleLength(car) * 0.5f + 2f;
-            if (!em.Exists(front) || Along(car, front) < -clear || cl.m_Lane != p.Lanes.Own)
+            var front = p.Block[p.Block.Count - 1]; // may have been destroyed meanwhile: nothing of it may be read before the check
+            if (!em.Exists(front) || !em.HasComponent<Transform>(front) || cl.m_Lane != p.Lanes.Own
+                || Along(car, front) < -(VehicleLength(front) * 0.5f + VehicleLength(car) * 0.5f + 2f))
             {
                 EndObstaclePass(v, "passed"); // passed (or already on the next lane): vanilla steers it back into its lane
                 return;

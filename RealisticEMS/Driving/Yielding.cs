@@ -86,6 +86,11 @@ namespace RealisticEMS
                             if (kerbLine < -lw * 0.5f - 0.01f || kerbLine > shift[0] - V * 0.5f + 0.01f) throw new Exception($"Rettungsgasse: fire engine line outside: {kat}");
                         }
                     }
+            // Bus in the kerb lane (0), next lane at -3: pass there; bus in the next lane: stay; both blocked: normal line.
+            if (ClearLine(-1.5f, new List<float> { 0f }, 2.9f, -3.75f, 0.75f) != -2.9f) throw new Exception("bus: not passed on the next lane");
+            if (ClearLine(-1.5f, new List<float> { -6f }, 2.9f, -6.75f, 0.75f) != -1.5f) throw new Exception("bus: line moved without need");
+            if (ClearLine(-1.5f, new List<float> { 0f, -3f }, 2.9f, -3.75f, 0.75f) != -1.5f) throw new Exception("bus: line through a blocked road");
+            TrackSelfCheck();
             Log.Debug("corridor self-check ok");
         }
 

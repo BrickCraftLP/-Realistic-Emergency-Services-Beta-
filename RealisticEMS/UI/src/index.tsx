@@ -1,17 +1,20 @@
 import { ModRegistrar } from "cs2/modding";
 import { EmsButton, EmsPanel } from "mods/ems-panel";
 import { EmsIntro } from "mods/intro";
+import { EmsTour } from "mods/tour";
 import { EmsNews } from "mods/news";
 import { EmsCrash } from "mods/crash";
 import { CallSection } from "mods/call-section";
 import { StationSection } from "mods/station-section";
 import { PolicePostSection } from "mods/police-post-section";
 import { PatrolSection } from "mods/patrol-section";
+import { PatrolCarSection } from "mods/patrol-car-section";
 import { PatrolTool } from "mods/patrol-tool";
 
 const register: ModRegistrar = (moduleRegistry) => {
     moduleRegistry.append("GameTopLeft", EmsButton);
     moduleRegistry.append("Game", EmsPanel);
+    moduleRegistry.append("Game", EmsTour); // before intro/news so those dialogs draw above it
     moduleRegistry.append("Game", EmsIntro);
     moduleRegistry.append("Game", EmsNews);
     moduleRegistry.append("Game", PatrolTool);
@@ -25,6 +28,7 @@ const register: ModRegistrar = (moduleRegistry) => {
             components["RealisticEMS.StationCallsignSection"] = StationSection;
             components["RealisticEMS.PolicePostSection"] = PolicePostSection;
             components["RealisticEMS.PatrolRouteSection"] = PatrolSection;
+            components["RealisticEMS.PatrolCarSection"] = PatrolCarSection;
             return components;
         });
 };

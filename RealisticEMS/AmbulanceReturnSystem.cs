@@ -195,6 +195,12 @@ namespace RealisticEMS
             }
         }
 
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            m_Attempts.Clear(); m_Borrowed.Clear(); m_LastCall.Clear(); m_LastState.Clear();
+        }
+
         private readonly Dictionary<Entity, (Entity patient, Entity target)> m_LastCall = new Dictionary<Entity, (Entity, Entity)>(); // last call while Dispatched
 
         private static string OwnerKind(EntityManager em, Entity owner) =>

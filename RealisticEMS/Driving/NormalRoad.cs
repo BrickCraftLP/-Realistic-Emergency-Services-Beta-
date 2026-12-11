@@ -38,7 +38,7 @@ namespace RealisticEMS
                 EndOncoming(e, st);
             }
             bool start = blockedByCar && (st.Stuck >= 30 || (speed >= 0.5f && st.Blocked >= 30));
-            if (!s.EmergencyCorridor || lane.m_ChangeLane != Entity.Null || ParallelLanes(lane).Count >= 2 || st.Cooldown > 0 || !(st.InSqueeze || start))
+            if (!s.EmergencyCorridor || lane.m_ChangeLane != Entity.Null || st.Cooldown > 0 || !(st.InSqueeze || start) || ParallelLanes(lane).Count >= 2) // lane search last: not free
             {
                 EndSqueeze(st);
                 return;
@@ -227,7 +227,7 @@ namespace RealisticEMS
             public int Frames;
         }
 
-        private bool Overtaking(Entity v) => m_State.TryGetValue(v, out var s) && s.Oncoming != null;
+        private bool Overtaking(Entity v) => m_State.TryGetValue(v, out var s) && (s.Oncoming != null || s.Track != null);
 
         /// <summary>
         /// Trucks in the queue (or a big vehicle ourselves): close the oncoming lane and wait for it to empty. Slower
@@ -517,7 +517,7 @@ namespace RealisticEMS
             return cars;
         }
 
-        /// <summary>Oncoming traffic next to us stops and pulls to its own kerb (a vehicle with a trailer only stops).</summary>
+        /// <summary>Oncoming traffic next to us stops and pulls to its own kerb (a bus or a vehicle with a trailer only stops).</summary>
         // ponytail: oncoming cars beyond the next junction are not stopped; add if they clip in.
         private void YieldOncoming(Entity e, CarCurrentLane lane)
         {
@@ -526,7 +526,7 @@ namespace RealisticEMS
             foreach (var car in OncomingCars(e, c))
             {
                 Hold(car, e);
-                if (!HasTrailer(car)) Steer(car, EdgeShift(car), slide: true); // same edge CorridorFits counted on
+                if (!HasTrailer(car) && !IsBus(car)) Steer(car, EdgeShift(car), slide: true); // same edge CorridorFits counted on
             }
         }
 

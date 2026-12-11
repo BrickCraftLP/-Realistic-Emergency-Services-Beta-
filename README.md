@@ -1,10 +1,10 @@
 <img width="1920" height="1080" alt="overview-26 0 3b" src="https://github.com/user-attachments/assets/df9b3b6a-d649-464f-9d68-485e0c71a69e" />
 
-# Realistic EMS (Beta)
+# Realistic Emergency Services (Beta)
 
 A Cities: Skylines II code mod that reworks ambulances, modelled on Vienna's emergency medical service (Wiener Rettung).
 
-> **Beta:** back up your saves. Report bugs at https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues or on Discord (https://discord.gg/X8JASANhVV) and attach the log: turn on **Debug logging** in the options, press **Export log** and attach the new folder from `Logs/`.
+> **Beta:** back up your saves. Report bugs at https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues or on Discord (https://discord.gg/w4QpAV9GT4) and attach the log: turn on **Debug logging** in the options, press **Export log** and attach the new folder from `Logs/`.
 
 ## Why this mod exists
 

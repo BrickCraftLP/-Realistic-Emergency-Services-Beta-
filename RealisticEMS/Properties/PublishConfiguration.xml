@@ -1,12 +1,12 @@
 <Publish>
 	<!-- Leave ModId empty for the first publish; the publisher fills it in. Keep it afterwards. -->
 	<ModId Value="166759" />
-	<DisplayName Value="Realistic EMS (Beta)" />
+	<DisplayName Value="Realistic Emergency Services (Beta)" />
 	<ShortDescription Value="Ambulance depots, AMPDS call codes, emergency doctors, call volume, emergency corridors and realistic on-scene care." />
 	<LongDescription>
-Realistic EMS reworks how ambulances work, modelled on Vienna's emergency medical service.
+Realistic Emergency Services reworks how ambulances work, modelled on Vienna's emergency medical service.
 
-**BETA:** Back up your saves. Please report bugs and issues on GitHub: https://github.com/BrickCraftLP/-Realistic-Emergency-Services-Beta-/issues or on Discord: https://discord.gg/X8JASANhVV - attach the log: turn on "Debug logging" in the options, then press "Export log" and attach the new folder from Logs/.
+**BETA:** Back up your saves. Please report bugs and issues on GitHub: https://github.com/BrickCraftLP/-Realistic-Emergency-Services-Beta-/issues or on Discord: https://discord.gg/w4QpAV9GT4 - attach the log: turn on "Debug logging" in the options, then press "Export log" and attach the new folder from Logs/.
 
 **Setup screen:** on your first game load a short setup screen lets you pick the options that matter most. You can open it again any time from the Dashboard of the EMS panel.
 
@@ -62,9 +62,34 @@ AI disclosure: the layout, icons and logo lettering of the preview images were d
 	<Tag Value="UIHealthcare" />
 	<Tag Value="UIPolice" />
 	<ForumLink Value="" />
-	<ModVersion Value="26.0.6b" />
+	<ModVersion Value="26.0.7b" />
 	<GameVersion Value="1.*" />
 	<ChangeLog>
+26.0.7b
+New
+- Ambulance: calls follow the clock. More traffic accidents in rush hour, more sick people in the morning and evening, more assaults on weekend nights.
+- Ambulance: Call times page. Draw how many calls each type gets per hour, weekdays and weekends apart; Advanced shows all 32 call codes. Above 100 % extra calls happen, extra traffic calls are real crashes.
+- Ambulance: everyone in a crashed car is a patient and gets an ambulance.
+- Ambulance, and every unit heading to a traffic accident: stuck within 100 m of the call, or facing a detour around one-way streets, it drives the last stretch against the direction.
+- Fire: engines use the emergency corridor like ambulances and police.
+- Police: draw patrol routes like a bus line, with check stops. A map overlay shows crime hotspots while you plan.
+- Police: manhunt for escaped criminals. Set the chance they are found, the search time and the cars sent.
+- Driving: pedestrians wait at crossings for vehicles with lights on. Emergency vehicles pass jams on a tram track beside the road.
+- Interface: new home screen with Ambulance, Fire and Police apps, each with its own dashboard.
+- Interface: fire response rules. Engines, ambulances and street closure per alarm level.
+- Interface: call archive. The last 500 finished calls are kept with the city and can be searched.
+- Interface: built-in wiki for every option and a guided tour.
+- Performance: the panel updates on a timer, not every frame; almost not at all while paused or while you build roads. Map markers only redraw when a vehicle moves.
+- Languages: Russian.
+
+Fixed
+- Hospital capacity counts building upgrades. Small clinics no longer show 2000 %.
+- Call numbers stay on the patient during transport and disappear when the call ends.
+- Tutorial, dark mode, theme and home layout are kept after a restart.
+
+Removed
+- 3D Pro map: too heavy for the game.
+
 26.0.6b
 New
 - Languages: French and Spanish. Option "Language": "Game" follows the game language.

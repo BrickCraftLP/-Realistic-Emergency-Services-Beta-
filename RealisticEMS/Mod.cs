@@ -9,12 +9,12 @@ namespace RealisticEMS
     public class Mod : IMod
     {
         /// <summary>Police and crime overhaul (dispatch, patrol routes, police posts, crime types, POL app). Off until it is ready.</summary>
-        public const bool PoliceOverhaul = false;
+        public const bool PoliceOverhaul = true;
 
         public static Setting Setting;
 
         /// <summary>Shown in the "what's new" screen; keep in sync with ModVersion in Properties/PublishConfiguration.xml and the newest entry in UI/src/mods/news.tsx.</summary>
-        public const string Version = "26.0.6b";
+        public const string Version = "26.0.7b";
 
         /// <summary>"de", "en", "fr" or "es": Setting.Language, else the game language (English for languages the mod has no texts for).</summary>
         public static string Lang => I18n.LangFor(GameManager.instance?.localizationManager?.activeLocaleId);
@@ -44,16 +44,21 @@ namespace RealisticEMS
             updateSystem.UpdateBefore<HospitalBonusEqualizeSystem, PathfindSetupSystem>(SystemUpdatePhase.MainLoop);
             updateSystem.UpdateAt<HospitalBonusRestoreSystem>(SystemUpdatePhase.PreSimulation);
             updateSystem.UpdateBefore<HospitalBonusRestoreSystem>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateBefore<TramHoldReleaseSystem>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateAfter<AmbulanceReturnSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<DepotOnlyDispatchSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<OutsideEmsSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<StationFleetSystem, HospitalAISystem>(SystemUpdatePhase.GameSimulation);
+            // updateSystem.UpdateAt<StationModelSystem>(SystemUpdatePhase.Modification1); // swaps new station vehicles to the chosen model before vanilla initializes them // ponytail: source file missing, model picker off until StationModelSystem exists
             updateSystem.UpdateAfter<UnitNamingSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<AmbulanceStuckGuardSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation); // before it deletes stuck ambulances
+            updateSystem.UpdateBefore<AmbulanceStuckGuardSystem, TransportTrainAISystem>(SystemUpdatePhase.GameSimulation); // and stuck trams
             updateSystem.UpdateBefore<AmbulanceKeepOnCallSystem, AmbulanceAISystem>(SystemUpdatePhase.GameSimulation); // before it aborts calls of vehicles vanilla disabled
             updateSystem.UpdateAfter<EmergencyLaneSystem, CarNavigationSystem.Actions>(SystemUpdatePhase.GameSimulation); // after lane object updates
             updateSystem.UpdateBefore<CorridorPreNavSystem, CarNavigationSystem>(SystemUpdatePhase.GameSimulation); // hidden cars stay out of the lane lists
+            updateSystem.UpdateBefore<TramYieldSystem, TrainNavigationSystem>(SystemUpdatePhase.GameSimulation); // trams stopped for an emergency vehicle
             updateSystem.UpdateAfter<SignalOverrideSystem, TrafficLightSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<PedestrianHoldSystem, HumanNavigationSystem>(SystemUpdatePhase.GameSimulation); // before HumanMoveSystem reads the speed
             // SirenOnlyWhenNeeded: hide CarFlags.Emergency from the effect check only, never from the simulation.
             updateSystem.UpdateBefore<SirenMuteSystem, Game.Effects.EffectControlSystem>(SystemUpdatePhase.PreCulling);
             updateSystem.UpdateAfter<SirenRestoreSystem, Game.Effects.EffectControlSystem>(SystemUpdatePhase.PreCulling);
@@ -70,9 +75,11 @@ namespace RealisticEMS
             updateSystem.UpdateAfter<PoliceLightsSystem, PoliceCarAISystem>(SystemUpdatePhase.GameSimulation); // P4 without blue lights, after vanilla sets them
             updateSystem.UpdateBefore<PatrolRouteSystem, PoliceCarAISystem>(SystemUpdatePhase.GameSimulation); // next waypoint before vanilla sends the car home
             updateSystem.UpdateAfter<CrimePressureSystem, CrimeAccumulationSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAt<ManhuntSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<PatrolRouteToolSystem>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAt<PatrolOverlaySystem>(SystemUpdatePhase.ToolUpdate); // like SpotEditorSystem's overlay
             updateSystem.UpdateAt<PatrolToolUISystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateAt<HotspotSystem>(SystemUpdatePhase.GameSimulation);
             }
             updateSystem.UpdateAfter<CrewHoldSystem, OnSceneCareSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<FireAlarmSystem, ResponderDispatchSystem>(SystemUpdatePhase.GameSimulation);
@@ -86,8 +93,8 @@ namespace RealisticEMS
             updateSystem.UpdateBefore<CrewHoldLateSystem, ResidentAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<BedCapacitySystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<CallVolumeSystem, Game.Events.AddHealthProblemSystem>(SystemUpdatePhase.GameSimulation); // sees new health events before they are applied
+            updateSystem.UpdateBefore<AccidentVictimSystem, CallVolumeSystem>(SystemUpdatePhase.GameSimulation); // every occupant of a crashed car is a patient
             updateSystem.UpdateAt<DispatchUISystem>(SystemUpdatePhase.UIUpdate);
-            updateSystem.UpdateAt<Map3dProSystem>(SystemUpdatePhase.UIUpdate);
             // depot planner disabled: updateSystem.UpdateAt<DepotPlanSystem>(SystemUpdatePhase.UIUpdate); // definitions it creates are generated next frame by vanilla
             // TODO FirePlanSystem.cs does not exist yet: re-enable once it is added (the build failed and nothing was deployed).
             // updateSystem.UpdateAt<FirePlanSystem>(SystemUpdatePhase.UIUpdate);
@@ -107,6 +114,7 @@ namespace RealisticEMS
             PolicePostPrefabSystem.SelfCheck();
             PatrolRoutes.SelfCheck();
             CrimePressureSystem.SelfCheck();
+            HotspotSystem.SelfCheck();
             CrimeTypes.SelfCheck();
             }
             SceneSpots.SelfCheck();

@@ -32,18 +32,19 @@ const CallsignField = ({ label, value, onSave }: { label: string; value: string;
 };
 
 export const StationSection = (p: {
-    callsign: string; ambCallsign: string; slots: number; ambulances: number; fire: boolean; livery: boolean; volunteer: boolean; volunteerCut: number; ambCost: number; nawOk: boolean; naw: number; nefOk: boolean;
+    callsign: string; ambCallsign: string; slots: number; ambulances: number; fire: boolean; livery: number; volunteer: boolean; volunteerCut: number; ambCost: number; nawOk: boolean; naw: number; nefOk: boolean;
     bedMax: number; beds: number; nefMax: number; nef: number; carMax: number; cars: number;
+    modelAmb: string; optsAmb: string[]; modelEng: string; optsEng: string[]; modelPol: string; optsPol: string[];
     heliDebug: boolean; heliStatus: string;
 }) => {
     const lang = useLang(), t = (de: string, en: string, fr?: string, es?: string) => tr(lang, de, en, fr, es);
     return (
         <PanelSection>
             <CallsignField label={t("Funkkennung", "Callsign")} value={p.callsign} onSave={v => trigger("StationCallsignSection", "set", v)} />
-            <div style={{ display: "flex", gap: "8rem", padding: "2rem 0 6rem" }}>
-                {[["generate", t("Kennung erzeugen", "Generate callsign")], ["generateAll", t("Alle Wachen benennen", "Rename all stations")]].map(([a, l]) =>
+            <div style={{ display: "flex", padding: "2rem 0 6rem" }}>
+                {[["generate", t("Kennung erzeugen", "Generate callsign")], ["generateAll", t("Alle Wachen benennen", "Rename all stations")]].map(([a, l], i) =>
                     <button key={a} onClick={() => trigger("StationCallsignSection", a)}
-                        style={{ flex: 1, height: "36rem", borderRadius: "18rem", border: `1rem solid ${M3.outline}`, fontSize: "14rem", fontWeight: 600,
+                        style={{ flex: 1, marginLeft: i ? "8rem" : 0, height: "36rem", borderRadius: "18rem", border: `1rem solid ${M3.outline}`, fontSize: "14rem", fontWeight: 600,
                             backgroundColor: "transparent", color: M3.primary }}>{l}</button>)}
             </div>
             {p.fire && p.slots > 0 && <CallsignField label={t("Funkkennung RTW", "Ambulance callsign")} value={p.ambCallsign}
@@ -56,6 +57,11 @@ export const StationSection = (p: {
                 labels={[t("Notarzt (NEF)", "Emergency doctors"), t("Außer Dienst", "Off duty")]} />}
             {p.carMax > 0 && <FleetSlider slots={p.carMax} value={p.cars} action="setCars"
                 labels={[t("Streifenwagen", "Patrol cars"), t("Außer Dienst", "Off duty")]} />}
+            {([["Amb", t("Modell Rettungswagen", "Ambulance model"), p.modelAmb, p.optsAmb], ["Eng", t("Modell Löschfahrzeug", "Fire engine model"), p.modelEng, p.optsEng],
+                ["Pol", t("Modell Streifenwagen", "Patrol car model"), p.modelPol, p.optsPol]] as [string, string, string, string[]][])
+                .filter(m => m[3] && m[3].length > 0).map(m =>
+                    <ModelPicker key={m[0]} label={m[1]} value={m[2]} options={m[3]} none={t("Standard (zufällig)", "Default (random)")}
+                        onPick={v => trigger("StationCallsignSection", "setModel" + m[0], v)} />)}
             {p.fire && <PanelSectionRow left={t("Freiwillige Feuerwehr", "Volunteer fire station")}
                 right={<Switch on={p.volunteer} label={t("Freiwillige Feuerwehr", "Volunteer fire station")}
                     onClick={() => trigger("StationCallsignSection", "setVolunteer", !p.volunteer)} />} />}
@@ -64,8 +70,11 @@ export const StationSection = (p: {
                 {p.ambCost > 0 && <div>{t(`RTW hauptamtlich: je +${p.ambCost} % Unterhalt, rückt sofort aus`, `Ambulances have paid crews: +${p.ambCost}% upkeep each, leave at once`,
                     `Ambulances avec équipages salariés : +${p.ambCost} % d'entretien chacune, départ immédiat`, `Ambulancias con dotación profesional: +${p.ambCost} % de mantenimiento cada una, salen al momento`)}</div>}</div>}
             {p.slots > 0 && p.fire && <PanelSectionRow left={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
-                right={<Switch on={p.livery} label={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
-                    onClick={() => trigger("StationCallsignSection", "setLivery", !p.livery)} />} />}
+                right={<Switch on={p.livery === 1} label={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
+                    onClick={() => trigger("StationCallsignSection", "setLivery", p.livery === 1 ? 0 : 1)} />} />}
+            {p.slots > 0 && <PanelSectionRow left={t("RTW in Wiener Farben", "Vienna ambulance colours")}
+                right={<Switch on={p.livery === 2} label={t("RTW in Wiener Farben", "Vienna ambulance colours")}
+                    onClick={() => trigger("StationCallsignSection", "setLivery", p.livery === 2 ? 0 : 2)} />} />}
             {p.nawOk && <PanelSectionRow left="NAW (Notarzt-RTW)"
                 right={<Switch on={p.naw === 1} label="NAW (Notarzt-RTW)"
                     onClick={() => trigger("StationCallsignSection", "setNaw", p.naw === 1 ? 0 : 1)} />} />}
@@ -81,6 +90,26 @@ export const StationSection = (p: {
                 {p.heliStatus && <div style={{ fontSize: "14rem", opacity: 0.8, marginTop: "6rem" }}>{p.heliStatus}</div>}
             </div>}
         </PanelSection>
+    );
+};
+
+// Model of one vehicle class: step through the unlocked prefabs with the arrows, first entry = vanilla's random pick.
+const ModelPicker = ({ label, value, options, none, onPick }: { label: string; value: string; options: string[]; none: string; onPick: (v: string) => void }) => {
+    const all = ["", ...options];
+    const at = Math.max(0, all.indexOf(value));
+    const step = (d: number) => onPick(all[(at + d + all.length) % all.length]);
+    const arrow = (txt: string, d: number): React.ReactNode => <div role="button" aria-label={txt} onClick={() => step(d)}
+        style={{ width: "36rem", height: "36rem", borderRadius: "18rem", display: "flex", alignItems: "center", justifyContent: "center",
+            border: `1rem solid ${M3.outline}`, color: M3.primary, fontSize: "18rem", fontWeight: 700 }}>{txt}</div>;
+    return (
+        <div style={{ padding: "8rem 0 12rem" }}>
+            <div style={{ fontSize: "14rem", opacity: 0.8, marginBottom: "6rem" }}>{label}</div>
+            <div style={{ display: "flex", alignItems: "center" }}>
+                {arrow("<", -1)}
+                <div style={{ flexGrow: 1, flexBasis: 0, textAlign: "center", margin: "0 8rem", fontSize: "16rem", fontWeight: 700, color: value ? M3.ink : M3.ink2 }}>{value || none}</div>
+                {arrow(">", 1)}
+            </div>
+        </div>
     );
 };
 

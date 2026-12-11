@@ -35,8 +35,12 @@ namespace RealisticEMS
                 {
                     var p = line.Split('\t');
                     if (p.Length != 6) continue;
-                    float F(int i) => float.Parse(p[i], CultureInfo.InvariantCulture);
-                    list.Add(new Spot { Prefab = p[0], Kind = int.Parse(p[1]), Local = new float3(F(2), F(3), F(4)), Yaw = F(5) });
+                    // A bad line is skipped alone: the next Save writes only what was read here.
+                    var n = new float[6];
+                    bool ok = true;
+                    for (int i = 1; i < 6; i++) ok &= float.TryParse(p[i], NumberStyles.Float, CultureInfo.InvariantCulture, out n[i]);
+                    if (!ok) { Log.Warn($"scene spots: line skipped: {line}"); continue; }
+                    list.Add(new Spot { Prefab = p[0], Kind = (int)n[1], Local = new float3(n[2], n[3], n[4]), Yaw = n[5] });
                 }
             }
             catch (Exception ex) { Log.Warn($"scene spots unreadable: {ex.Message}"); }

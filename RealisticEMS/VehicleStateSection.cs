@@ -42,6 +42,7 @@ namespace RealisticEMS
                 StationCallsignSection.Install(world, sections);
                 if (Mod.PoliceOverhaul) PolicePostSection.Install(world, sections);
                 if (Mod.PoliceOverhaul) PatrolRouteSection.Install(world, sections);
+                PatrolCarSection.Install(world, sections);
                 BedDisplaySection.Install(world);
             }
             catch (Exception ex) { Log.Error(ex, "VehicleStateSection.Install failed"); }

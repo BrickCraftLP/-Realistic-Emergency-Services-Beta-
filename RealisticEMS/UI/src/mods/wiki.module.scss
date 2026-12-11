@@ -1,0 +1,34 @@
+// Wiki app (wiki.tsx): master/detail like Operations. Colours from the .shell theme vars.
+.wiki { height: 100%; display: flex; flex-direction: row; color: var(--ink); }
+.left, .doc { background-color: var(--surface); border-radius: 28rem; overflow: hidden; }
+.left { flex: none; width: 360rem; margin-right: 16rem; padding: 16rem; display: flex; flex-direction: column; }
+.doc { flex: 1; min-width: 0; }
+.docIn { padding: 36rem 44rem 60rem; }
+.search { flex: none; display: flex; align-items: center; height: 56rem; padding: 0 20rem; border-radius: 28rem; background-color: var(--bg); color: var(--ink-2);
+    input { flex: 1; min-width: 0; height: 100%; margin-left: 12rem; background: none; border: 0; color: var(--ink); font-size: 16rem; line-height: 24rem; height: 24rem; padding: 0; } }
+.list { flex: 1; min-height: 0; margin-top: 6rem; }
+.ghead { margin: 18rem 0 6rem 14rem; font-size: 13rem; font-weight: 600; letter-spacing: 0.4rem; text-transform: uppercase; color: var(--primary); }
+.item { display: flex; align-items: center; width: 100%; margin-bottom: 3rem; padding: 12rem 14rem; border: 0; border-radius: 10rem; background-color: var(--card); color: var(--ink); text-align: left; cursor: pointer;
+    &:hover { background-color: var(--hover); } }
+.on, .on:hover { background-color: var(--primary-container); border-radius: 26rem; }
+.ic { flex: none; width: 46rem; height: 46rem; margin-right: 14rem; border-radius: 15rem; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 18rem; font-weight: 600; }
+.on .ic { border-radius: 23rem; }
+.itext { flex: 1; min-width: 0; display: flex; flex-direction: column; b { display: block; font-size: 16rem; font-weight: 500; } small { display: block; margin-top: 2rem; font-size: 12rem; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.empty { padding: 48rem 16rem; text-align: center; font-size: 15rem; color: var(--ink-3); }
+h2 { margin: 0 0 8rem; font-size: 44rem; line-height: 1.1; font-weight: 500; color: var(--ink); }
+.sum { margin: 0 0 28rem 2rem; font-size: 16rem; color: var(--ink-2); }
+.label { margin: 0 0 8rem 18rem; font-size: 13rem; font-weight: 600; letter-spacing: 0.4rem; text-transform: uppercase; color: var(--primary); }
+.sec { margin-bottom: 26rem; > :first-child { border-radius: 26rem 26rem 8rem 8rem; } > :last-child { border-radius: 8rem 8rem 26rem 26rem; } > :only-child { border-radius: 26rem; } }
+.row { display: flex; align-items: center; width: 100%; box-sizing: border-box; min-height: 64rem; margin-bottom: 3rem; padding: 12rem 20rem; border: 0; border-radius: 8rem; background-color: var(--card); color: var(--ink); font-size: 16rem; line-height: 1.45; text-align: left;
+    > div { flex: 1; min-width: 0; } a { color: var(--primary); cursor: pointer; text-decoration: underline; } b { font-weight: 600; }
+    code { padding: 1rem 7rem; border-radius: 8rem; background-color: var(--secondary-container); color: var(--on-secondary-container); font-size: 0.9em; } }
+.bullet { flex: none; width: 10rem; height: 10rem; margin-right: 16rem; border-radius: 5rem; background-color: var(--primary); }
+.num { flex: none; width: 30rem; height: 30rem; margin-right: 16rem; border-radius: 15rem; display: flex; align-items: center; justify-content: center; background-color: var(--primary); color: var(--on-primary); font-size: 14rem; font-weight: 600; }
+.callout { svg { flex: none; margin-right: 14rem; } &.info { background-color: rgba(76, 141, 255, 0.18); } &.tip { background-color: rgba(242, 183, 5, 0.18); } &.warn { background-color: rgba(224, 138, 0, 0.22); } }
+.th { min-height: 40rem; background: none; font-size: 12rem; font-weight: 600; letter-spacing: 0.4rem; text-transform: uppercase; color: var(--ink-3); > div { flex: none; } }
+.tr { > div { flex: none; padding-right: 12rem; box-sizing: border-box; &:first-child { font-weight: 600; } &:not(:first-child) { color: var(--ink-2); } } }
+.btn { cursor: pointer; &:hover { background-color: var(--hover); } span { flex: 1; min-width: 0; } small { display: block; font-size: 13rem; color: var(--ink-2); } }
+
+// wrapping word flow for inline markup (wiki.tsx inline)
+.flow { display: flex; flex-direction: row; flex-wrap: wrap; align-items: baseline; }
+.word { display: flex; flex-direction: row; white-space: nowrap; margin-right: 0.27em; }

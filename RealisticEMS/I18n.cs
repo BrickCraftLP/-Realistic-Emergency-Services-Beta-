@@ -5,7 +5,7 @@ using Newtonsoft.Json;
 namespace RealisticEMS
 {
     /// <summary>Text language of the mod: Setting.Language, or the game's (Game).</summary>
-    public enum ModLanguage { Game, English, German, French, Spanish }
+    public enum ModLanguage { Game, English, German, French, Spanish, Russian }
 
     /// <summary>French and Spanish texts. Code keeps German/English pairs; Data/lang/fr.json and es.json map the English text
     /// to the translation (the UI imports the same files). A missing entry shows the English text.</summary>
@@ -13,7 +13,7 @@ namespace RealisticEMS
     {
         private static readonly Dictionary<string, Dictionary<string, string>> s_Dicts = new Dictionary<string, Dictionary<string, string>>();
 
-        /// <summary>"de", "en", "fr" or "es" for a game locale id ("fr-FR"), unless Setting.Language overrides it.</summary>
+        /// <summary>"de", "en", "fr", "es" or "ru" for a game locale id ("fr-FR"), unless Setting.Language overrides it.</summary>
         public static string LangFor(string localeId)
         {
             switch (Mod.Setting?.Language)
@@ -22,9 +22,10 @@ namespace RealisticEMS
                 case ModLanguage.German: return "de";
                 case ModLanguage.French: return "fr";
                 case ModLanguage.Spanish: return "es";
+                case ModLanguage.Russian: return "ru";
             }
             var l = localeId != null && localeId.Length >= 2 ? localeId.Substring(0, 2) : "";
-            return l == "de" || l == "fr" || l == "es" ? l : "en";
+            return l == "de" || l == "fr" || l == "es" || l == "ru" ? l : "en";
         }
 
         public static string Tr(string lang, string de, string en)

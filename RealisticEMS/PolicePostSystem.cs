@@ -147,11 +147,12 @@ namespace RealisticEMS
         {
             if (!m_Station.TryGet(out ObjectSubObjects src) || src.m_SubObjects == null) return;
             bool Sign(ObjectSubObjectInfo s) => s.m_Object != null && new[] { "sign", "logo", "police" }.Any(k => s.m_Object.name.ToLowerInvariant().Contains(k));
-            var signs = src.m_SubObjects.Where(Sign).Select(s => new ObjectSubObjectInfo
+            bool Parking(ObjectSubObjectInfo s) => s.m_Object.name.ToLowerInvariant().Contains("parkingsign");
+            var signs = src.m_SubObjects.Where(Sign).Where(s => !Parking(s)).Concat(src.m_SubObjects.Where(s => s.m_Object != null && Parking(s)).Take(1)).Select(s => new ObjectSubObjectInfo
             {
                 m_Object = s.m_Object, m_Rotation = s.m_Rotation, m_ParentMesh = s.m_ParentMesh, m_GroupIndex = s.m_GroupIndex, m_Probability = s.m_Probability,
                 // ponytail: front facade assumed at the lot's front edge; shops set back from it get floating signs, teach-free fix is a per-prefab offset
-                m_Position = new float3(0, s.m_Position.y, lotDepth * 4f - 0.3f),
+                m_Position = new float3(Parking(s) ? 3f : 0f, s.m_Position.y, lotDepth * 4f + (Parking(s) ? 1.2f : -0.3f)), // the reserved-parking sign stands at the kerb beside the slots
             }).ToArray();
             Log.Info($"police post signs from {m_Station.name}: {string.Join(", ", signs.Select(s => s.m_Object.name))}");
             if (signs.Length == 0) return;
@@ -225,6 +226,7 @@ namespace RealisticEMS
             return false;
         }
 
+        private int m_Tick;
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
@@ -239,7 +241,7 @@ namespace RealisticEMS
                 if (target != null && TrySwap(b, target)) m_Swaps.RemoveAt(i);
             }
 
-            if (PolicePostPrefabSystem.Shops.Count == 0 || (UnityEngine.Time.frameCount & 3) != 0) return; // 64 frames
+            if (PolicePostPrefabSystem.Shops.Count == 0 || (++m_Tick & 3) != 0) return; // 64 frames; not Time.frameCount: at 60 fps that is in step with the 16 frame interval, so it ran always or never
             PoliceOnlyParking();
             if (!m_Hidden.IsEmptyIgnoreFilter) ShowParked();
         }
@@ -257,6 +259,9 @@ namespace RealisticEMS
             {
                 if (!PolicePostPrefabSystem.IsPost(m_PrefabSystem, em.GetComponentData<PrefabRef>(b).m_Prefab)) continue;
                 int n = Special(b);
+                // The front parking lane in front of the post is police-only too (only that lane, not the whole road), also while the cars are out.
+                // ponytail: the lane is reserved along its whole length; per-slot would need stale lane entries, which crashed CS2 before
+                if (FrontParking(em, b, out var front, out _) && em.TryGetComponent(front, out Game.Common.Owner fo)) n += Special(fo.m_Owner, front);
                 if (em.TryGetBuffer<Game.Net.SubNet>(b, true, out var nets))
                     for (int i = 0; i < nets.Length; i++) n += Special(nets[i].m_SubNet);
                 if (n > 0) Log.Info($"police post {b.Index}: {n} parking lanes now police-only");
@@ -264,7 +269,7 @@ namespace RealisticEMS
         }
 
         /// <summary>Flags the owner's public parking lanes special and fixes the owner's cached path methods to match. Returns lanes changed.</summary>
-        private int Special(Entity owner)
+        private int Special(Entity owner, Entity only = default)
         {
             var em = EntityManager;
             if (!em.TryGetBuffer<Game.Net.SubLane>(owner, true, out var buf)) return 0;
@@ -273,6 +278,7 @@ namespace RealisticEMS
             for (int i = 0; i < lanes.Length; i++)
             {
                 var sl = lanes[i];
+                if (only != Entity.Null && sl.m_SubLane != only) continue;
                 if (!em.TryGetComponent(sl.m_SubLane, out Game.Net.ParkingLane pl) || (pl.m_Flags & (Game.Net.ParkingLaneFlags.SpecialVehicles | Game.Net.ParkingLaneFlags.VirtualLane)) != 0
                     || em.HasComponent<Deleted>(sl.m_SubLane) || em.HasComponent<Temp>(sl.m_SubLane)) continue;
                 pl.m_Flags |= Game.Net.ParkingLaneFlags.SpecialVehicles;
@@ -318,17 +324,71 @@ namespace RealisticEMS
                 int slot = 0;
                 for (; slot < owned.Length && owned[slot].m_Vehicle != v; slot++) { }
                 var b = em.GetComponentData<Transform>(post);
-                var (pos, rot) = Spot(m_PrefabSystem.GetPrefab<PrefabBase>(pr.m_Prefab).name, em.GetComponentData<BuildingData>(pr.m_Prefab).m_LotSize, slot, b);
+                var (pos, rot) = Spot(em, post, m_PrefabSystem.GetPrefab<PrefabBase>(pr.m_Prefab).name, em.GetComponentData<BuildingData>(pr.m_Prefab).m_LotSize, slot, b, out var lane, out float lt);
                 em.SetComponentData(v, new Transform(pos, rot));
+                if (lane != Entity.Null && em.HasComponent<ParkedCar>(v))
+                {
+                    // Listed in the lane like any parked car: others see the slot as taken while it is home, vanilla unlists it when it drives off.
+                    em.SetComponentData(v, new ParkedCar { m_Lane = lane, m_CurvePosition = lt });
+                    Game.Net.NetUtils.AddLaneObject(em.GetBuffer<Game.Net.LaneObject>(lane), v, new float2(lt));
+                }
                 em.RemoveComponent<Unspawned>(v);
                 em.AddComponent<Updated>(v);
             }
         }
 
-        internal static (float3, quaternion) Spot(string prefab, int2 lot, int slot, Transform b)
+        /// <summary>The building's front-road parking lane nearest to it and the lane position (0..1) in front of the building; false if the road has none.</summary>
+        internal static bool FrontParking(EntityManager em, Entity building, out Entity lane, out float t)
         {
+            lane = Entity.Null; t = 0f;
+            if (!em.TryGetComponent(building, out Building bd) || bd.m_RoadEdge == Entity.Null || !em.TryGetBuffer<Game.Net.SubLane>(bd.m_RoadEdge, true, out var subs)) return false;
+            var at = em.GetComponentData<Transform>(building).m_Position;
+            float best = 30f;
+            foreach (var s in subs)
+            {
+                if (!em.HasComponent<Game.Net.ParkingLane>(s.m_SubLane) || !em.TryGetComponent(s.m_SubLane, out Game.Net.Curve c)) continue;
+                float d = Colossal.Mathematics.MathUtils.Distance(c.m_Bezier, at, out float lt);
+                if (d < best) { best = d; lane = s.m_SubLane; t = lt; }
+            }
+            return lane != Entity.Null;
+        }
+
+        /// <summary>
+        /// A shop can become a post only mid-block (not within a lot width + 6 m of an intersection, so no corner buildings)
+        /// and only with a parking lane out front for the cars.
+        /// </summary>
+        internal static bool CanConvert(EntityManager em, Entity building)
+        {
+            if (!em.TryGetComponent(building, out Building bd) || bd.m_RoadEdge == Entity.Null || !em.TryGetComponent(bd.m_RoadEdge, out Game.Net.Curve edge)) return false;
+            int2 lot = em.TryGetComponent(em.GetComponentData<PrefabRef>(building).m_Prefab, out BuildingData data) ? data.m_LotSize : new int2(2, 2);
+            float t = bd.m_CurvePosition;
+            if (math.min(t, 1f - t) * edge.m_Length < lot.x * 4f + 6f) return false;
+            return FrontParking(em, building, out _, out _);
+        }
+
+        internal static (float3, quaternion) Spot(EntityManager em, Entity post, string prefab, int2 lot, int slot, Transform b, out Entity lane, out float ct)
+        {
+            lane = Entity.Null; ct = 0f;
             var taught = SceneSpots.For(prefab, 2).ElementAtOrDefault(slot);
             if (taught != null) return SceneSpots.ToWorld(taught, b.m_Position, b.m_Rotation);
+            // Parking-lane slots out front, 6 m apart, spreading from the middle of the frontage; slots already taken (other cars, earlier posts' cars) are skipped.
+            if (FrontParking(em, post, out lane, out float t))
+            {
+                var bez = em.GetComponentData<Game.Net.Curve>(lane);
+                float len = math.max(1f, bez.m_Length);
+                var objs = em.GetBuffer<Game.Net.LaneObject>(lane, true);
+                for (int k = 0; k < 12; k++)
+                {
+                    ct = math.clamp(t + ((k + 1) / 2) * (k % 2 == 0 ? 1f : -1f) * 6f / len, 0.03f, 0.97f);
+                    bool taken = false;
+                    foreach (var o in objs)
+                        if (em.TryGetComponent(o.m_LaneObject, out ParkedCar pc) && math.abs(pc.m_CurvePosition - ct) * len < 5f) { taken = true; break; }
+                    if (taken) continue; // first free place: earlier cars of the post are listed already
+                    var dir = Colossal.Mathematics.MathUtils.Tangent(bez.m_Bezier, ct); dir.y = 0f;
+                    return (Colossal.Mathematics.MathUtils.Position(bez.m_Bezier, ct), quaternion.LookRotationSafe(dir, math.up()));
+                }
+                lane = Entity.Null; // frontage full: fall through to the sidewalk row
+            }
             // ponytail: front = +z and sidewalk 1.5 m past the lot edge; wrong for odd assets, the spot editor overrides per prefab
             var local = new float3(-lot.x * 4f + 3f + slot * 5.5f, 0f, lot.y * 4f + 1.5f);
             return (b.m_Position + math.rotate(b.m_Rotation, local), math.mul(b.m_Rotation, quaternion.RotateY(math.PI / 2)));
@@ -339,7 +399,7 @@ namespace RealisticEMS
     public partial class PolicePostSection : InfoSectionBase
     {
         protected override string group => nameof(PolicePostSection);
-        private bool m_Post;
+        private bool m_Post, m_CanConvert;
         private int m_Cars;
         private PrefabSystem m_PrefabSystem;
 
@@ -361,7 +421,7 @@ namespace RealisticEMS
             var posts = World.GetOrCreateSystemManaged<PolicePostSystem>();
             var prefab = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
             if (PolicePostPrefabSystem.IsPost(m_PrefabSystem, prefab)) { if (PolicePostPrefabSystem.Shops[prefab] is PrefabBase shop) posts.Swap(e, shop, false); }
-            else if (EntityManager.HasComponent<Game.Buildings.CommercialProperty>(e)) posts.Swap(e, PrefabOf(e), true);
+            else if (m_CanConvert) posts.Swap(e, PrefabOf(e), true);
             RequestUpdate();
         }
 
@@ -375,7 +435,8 @@ namespace RealisticEMS
             visible = false;
             if (!EntityManager.Exists(e) || !EntityManager.TryGetComponent(e, out PrefabRef pr)) return;
             m_Post = PolicePostPrefabSystem.IsPost(m_PrefabSystem, pr.m_Prefab);
-            if (!m_Post && !EntityManager.HasComponent<Game.Buildings.CommercialProperty>(e)) return;
+            m_CanConvert = !m_Post && EntityManager.HasComponent<Game.Buildings.CommercialProperty>(e) && PolicePostSystem.CanConvert(EntityManager, e);
+            if (!m_Post && !m_CanConvert) return; // corner shops and shops without a parking lane out front get no button
             visible = true;
             var lot = EntityManager.TryGetComponent(pr.m_Prefab, out BuildingData bd) ? bd.m_LotSize : new int2(1, 1);
             m_Cars = m_Post && EntityManager.TryGetComponent(pr.m_Prefab, out PoliceStationData psd) ? psd.m_PatrolCarCapacity : PolicePostPrefabSystem.Cars(lot.x, lot.y);

@@ -16,6 +16,7 @@
     <!-- French/Spanish texts keyed by the English text; the UI imports the same files (src/mods/i18n.ts). -->
     <EmbeddedResource Include="Data\lang\fr.json" LogicalName="RealisticEMS.Data.lang.fr.json" />
     <EmbeddedResource Include="Data\lang\es.json" LogicalName="RealisticEMS.Data.lang.es.json" />
+    <EmbeddedResource Include="Data\lang\ru.json" LogicalName="RealisticEMS.Data.lang.ru.json" />
     <EmbeddedResource Include="Icons\PoliceLine.svg" LogicalName="RealisticEMS.Icons.PoliceLine.svg" />
   </ItemGroup>
 

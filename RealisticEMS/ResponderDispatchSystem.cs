@@ -13,6 +13,7 @@ using Game.Tools;
 using Game.Vehicles;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -68,7 +69,7 @@ namespace RealisticEMS
         private readonly HashSet<Entity> m_Handled = new HashSet<Entity>(); // patients already decided
         /// <summary>Code of each decided call (patient -> code), so the UI can show it on police/fire rows.</summary>
         public static readonly Dictionary<Entity, AmpdsCode> CodeByPatient = new Dictionary<Entity, AmpdsCode>();
-        private class Call { public Entity Patient, Location, Post, CordonEdge, CordonNode, Take, TakeAt; public uint Since, Spawned, Cap; public bool Held, Done, Vanilla, Maint, Retasked, IsStandby; public PolicePurpose OrigPurpose; public float3 Detour, CrashAt, CrashDir; public float Behind; public Entity Stand => Post != Entity.Null ? Post : Location; } // Cap: fire scene hold ceiling (frames), 0 = default. Post: fire cordon address the car stands at // Vanilla: a station's own vehicle, never deleted by us
+        private class Call { public Entity Patient, Location, Post, CordonEdge, CordonNode, Take, TakeAt; public uint Since, Spawned, Cap; public bool Held, Done, Failed, Vanilla, Maint, Retasked, IsStandby; public PolicePurpose OrigPurpose; public float3 Detour, CrashAt, CrashDir; public float Behind; public Entity Stand => Post != Entity.Null ? Post : Location; } // Cap: fire scene hold ceiling (frames), 0 = default. Post: fire cordon address the car stands at // Vanilla: a station's own vehicle, never deleted by us
         // ponytail: fixed safety cap on live police/fire cars, only reached when calls pile up; normal play stays far below.
         private const int MaxCars = 40;
         private readonly Dictionary<Entity, Call> m_Cars = new Dictionary<Entity, Call>();
@@ -99,6 +100,8 @@ namespace RealisticEMS
         public static readonly HashSet<Entity> ForceLocked = new HashSet<Entity>();
 
         /// <summary>Call patient of a police car / fire engine sent by this system, else Entity.Null. Read by CallInfoSection.</summary>
+        /// <summary>Every patient a police or fire car is assigned to.</summary>
+        internal IEnumerable<Entity> Patients => m_Cars.Values.Select(c => c.Patient).Concat(m_Linked.Values).Where(p => p != Entity.Null);
         public Entity PatientOf(Entity car) => m_Cars.TryGetValue(car, out var c) ? c.Patient : m_Linked.TryGetValue(car, out var p) ? p : Entity.Null;
         public IEnumerable<Entity> CarsOf(Entity patient)
         {
@@ -263,9 +266,9 @@ namespace RealisticEMS
                 // Police already on a call at the same address serve this patient too (big buildings had dozens).
                 int have = PoliceAt(a.m_TargetLocation);
                 int police = math.max(0, math.max(accident != Entity.Null ? 0 : code.Police, locked ? 1 : 0) - have);
-                int fire = math.max(code.Fire, locked ? 1 : 0);
+                int fire = math.max(code.Fire, locked ? 1 : 0) > 0 ? FireAao.HelpEngines : 0; // keyword Hilfeleistung (TH): engines from the fire AAO
                 for (int i = 0; i < police; i++) Spawn(a.m_TargetPatient, a.m_TargetLocation, true);
-                if (fire > 0) RequestFire(a.m_TargetPatient, a.m_TargetLocation);
+                if (fire > 0) { RequestFire(a.m_TargetPatient, a.m_TargetLocation); for (int i = 1; i < fire; i++) Spawn(a.m_TargetPatient, a.m_TargetLocation, false); } // first one as vanilla call, extra ones as our own
                 if (police + fire + have > 0)
                     Log.Debug($"patient={a.m_TargetPatient.Index} location={a.m_TargetLocation.Index} code={code} reason={code.Reason} locked={locked} police={police} have={have} fire={math.min(fire, 1)}{(accident != Entity.Null ? " police_via_accident=vanilla" : "")}");
             }
@@ -273,8 +276,14 @@ namespace RealisticEMS
             Standby.RemoveWhere(v => !em.Exists(v) || em.HasComponent<Deleted>(v));
             foreach (var b in new List<Entity>(StandbyLost.Keys)) if (!em.Exists(b) || !em.HasComponent<OnFire>(b)) StandbyLost.Remove(b); // fire over
             EngineLights();
-            m_Handled.RemoveWhere(p => !em.Exists(p)); // patient gone for good: nothing to remember
-            foreach (var p in new List<Entity>(CodeByPatient.Keys)) if (!em.Exists(p)) CodeByPatient.Remove(p);
+            // Cured (or gone) and no ambulance on the case: forgotten, so the citizen's next emergency is decided anew.
+            // Not while still ill: a recalled ambulance's patient would get a second set of police and fire cars.
+            m_Handled.RemoveWhere(p =>
+            {
+                if (active.Contains(p) || em.HasComponent<HealthProblem>(p)) return false;
+                CodeByPatient.Remove(p);
+                return true;
+            });
             UpdateFireCalls(awaited, m_Sim.frameIndex);
             RetryStreetFire(awaited, m_Sim.frameIndex);
             LinkAccidentPolice(accidents);
@@ -290,7 +299,8 @@ namespace RealisticEMS
                     if ((gone || parked) && call.IsStandby && !call.Held && call.Take == Entity.Null)
                     {
                         StandbyLost[call.Location] = (StandbyLost.TryGetValue(call.Location, out var lost) ? lost : 0) + 1;
-                        Log.Warn($"standby {Name(car)}={car.Index} {(gone ? "deleted" : "parked")} before reaching staging={call.Post.Index} fire={call.Location.Index} lost={StandbyLost[call.Location]}");
+                        Log.Warn($"standby {Name(car)}={car.Index} {(gone ? "deleted" : "parked")} before reaching staging={call.Post.Index} fire={call.Location.Index} lost={StandbyLost[call.Location]} " +
+                                 $"age_min={(now - call.Spawned) / OnSceneCareSystem.FramesPerGameMinute:0}{(!gone && em.HasComponent<Transform>(car) ? " pos=" + em.GetComponentData<Transform>(car).m_Position : "")}");
                     }
                     if (gone) { m_Cars.Remove(car); HeldAt.Remove(car); continue; }
                     if (parked) { if (!call.Vanilla) em.AddComponent<Deleted>(car); m_Cars.Remove(car); continue; }
@@ -299,7 +309,9 @@ namespace RealisticEMS
                     // crashed the game natively, 2026-11-25).
                     if (!call.Held && now - call.Spawned > 2 * (call.Cap != 0 ? call.Cap : cap) && !m_Parking.IsParked(car))
                     {
-                        Log.Warn($"{Name(car)}={car.Index} stuck minutes={(now - call.Spawned) / OnSceneCareSystem.FramesPerGameMinute}, sending home");
+                        Log.Warn($"{Name(car)}={car.Index} stuck minutes={(now - call.Spawned) / OnSceneCareSystem.FramesPerGameMinute}, sending home " +
+                                 $"done={call.Done} returning={Returning(car)} tripsource={em.HasComponent<TripSource>(car)} " +
+                                 $"dist={(em.HasComponent<Transform>(call.Stand) && em.HasComponent<Transform>(car) ? math.distance(em.GetComponentData<Transform>(car).m_Position, em.GetComponentData<Transform>(call.Stand).m_Position) : -1f):0}m");
                         RestorePatrol(car, call);
                         SendHome(car);
                         m_Cars.Remove(car); HeldAt.Remove(car);
@@ -311,7 +323,7 @@ namespace RealisticEMS
                     bool wanted = call.Patient != Entity.Null ? awaited.Contains(call.Patient) || awaitedAt.Contains(call.Location)
                         : Standby.Contains(car) ? em.Exists(call.Location) && em.HasComponent<OnFire>(call.Location)
                         : FireAlarmSystem.Scenes.TryGetValue(call.Location, out var fs) && fs.OutAt == 0 || HighwayCrashSystem.IsCrashLocation(call.Location); // fire out: fire watch is one engine, police go
-                    bool needed = wanted && (!call.Held || now - call.Since < callCap);
+                    bool needed = wanted && !call.Failed && (!call.Held || now - call.Since < callCap);
                     // Fire standby unit that takes a patient: held ones back onto their lane first, ones still in
                     // their station (TripSource) once they are out; on the road at once.
                     if (call.Take != Entity.Null && !call.Done && (call.Held || !em.HasComponent<TripSource>(car)))
@@ -347,8 +359,17 @@ namespace RealisticEMS
                 }
                 catch (Exception ex)
                 {
-                    // One broken vehicle must not stop the others: forget it, vanilla keeps owning it.
+                    // One broken vehicle must not stop the others. Held: it stands frozen on the road, so the next update lets
+                    // it go the normal way (Failed = not needed any more). Failing again, or not held: forget it, vanilla keeps owning it.
+                    if (call.Held && !call.Failed && em.Exists(car))
+                    {
+                        Log.Warn(ex, $"{Name(car)}={car.Index} failed on scene, releasing it");
+                        call.Failed = true; call.Take = Entity.Null;
+                        continue;
+                    }
                     Log.Warn(ex, $"{Name(car)}={car.Index} no longer tracked");
+                    if (call.Failed && em.Exists(car) && em.HasComponent<TripSource>(car))
+                        try { ReleaseVehicle(em, car); } catch (Exception again) { Log.Warn(again, $"{Name(car)}={car.Index} not released"); }
                     Cordon.Lift(em, car);
                     m_Cars.Remove(car); HeldAt.Remove(car);
                 }
@@ -394,15 +415,14 @@ namespace RealisticEMS
             if (call.Behind > 0f && BehindCrash(car, call)) return true;
             if (!Returning(car) && !VehicleUtils.PathEndReached(em.GetComponentData<CarCurrentLane>(car))) return false;
             if (em.HasComponent<Moving>(car) && math.length(em.GetComponentData<Moving>(car).m_Velocity) > 2f) return false;
-            // ponytail: 150 m like OnSceneCareSystem.OnScene; huge lots could be further.
-            return math.distance(em.GetComponentData<Transform>(car).m_Position.xz, em.GetComponentData<Transform>(call.Stand).m_Position.xz) < 150f;
+            return math.distance(em.GetComponentData<Transform>(car).m_Position.xz, em.GetComponentData<Transform>(call.Stand).m_Position.xz) < OnSceneCareSystem.SceneRadius(em, call.Stand);
         }
 
         /// <summary>Takes the car out of vanilla's AI and stops it, like vanilla PoliceCarAISystem.StopVehicle.</summary>
         private void Hold(Entity car, Call call, uint now, uint cap)
         {
+            call.Held = true; call.Since = now; // first: if anything below fails, the car is released again
             HoldVehicle(EntityManager, car, cap);
-            call.Held = true; call.Since = now;
             if (call.Behind > 0f) // highway crash: stands where it stopped, on the lane, before the crash
             {
                 if (call.Maint) Board(car, call);
@@ -625,9 +645,8 @@ namespace RealisticEMS
             m_FireSelect.PreUpdate(this, m_CityConfig, m_FireSelectQuery, Allocator.TempJob, out var h);
             h.Complete();
             var cap = new float2(float.Epsilon, float.MaxValue); // same as FireStationAISystem without a request
-            var p = m_FireSelect.SelectVehicle(ref m_Random, ref cap, Game.Net.RoadTypes.Car);
-            m_FireSelect.PostUpdate(default);
-            return p;
+            try { return m_FireSelect.SelectVehicle(ref m_Random, ref cap, Game.Net.RoadTypes.Car); }
+            finally { m_FireSelect.PostUpdate(default); }
         }
 
         /// <summary>Random unlocked ambulance (car or helicopter) of the city theme, via vanilla HealthcareVehicleSelectData.
@@ -636,9 +655,8 @@ namespace RealisticEMS
         {
             m_AmbulanceSelect.PreUpdate(this, m_CityConfig, m_AmbulanceSelectQuery, Allocator.TempJob, out var h);
             h.Complete();
-            var p = m_AmbulanceSelect.SelectVehicle(ref m_Random, HealthcareRequestType.Ambulance, road);
-            m_AmbulanceSelect.PostUpdate(default);
-            return p;
+            try { return m_AmbulanceSelect.SelectVehicle(ref m_Random, HealthcareRequestType.Ambulance, road); }
+            finally { m_AmbulanceSelect.PostUpdate(default); }
         }
 
         /// <summary>Random unlocked patrol car of the city theme, via vanilla PoliceCarSelectData.</summary>
@@ -647,9 +665,8 @@ namespace RealisticEMS
             m_PoliceSelect.PreUpdate(this, m_CityConfig, m_PoliceSelectQuery, Allocator.TempJob, out var h);
             h.Complete();
             var purpose = PolicePurpose.Patrol;
-            var p = m_PoliceSelect.SelectVehicle(ref m_Random, ref purpose, Game.Net.RoadTypes.Car);
-            m_PoliceSelect.PostUpdate(default);
-            return p;
+            try { return m_PoliceSelect.SelectVehicle(ref m_Random, ref purpose, Game.Net.RoadTypes.Car); }
+            finally { m_PoliceSelect.PostUpdate(default); }
         }
 
         /// <summary>Random unlocked road maintenance truck of the city theme, via vanilla MaintenanceVehicleSelectData.</summary>

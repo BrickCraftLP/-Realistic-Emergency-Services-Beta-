@@ -198,10 +198,12 @@ namespace RealisticEMS
                 {
                     if (Mod.Setting.CrimeTypes && (a.m_Flags & AccidentSiteFlags.CrimeScene) != 0)
                     {
-                        var kind = CrimeTypes.Pick(CrimeTypes.ClassOf(em, site), CrimeTypes.Night(m_Time.GetCurrentDateTime().Hour), m_Random.NextFloat());
+                        bool hunt = ManhuntSystem.Kinds.TryGetValue(a.m_Event, out var huntKind); if (hunt) ManhuntSystem.Kinds.Remove(a.m_Event); // manhunt scene: same kind as the crime they fled, no new victim or damage
+                        var kind = hunt && huntKind != 0 ? (CrimeKind)huntKind : CrimeTypes.Pick(CrimeTypes.ClassOf(em, site), CrimeTypes.Night(m_Time.GetCurrentDateTime().Hour), m_Random.NextFloat());
+                        if (hunt) Convoy(req, site);
                         if (em.HasComponent<CrimeCall>(site)) em.SetComponentData(site, new CrimeCall { m_Kind = (byte)kind });
                         else em.AddComponentData(site, new CrimeCall { m_Kind = (byte)kind });
-                        CrimeTypes.Effects(em, site, kind, ref m_Random);
+                        if (!hunt) CrimeTypes.Effects(em, site, kind, ref m_Random);
                     }
                     var type = Classify(em, site);
                     call = new PoliceCall { m_Prio = (byte)type.Prio, m_ClearMin = (ushort)type.ClearMin };
@@ -210,6 +212,20 @@ namespace RealisticEMS
                 }
                 Assign(req, site, call.m_Prio, now);
             }
+        }
+
+        /// <summary>Manhunt: more cars to the scene. Extra requests like vanilla's own; Claim hands each one a car.</summary>
+        private void Convoy(Entity req, Entity site)
+        {
+            var em = EntityManager;
+            var pr = em.GetComponentData<PoliceEmergencyRequest>(req);
+            for (int i = 1; i < Mod.Setting.ManhuntCars; i++)
+            {
+                var r = em.CreateEntity(typeof(ServiceRequest), typeof(PoliceEmergencyRequest), typeof(RequestGroup));
+                em.SetComponentData(r, pr);
+                em.SetComponentData(r, new RequestGroup(4u));
+            }
+            Log.Info($"manhunt: {Mod.Setting.ManhuntCars} cars to site={site.Index}");
         }
 
         /// <summary>Requests whose handler lost them (car pulled to a P0 call, station without a car) or that wait for a car get another try.</summary>
@@ -415,9 +431,13 @@ namespace RealisticEMS
             m_VanSelect.PreUpdate(this, m_CityConfig, m_VanSelectQuery, Allocator.TempJob, out var job);
             job.Complete();
             var pax = new int2(1, int.MaxValue); var cargo = int2.zero;
-            m_VanSelect.SelectVehicle(ref m_Random, TransportType.Bus, EnergyTypes.FuelAndElectricity, SizeClass.Large, PublicTransportPurpose.PrisonerTransport,
-                Game.Economy.Resource.NoResource, out var prefab, out _, ref pax, ref cargo);
-            m_VanSelect.PostUpdate(default);
+            Entity prefab;
+            try
+            {
+                m_VanSelect.SelectVehicle(ref m_Random, TransportType.Bus, EnergyTypes.FuelAndElectricity, SizeClass.Large, PublicTransportPurpose.PrisonerTransport,
+                    Game.Economy.Resource.NoResource, out prefab, out _, ref pax, ref cargo);
+            }
+            finally { m_VanSelect.PostUpdate(default); }
             if (prefab == Entity.Null) { Log.Warn("police: no prison van prefab"); return Entity.Null; }
 
             using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
@@ -573,6 +593,8 @@ namespace RealisticEMS
     public partial class PoliceLightsSystem : GameSystemBase
     {
         private EntityQuery m_Cars;
+        // PoliceCarAISystem's interval: registered after it, so it runs in the same frame (UpdateSystem hands the offset on).
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => 16;
         protected override void OnCreate()
         {
             base.OnCreate();

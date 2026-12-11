@@ -40,7 +40,7 @@ namespace RealisticEMS
         public void Deserialize<TReader>(TReader reader) where TReader : IReader { reader.Read(out m_Beds); reader.Read(out m_Nef); reader.Read(out m_Cars); }
     }
 
-    /// <summary>Fire station option (building panel): its ambulances get the red fire brigade livery. Presence = on. Saved with the city.</summary>
+    /// <summary>Station option (building panel): its ambulances get a livery, m_On 1 = fire brigade red (fire stations), 2 = Vienna white/red/blue. Presence = on. Saved with the city.</summary>
     public struct FireLivery : IComponentData, ISerializable
     {
         public byte m_On;
@@ -80,7 +80,7 @@ namespace RealisticEMS
     /// </summary>
     public partial class StationFleetSystem : GameSystemBase
     {
-        private EntityQuery m_PrefabsToAdd, m_PrefabsToRemove, m_StationsToAdd, m_StationsToRemove, m_Stations, m_Parked, m_Beds, m_Police, m_Painted;
+        private EntityQuery m_PrefabsToAdd, m_PrefabsToRemove, m_StationsToAdd, m_StationsToRemove, m_Stations, m_Parked, m_Beds, m_Police, m_Painted, m_Ambulances;
         private EntityQuery m_Volunteer, m_Budget, m_Economy;
         private SimulationSystem m_Sim;
         private Game.Simulation.CitySystem m_City;
@@ -98,6 +98,7 @@ namespace RealisticEMS
             m_StationsToRemove = GetEntityQuery(ComponentType.ReadOnly<FireStation>(), ComponentType.ReadOnly<Hospital>(), ComponentType.Exclude<Patient>());
             m_Stations = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.ReadWrite<ServiceDispatch>(),
                 ComponentType.ReadOnly<PrefabRef>(), ComponentType.Exclude<Patient>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_Ambulances = GetEntityQuery(ComponentType.ReadOnly<Ambulance>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Beds = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.ReadOnly<StationCaps>(), ComponentType.Exclude<Deleted>());
             // StationCaps optional: stations without a slider value are still capped while a crew is injured (PoliceInjured).
             m_Police = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.ReadWrite<ServiceDispatch>(),
@@ -222,6 +223,7 @@ namespace RealisticEMS
             EnforceBeds();
             EnforcePolice();
             Turnout();
+            if (m_Sim.frameIndex % 64 == 0) PaintAmbulances();
             if (m_Sim.frameIndex % RefundFrames == 0) Refund();
             bool on = Mod.Setting.FireStationAmbulances;
             if (on) AddToFireStations();
@@ -292,6 +294,7 @@ namespace RealisticEMS
                     var s = em.GetComponentData<PoliceStation>(station);
                     if ((s.m_Flags & PoliceStationFlags.HasAvailablePatrolCars) != 0) { s.m_Flags &= ~PoliceStationFlags.HasAvailablePatrolCars; em.SetComponentData(station, s); }
                 }
+                if (em.GetBuffer<ServiceDispatch>(station, true).Length <= math.max(0, free)) continue; // nothing to drop: no write access
                 var dispatches = em.GetBuffer<ServiceDispatch>(station);
                 int req = 0;
                 for (int i = 0; i < dispatches.Length; i++)
@@ -549,29 +552,43 @@ namespace RealisticEMS
         }
 
         // ponytail: channel meaning depends on the ambulance mesh (like NefDispatchSystem.NefColors); tweak here if it looks off.
-        private static readonly ColorSet FireColors = new ColorSet { m_Channel0 = new Color(0.78f, 0.07f, 0.06f), m_Channel1 = new Color(0.95f, 0.95f, 0.95f), m_Channel2 = new Color(0.95f, 0.75f, 0.1f) };
+        internal static readonly ColorSet FireColors = new ColorSet { m_Channel0 = new Color(0.78f, 0.07f, 0.06f), m_Channel1 = new Color(0.95f, 0.95f, 0.95f), m_Channel2 = new Color(0.95f, 0.75f, 0.1f) };
         private readonly HashSet<Entity> m_NoTintLogged = new HashSet<Entity>();
 
-        /// <summary>Red livery on/off via the vanilla CustomMeshColor buffer (as NefDispatchSystem.ApplyColors); off = back to the random variation.</summary>
-        private void Livery(Entity amb, bool red)
+        // ponytail: channel order guessed like FireColors (ch0 body); tweak if the stripes land wrong.
+        internal static readonly ColorSet ViennaColors = new ColorSet { m_Channel0 = new Color(0.95f, 0.95f, 0.95f), m_Channel1 = new Color(0.9f, 0.1f, 0.08f), m_Channel2 = new Color(0.1f, 0.2f, 0.65f) };
+
+        /// <summary>Livery of the owning station (FireLivery), else vanilla random variation.</summary>
+        private void PaintAmbulances()
+        {
+            using var ambs = m_Ambulances.ToEntityArray(Allocator.Temp);
+            foreach (var amb in ambs)
+            {
+                var owner = EntityManager.GetComponentData<Owner>(amb).m_Owner;
+                Livery(amb, !EntityManager.TryGetComponent(owner, out FireLivery l) ? (ColorSet?)null : l.m_On == 2 ? ViennaColors : FireColors);
+            }
+        }
+
+        /// <summary>Livery via the vanilla CustomMeshColor buffer (as NefDispatchSystem.ApplyColors); null = back to the random variation.</summary>
+        private void Livery(Entity amb, ColorSet? want)
         {
             var em = EntityManager;
             if (!em.HasBuffer<CustomMeshColor>(amb))
             {
-                if (red && m_NoTintLogged.Add(amb)) Log.Warn($"Ambulance {amb.Index}: body supports no custom colours, fire livery skipped");
+                if (want != null && m_NoTintLogged.Add(amb)) Log.Warn($"Ambulance {amb.Index}: body supports no custom colours, livery skipped");
                 return;
             }
             bool enabled = em.IsComponentEnabled<CustomMeshColor>(amb);
             var custom = em.GetBuffer<CustomMeshColor>(amb, true);
-            bool isRed = enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel0.Equals(FireColors.m_Channel0);
-            if (isRed == red) return;
-            if (red)
+            bool ours = enabled && custom.Length == 1 && (custom[0].m_ColorSet.m_Channel0.Equals(FireColors.m_Channel0) || custom[0].m_ColorSet.m_Channel2.Equals(ViennaColors.m_Channel2));
+            if (want == null ? !ours : enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel2.Equals(want.Value.m_Channel2) && custom[0].m_ColorSet.m_Channel0.Equals(want.Value.m_Channel0)) return;
+            if (want != null)
             {
                 var buf = em.GetBuffer<CustomMeshColor>(amb);
                 buf.Clear();
-                buf.Add(new CustomMeshColor { m_ColorSet = FireColors });
+                buf.Add(new CustomMeshColor { m_ColorSet = want.Value });
             }
-            em.SetComponentEnabled<CustomMeshColor>(amb, red);
+            em.SetComponentEnabled<CustomMeshColor>(amb, want != null);
             if (!em.HasComponent<BatchesUpdated>(amb)) em.AddComponent<BatchesUpdated>(amb);
         }
 
@@ -581,14 +598,14 @@ namespace RealisticEMS
             var em = EntityManager;
             int ambOut = 0, engOut = 0;
             m_ParkedAmb.Clear(); m_ParkedEng.Clear();
-            bool red = em.HasComponent<FireLivery>(station);
             // ponytail: helicopters are skipped and requests are not split by road type; vanilla fire stations have none.
-            foreach (var v in em.GetBuffer<OwnedVehicle>(station, true))
+            using var owned = em.GetBuffer<OwnedVehicle>(station, true).ToNativeArray(Allocator.Temp); // Livery changes components
+            foreach (var v in owned)
             {
                 var e = v.m_Vehicle;
                 if (em.HasComponent<Helicopter>(e)) continue;
                 bool parked = em.HasComponent<ParkedCar>(e);
-                if (em.HasComponent<Ambulance>(e)) { if (parked) m_ParkedAmb.Add(e); else ambOut++; if (engines >= 0) Livery(e, red); }
+                if (em.HasComponent<Ambulance>(e)) { if (parked) m_ParkedAmb.Add(e); else ambOut++; }
                 else if (engines >= 0 && em.HasComponent<FireEngine>(e)) { if (parked) m_ParkedEng.Add(e); else engOut++; }
             }
             int ambFree = ambulances - ambOut, engFree = engines - engOut;

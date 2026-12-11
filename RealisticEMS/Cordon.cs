@@ -105,7 +105,7 @@ namespace RealisticEMS
         /// <summary>Spot editor: the user drags a standing cordon car elsewhere. Lift still returns it to its lane.</summary>
         public static void Move(EntityManager em, Entity car, float3 pos, quaternion rot)
         {
-            if (!s_Cars.ContainsKey(car)) return;
+            if (!s_Cars.ContainsKey(car) || !em.HasComponent<CarCurrentLane>(car)) return;
             em.SetComponentData(car, new Transform(pos, rot));
             if (!em.HasComponent<Updated>(car)) em.AddComponent<Updated>(car);
             KeepOffLanes(em, car);
@@ -117,9 +117,10 @@ namespace RealisticEMS
             if (!s_Cars.TryGetValue(car, out var onLane)) return;
             s_Cars.Remove(car);
             if (!em.Exists(car) || em.HasComponent<Deleted>(car) || em.HasComponent<Game.Objects.Moving>(car)) return;
+            if (!em.HasComponent<CarCurrentLane>(car)) return; // parked by vanilla meanwhile: it stands in its bay, leave it there
+            var lane = em.GetComponentData<CarCurrentLane>(car);
             em.SetComponentData(car, onLane);
             if (!em.HasComponent<Updated>(car)) em.AddComponent<Updated>(car);
-            var lane = em.GetComponentData<CarCurrentLane>(car);
             if (em.HasBuffer<LaneObject>(lane.m_Lane))
             {
                 var buffer = em.GetBuffer<LaneObject>(lane.m_Lane);
@@ -135,7 +136,7 @@ namespace RealisticEMS
             List<Entity> gone = null;
             foreach (var car in s_Cars.Keys)
             {
-                if (!em.Exists(car) || em.HasComponent<Deleted>(car)) (gone ??= new List<Entity>()).Add(car);
+                if (!em.Exists(car) || em.HasComponent<Deleted>(car) || !em.HasComponent<CarCurrentLane>(car)) (gone ??= new List<Entity>()).Add(car);
                 else KeepOffLanes(em, car);
             }
             if (gone != null) foreach (var car in gone) s_Cars.Remove(car);

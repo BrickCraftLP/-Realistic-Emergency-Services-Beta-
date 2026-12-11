@@ -23,9 +23,9 @@ export const CallSection = (p: Props) => { const lang = useLang(); return (<>
         ))}
     </PanelSection>
     {p.times && <PanelSection>
-        {p.times.split("\n").map(line => {
+        {p.times.split("\n").map((line, i) => {
             const [label, value] = line.split(/ (?=\d+ min)/);
-            return <PanelSectionRow key={line} left={label} right={value} />;
+            return <PanelSectionRow key={i} left={label} right={value} />;
         })}
     </PanelSection>}
 </>); };

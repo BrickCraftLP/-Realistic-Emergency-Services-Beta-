@@ -22,7 +22,7 @@ namespace RealisticEMS
     /// </summary>
     public partial class UnitNamingSystem : GameSystemBase
     {
-        private EntityQuery m_Query, m_Police, m_Fire, m_Stations;
+        private EntityQuery m_Query, m_Police, m_Fire, m_Stations, m_FireDistricts;
         private static readonly HashSet<Entity> s_Renamed = new HashSet<Entity>();
 
         /// <summary>Station callsign changed: its vehicles get new callsigns on the next update.</summary>
@@ -56,6 +56,7 @@ namespace RealisticEMS
                 Any = new[] { ComponentType.ReadOnly<Game.Buildings.Hospital>(), ComponentType.ReadOnly<Game.Buildings.PoliceStation>(), ComponentType.ReadOnly<Game.Buildings.FireStation>() },
                 None = new[] { ComponentType.ReadOnly<ServiceUpgrade>(), ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
             });
+            m_FireDistricts = GetEntityQuery(ComponentType.ReadOnly<Game.Buildings.FireStation>(), ComponentType.ReadWrite<Game.Areas.ServiceDistrict>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             RequireAnyForUpdate(m_Query, m_Police, m_Fire);
         }
 
@@ -77,12 +78,15 @@ namespace RealisticEMS
         {
             using var entities = query.ToEntityArray(Allocator.Temp);
             using var owners = query.ToComponentDataArray<Owner>(Allocator.Temp);
-            var stations = owners.Select(o => o.m_Owner).Distinct().OrderBy(e => e.Index).ToList(); // same ponytail as RTW numbering
+            List<Entity> stations = null; // same ponytail as RTW numbering
             for (int i = 0; i < entities.Length; i++)
             {
                 var e = entities[i];
                 if (!m_Callsign.TryGetValue(e, out var callsign))
+                {
+                    stations ??= owners.Select(o => o.m_Owner).Distinct().OrderBy(s => s.Index).ToList();
                     callsign = m_Callsign[e] = Custom(e) ?? NewCallsign($"{prefix} {StationLabel(owners[i].m_Owner, stations)}-");
+                }
                 if (!m_ShownName.TryGetValue(e, out var shown) || shown != callsign)
                 {
                     m_NameSystem.SetCustomName(e, callsign);
@@ -283,12 +287,11 @@ namespace RealisticEMS
         private void ClearFireDistricts()
         {
             if (!Mod.Setting.FireIgnoreDistricts) return;
-            using var st = GetEntityQuery(ComponentType.ReadOnly<Game.Buildings.FireStation>(), ComponentType.ReadWrite<Game.Areas.ServiceDistrict>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()).ToEntityArray(Allocator.Temp);
+            using var st = m_FireDistricts.ToEntityArray(Allocator.Temp);
             foreach (var e in st)
             {
-                var buf = EntityManager.GetBuffer<Game.Areas.ServiceDistrict>(e);
-                if (buf.Length == 0) continue;
-                buf.Clear();
+                if (EntityManager.GetBuffer<Game.Areas.ServiceDistrict>(e, true).Length == 0) continue;
+                EntityManager.GetBuffer<Game.Areas.ServiceDistrict>(e).Clear();
                 Log.Info($"Fire station {StationCallsignSection.Of(EntityManager, e)}: district assignment cleared (closest station responds)");
             }
         }
@@ -347,6 +350,25 @@ namespace RealisticEMS
             return ok;
         }
 
+        /// <summary>Code of the ambulance's current call, classified once per patient. False: not on a call.</summary>
+        private bool UpdateCall(Entity e, Ambulance a)
+        {
+            if (a.m_TargetPatient == Entity.Null || (a.m_State & (AmbulanceFlags.Dispatched | AmbulanceFlags.Transporting)) == 0) { m_Call.Remove(e); return false; }
+            if (m_Call.TryGetValue(e, out var call) && call.patient == a.m_TargetPatient) return true;
+            call = (a.m_TargetPatient, Ampds.Classify(EntityManager, a.m_TargetPatient));
+            m_Call[e] = call;
+            if (call.code != null)
+                Log.Debug($"{CallsignOf(e)} assigned {call.code} {call.code.Complaint} - {call.code.Reason} | needs {call.code.UnitsText()} (raw: {call.code.RawUnits}) {(call.code.Urgent ? "urgent" : "non-urgent")} (patient {a.m_TargetPatient.Index})");
+            return true;
+        }
+
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            m_Callsign.Clear(); m_Call.Clear(); m_ShownName.Clear(); s_Renamed.Clear(); s_RenamedUnits.Clear();
+        }
+
+        private readonly HashSet<Entity> m_Alive = new HashSet<Entity>();
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
@@ -355,17 +377,25 @@ namespace RealisticEMS
             ClearFireDistricts();
             foreach (var v in s_RenamedUnits) m_Callsign.Remove(v);
             s_RenamedUnits.Clear();
-            if (!Mod.Setting.ShowUnitNames) return;
             using var entities = m_Query.ToEntityArray(Allocator.Temp);
             using var ambulances = m_Query.ToComponentDataArray<Ambulance>(Allocator.Temp);
+            if (!Mod.Setting.ShowUnitNames)
+            {
+                // Names off: the call codes are still needed (police, fire and doctor dispatch, survival read them via TryGetCode).
+                for (int i = 0; i < entities.Length; i++) UpdateCall(entities[i], ambulances[i]);
+                foreach (var gone in m_Call.Keys.Where(e => !EntityManager.Exists(e)).ToList()) m_Call.Remove(gone);
+                return;
+            }
             using var owners = m_Query.ToComponentDataArray<Owner>(Allocator.Temp);
 
             // ponytail: station number = rank of the owner's entity index; changes if stations are added/removed.
             // Store a numbered component on the building if stable numbers across sessions matter.
-            var stations = owners.Select(o => o.m_Owner).Distinct().OrderBy(e => e.Index).ToList();
+            List<Entity> stations = null; // only needed for a vehicle without a callsign yet
             using var police = m_Police.ToEntityArray(Allocator.Temp);
             using var fire = m_Fire.ToEntityArray(Allocator.Temp);
-            var alive = new HashSet<Entity>(entities);
+            var alive = m_Alive;
+            alive.Clear();
+            alive.UnionWith(entities);
             alive.UnionWith(police);
             alive.UnionWith(fire);
             if (s_Renamed.Count > 0)
@@ -381,27 +411,20 @@ namespace RealisticEMS
                 var a = ambulances[i];
                 if (!m_Callsign.TryGetValue(e, out var callsign))
                 {
+                    stations ??= owners.Select(o => o.m_Owner).Distinct().OrderBy(s => s.Index).ToList();
                     string station = NefDispatchSystem.IsNef(EntityManager, e) ? StationLabel(owners[i].m_Owner, stations)
                         : Bare(StationCallsignSection.AmbulanceOf(EntityManager, owners[i].m_Owner)) ?? (stations.IndexOf(owners[i].m_Owner) + 1).ToString();
                     callsign = m_Callsign[e] = Custom(e) ?? NewCallsign($"{(NefDispatchSystem.IsNef(EntityManager, e) ? Mod.T("NEF", "DOC") : StationFleetSystem.IsNaw(EntityManager, e) ? "NAW" : EntityManager.HasComponent<Game.Vehicles.Helicopter>(e) ? Mod.T("RTH", "HEMS") : Mod.T("RTW", "AMB"))} {station}-");
                 }
 
-                bool onCall = a.m_TargetPatient != Entity.Null && (a.m_State & (AmbulanceFlags.Dispatched | AmbulanceFlags.Transporting)) != 0;
                 string name = callsign;
-                if (onCall)
+                if (UpdateCall(e, a))
                 {
-                    if (!m_Call.TryGetValue(e, out var call) || call.patient != a.m_TargetPatient)
-                    {
-                        call = (a.m_TargetPatient, Ampds.Classify(EntityManager, a.m_TargetPatient));
-                        m_Call[e] = call;
-                        if (call.code != null)
-                            Log.Debug($"{callsign} assigned {call.code} {call.code.Complaint} - {call.code.Reason} | needs {call.code.UnitsText()} (raw: {call.code.RawUnits}) {(call.code.Urgent ? "urgent" : "non-urgent")} (patient {a.m_TargetPatient.Index})");
-                    }
+                    var call = m_Call[e];
                     string status = (a.m_State & AmbulanceFlags.Transporting) != 0 ? Mod.T("Transport", "transporting") : Mod.T("Anfahrt", "en route");
                     name = call.code == null ? $"{callsign} | {status}"
                          : $"{callsign} | {call.code} {call.code.Reason} | {call.code.UnitsText()}{(ResponderDispatchSystem.LockedDoor.Contains(a.m_TargetPatient) ? Mod.T(" | Tür verschlossen", " | door locked") : "")} | {status}";
                 }
-                else m_Call.Remove(e); // call over: just the callsign
 
                 if (!m_ShownName.TryGetValue(e, out var shown) || shown != name)
                 {

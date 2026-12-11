@@ -1,65 +1,92 @@
 // "What's new" screen (news.tsx). Reuses the setup screen's card, header, dots and buttons from intro.scss (same window size and corners).
 // Gameface: flexbox with margins instead of grid/gap, no CSS variables. Text colours follow the light/dark scheme (tokens as in intro.scss).
-$light: (ink: #191c20, mute: #44474e, line: #c4c6d0, acc: #415f91, chip: #ecedf5,
-    new: #1b7a3e, fixed: #1a5fb4, removed: #b45309, on-acc: #ffffff);
-$dark: (ink: #e2e2e9, mute: #c4c6d0, line: #44474e, acc: #aac7ff, chip: #1e2227,
-    new: #4ade80, fixed: #4db2ff, removed: #fb923c, on-acc: #0a305f);
+// Blue scheme, same as the dashboard and the setup screen's former palette; acc-text = acc here.
+$spring: cubic-bezier(0.34, 1.36, 0.64, 1);
+$ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+$ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1);
+$light: (ink: #191c20, mute: #44474e, line: #c4c6d0, acc: #415f91, acc-text: #415f91, chip: #ecedf5, outline: #74777f, pc: #d6e3ff, on-pc: #001b3e, sec: #dae2f9, on-sec: #131c2c,
+    new: #386a20, fixed: #2f6a9d, removed: #b45309, on-acc: #ffffff, ok: #4ade80);
+$dark: (ink: #e2e2e9, mute: #c4c6d0, line: #44474e, acc: #aac7ff, acc-text: #aac7ff, chip: #1e2227, outline: #8e9099, pc: #284777, on-pc: #d6e3ff, sec: #3e4759, on-sec: #dae2f9,
+    new: #9cd67d, fixed: #9bcbff, removed: #fb923c, on-acc: #0a305f, ok: #4ade80);
+
+@keyframes dc-fill { from { width: 0; } }
 
 @mixin news-scheme($c) {
     $acc: map-get($c, acc);
     .ver { color: map-get($c, ink); }
-    .tagnew { background-color: $acc; color: map-get($c, on-acc); }
+    .tagnew { background-color: map-get($c, pc); color: map-get($c, on-pc); }
     .sec.new { color: map-get($c, new); }
     .sec.fixed { color: map-get($c, fixed); }
     .sec.removed { color: map-get($c, removed); }
     .li i { background-color: $acc; }
-    .entry { border-bottom-color: map-get($c, line); }
-    .older { color: map-get($c, mute); }
-    .chip { background-color: map-get($c, chip); border-color: map-get($c, line); color: map-get($c, ink); }
-    .chip:hover { border-color: $acc; }
-    .ghost { border-color: map-get($c, line); color: map-get($c, ink); }
-    .ghost:hover { border-color: $acc; }
-    .bugtext { color: map-get($c, mute); }
-    .bugtext .file { color: map-get($c, ink); }
-    .url { color: $acc; }
-    .bugnote { background-color: map-get($c, chip); border-color: map-get($c, line); color: map-get($c, ink); }
-    .bugnote:focus { border-color: $acc; }
+    .link { color: map-get($c, acc-text); }
+    .older { background-color: map-get($c, chip); color: map-get($c, mute); }
+    .chip, .ghost { border-color: map-get($c, outline); color: map-get($c, ink); }
+    .chip:hover, .ghost:hover { background-color: rgba(map-get($c, ink), 0.08); }
+    .chip.tonal { background-color: map-get($c, sec); border-color: map-get($c, sec); color: map-get($c, on-sec); }
+    .chip.tonal:hover { background-color: mix(map-get($c, on-sec), map-get($c, sec), 8%); }
+    .ghost.text { border-color: transparent; }
+    .dcmsg { background-color: map-get($c, chip); }
+    .dcch, .dcnote { color: map-get($c, mute); }
+    .dcch b { color: map-get($c, acc-text); }
+    .dctext, .dcnote b { color: map-get($c, ink); }
+    .dcrow { background-color: map-get($c, line); }
+    .dcfill { background-color: rgba(map-get($c, ink), 0.28); }
+    .dcrow.lead .dcfill { background-color: $acc; }
+    .dcpeek i { background-color: map-get($c, line); }
+    .dcticket .t1 { background-color: map-get($c, line); }
+    .dcticket .t2 { background-color: $acc; }
+    .dccheck { background-color: map-get($c, ok); color: #0b2a14; }
 }
 
 .ems-intro.ems-news {
-    .top { padding-bottom: 12rem; }
+    .top { padding: 28rem 32rem 16rem 32rem; }
+    .top.welcome .head { height: auto; }
+    .top.welcome h2 { font-size: 32rem; line-height: 40rem; }
 
     // scrollable changelog
-    .nbody { flex: 1; min-height: 0; overflow-y: auto; padding: 8rem 32rem 0 32rem; animation: ei-in 0.4s both; }
-    .ver { margin: 0 0 4rem 0; font-size: 24rem; font-weight: 700; }
-    .ver + .sec, .ver ~ .sec { margin-top: 0; }
-    .tagnew { margin-left: 10rem; padding: 2rem 10rem; border-radius: 999rem; font-size: 13rem; font-weight: 600; vertical-align: middle; }
-    .sec { margin: 12rem 0 4rem 0; font-size: 13rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
-    .li { display: flex; flex-direction: row; margin: 4rem 0; line-height: 1.35; }
-    .li i { flex: none; width: 6rem; height: 6rem; margin: 8rem 12rem 0 0; border-radius: 3rem; }
+    .nbody { flex: 1; min-height: 0; overflow-y: auto; padding: 8rem 32rem 16rem 32rem; animation: ei-in 0.3s $ease-out both; }
+    .ver { display: flex; flex-direction: row; align-items: center; margin: 0 0 4rem 0; font-size: 28rem; line-height: 36rem; font-weight: 500; }
+    .tagnew { margin-left: 12rem; padding: 6rem 16rem; border-radius: 999rem; font-size: 12rem; line-height: 16rem; font-weight: 500; letter-spacing: 0.5rem; }
+    .sec { margin: 16rem 0 4rem 0; font-size: 12rem; line-height: 16rem; font-weight: 500; letter-spacing: 0.5rem; text-transform: uppercase; }
+    .li { display: flex; flex-direction: row; margin: 8rem 0; line-height: 24rem; animation: ei-in 0.35s $ease-out both; }
+    .li i { flex: none; width: 8rem; height: 8rem; margin: 8rem 16rem 0 0; border-radius: 4rem; }
     .li span { flex: 1; min-width: 0; }
-    .entry { padding-bottom: 20rem; margin-bottom: 20rem; border-bottom: 1rem solid transparent; }
-    .entry:last-child { border-bottom: none; }
-    .older { display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: 12rem 0 20rem 0; }
-    .chip { border: 1rem solid transparent; border-radius: 999rem; padding: 8rem 18rem; }
+    .credit { flex: 1; min-width: 0; display: flex; flex-direction: row; flex-wrap: wrap; }
+    .link { margin: 0 5rem; padding: 0; border: none; border-radius: 4rem; background: none; line-height: 24rem; font-weight: 500; }
+    .link:hover { text-decoration: underline; }
+    .older { display: flex; flex-direction: column; align-items: center; text-align: center; margin-top: 24rem; padding: 20rem 24rem; border-radius: 16rem; font-size: 14rem; line-height: 20rem; }
+    .btns { display: flex; flex-direction: row; margin-top: 12rem; }
+    .chip { height: 40rem; padding: 0 24rem; border: 1rem solid transparent; border-radius: 20rem; background-color: transparent; font-size: 14rem; font-weight: 500; }
+    .chip + .chip { margin-left: 8rem; }
 
     .nav { justify-content: center; }
-    .nav .go + .go { margin-left: 16rem; }
-    .ghost { border-radius: 999rem; padding: 10rem 32rem; background-color: transparent; border: 1rem solid transparent; }
+    .ghost { height: 56rem; border-radius: 28rem; padding: 0 40rem; font-size: 16rem; font-weight: 500; background-color: transparent; border: 1rem solid transparent; }
 
-    // bug report page (the illustration keeps its own dark stage in both schemes)
-    .bugstage { flex: 1; min-height: 0; margin: 8rem 32rem 0 32rem; border-radius: 28rem; border: 2rem solid #2a374d; background-color: #0b111b; overflow: hidden; }
-    .bugstage svg { width: 100%; height: 100%; }
-    .bugtext { flex: none; align-self: stretch; padding: 14rem 32rem 0 32rem; text-align: center; line-height: 1.4; }
-    .bugtext div { margin: 2rem 0; }
-    .bugtext .file { font-weight: 700; }
-    .url { margin-top: 8rem; font-size: 14rem; }
-    .bugnote { flex: none; align-self: stretch; margin: 10rem 32rem 0 32rem; padding: 10rem 14rem; height: 64rem; border-radius: 12rem; border: 1rem solid transparent; font-size: 15rem; }
+    // Discord page: three channel messages, each with its own little animation
+    .dc { flex: 1; min-height: 0; padding: 8rem 32rem 0 32rem; display: flex; flex-direction: column; justify-content: center; }
+    .dcmsg { flex: none; margin-bottom: 16rem; padding: 20rem 24rem 22rem 24rem; border-radius: 24rem; animation: ei-in 0.5s $ease-emph both; }
+    .dcch { display: flex; flex-direction: row; font-size: 13rem; line-height: 18rem; font-weight: 600; letter-spacing: 0.02em; }
+    .dcch b { margin-right: 2rem; font-weight: 700; }
+    .dctext { margin-top: 4rem; font-size: 17rem; line-height: 24rem; font-weight: 500; }
+    .dcbars { margin-top: 12rem; }
+    .dcrow { height: 12rem; margin-top: 8rem; border-radius: 6rem; overflow: hidden; }
+    .dcrow:first-child { margin-top: 0; }
+    .dcfill { height: 100%; border-radius: 6rem; animation: dc-fill 0.8s $ease-emph both; }
+    .dcpeek { margin-top: 12rem; display: flex; flex-direction: row; }
+    .dcpeek i { flex: 1; height: 60rem; margin-right: 10rem; border-radius: 10rem; animation: ei-pop 0.5s $spring both; }
+    .dcpeek i:last-child { margin-right: 0; }
+    .dcticket { margin-top: 12rem; display: flex; flex-direction: row; align-items: center; }
+    .dcticket i { height: 30rem; border-radius: 15rem; margin-right: 10rem; animation: ei-in 0.4s both; }
+    .dcticket .t1 { width: 150rem; animation-delay: 0.8s; }
+    .dcticket .t2 { width: 96rem; animation-delay: 1.05s; }
+    .dccheck { display: flex; align-items: center; justify-content: center; width: 32rem; height: 32rem; border-radius: 16rem; animation: ei-pop 0.5s 1.35s $spring both; }
+    .dcnote { flex: none; display: flex; flex-direction: row; flex-wrap: wrap; justify-content: center; padding: 6rem 4rem 0 4rem; text-align: center; font-size: 14rem; line-height: 20rem; animation: ei-in 0.5s 0.6s both; }
+    .dcnote b { margin-left: 4rem; font-weight: 700; }
 
     @include news-scheme($light);
 }
 .ems-intro.ems-news.dark { @include news-scheme($dark); }
 
-// buttons on the bug page sit side by side; the screenshot picker keeps Cancel left, Done right
-.ems-intro.ems-news .nav .go + .ghost, .ems-intro.ems-news .nav .ghost + .ghost { margin-left: 12rem; }
-.ems-intro.ems-news .sp-picker .nav { justify-content: space-between; }
+// buttons on the Discord page sit side by side
+.ems-intro.ems-news .nav .go + .ghost, .ems-intro.ems-news .nav .ghost + .ghost { margin-left: 8rem; }

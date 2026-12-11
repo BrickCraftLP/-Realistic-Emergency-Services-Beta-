@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Realistic EMS – What's new (editable)</title>
+<style>
+/* Material 3, blue scheme (as in news.scss). Static copy of news.tsx pages. Edit text directly; dark = class "dark" on .scrim. */
+:root { --out: cubic-bezier(.23,1,.32,1); --emph: cubic-bezier(.05,.7,.1,1); }
+body { margin: 0; font-family: "Roboto Flex", Roboto, "Segoe UI", sans-serif; }
+.scrim { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.32); animation: fade .25s var(--out) both;
+  --surface:#f9f9ff; --on-surface:#191c20; --on-var:#44474e; --outline:#74777f; --outline-var:#c4c6d0;
+  --primary:#415f91; --on-primary:#ffffff; --ptext:#415f91; --pc:#d6e3ff; --on-pc:#001b3e; --sc:#dae2f9; --on-sc:#131c2c;
+  --c-low:#f3f3fa; --c:#ecedf5; --c-high:#e1e2ea; --ok:#386a20; --fix:#2f6a9d; --err:#ba1a1a; --shadow:rgba(0,0,0,.2); }
+.scrim.dark { --surface:#111318; --on-surface:#e2e2e9; --on-var:#c4c6d0; --outline:#8e9099; --outline-var:#44474e;
+  --primary:#aac7ff; --on-primary:#0a305f; --ptext:#aac7ff; --pc:#284777; --on-pc:#d6e3ff; --sc:#3e4759; --on-sc:#dae2f9;
+  --c-low:#191c20; --c:#1e2227; --c-high:#2c3036; --ok:#9cd67d; --fix:#9bcbff; --err:#ffb4ab; --shadow:rgba(0,0,0,.5); color-scheme: dark; }
+@keyframes fade { from { opacity: 0 } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px) } }
+@keyframes dialog { from { opacity: 0; transform: translateY(16px) scale(.97) } }
+.card { display: flex; flex-direction: column; width: 720px; height: 860px; overflow: hidden; border-radius: 28px; background: var(--surface); color: var(--on-surface); box-shadow: 0 8px 24px var(--shadow); animation: dialog .4s var(--emph) both; }
+
+/* type scale */
+h2 { margin: 0; font-size: 32px; line-height: 40px; font-weight: 400; }
+.sub { margin: 4px 0 0; font: 400 14px/20px inherit; color: var(--on-var); }
+.label { font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: .5px; text-transform: uppercase; }
+
+.top { flex: none; padding: 28px 32px 16px; text-align: center; }
+.page { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.page.show { display: flex; animation: rise .3s var(--out) both; }
+
+.nbody { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 32px 16px; }
+.nbody { text-align: left; }
+.older { text-align: center; }
+.ver { display: flex; align-items: center; margin-bottom: 4px; font-size: 28px; line-height: 36px; font-weight: 500; }
+.badge { margin-left: 12px; padding: 6px 16px; border-radius: 999px; background: var(--pc); color: var(--on-pc); font-size: 12px; font-weight: 500; letter-spacing: .5px; }
+.sec { margin: 16px 0 4px; color: var(--ok); } .sec.fixed { color: var(--fix); }
+.li { display: flex; margin: 8px 0; font-size: 16px; line-height: 24px; animation: rise .35s var(--out) both; }
+.li:nth-child(2){animation-delay:40ms} .li:nth-child(3){animation-delay:80ms} .li:nth-child(4){animation-delay:120ms} .li:nth-child(5){animation-delay:160ms} .li:nth-child(6){animation-delay:200ms}
+.li i { flex: none; width: 8px; height: 8px; margin: 8px 16px 0 0; border-radius: 4px; background: var(--primary); }
+.li span { flex: 1; min-width: 0; }
+
+.li a { color: var(--ptext); font-weight: 500; text-decoration: none; }
+.li a:hover { text-decoration: underline; }
+/* older versions: M3 filled-tonal container */
+.older { display: flex; flex-direction: column; align-items: center; margin-top: 24px; padding: 20px 24px; border-radius: 16px; background: var(--c); color: var(--on-var); font-size: 14px; line-height: 20px; }
+.older .btns { display: flex; margin-top: 12px; }
+
+/* buttons: filled / tonal / outlined / text, 40px, state layer */
+button, a.btn { position: relative; display: inline-flex; align-items: center; justify-content: center; height: 40px; padding: 0 24px; border: none; border-radius: 20px; font: 500 14px/20px inherit; letter-spacing: .1px; text-decoration: none; cursor: pointer; overflow: hidden; color: var(--primary); background: none; transition: transform .16s var(--out), box-shadow .2s var(--out); }
+button::after, a.btn::after { content: ""; position: absolute; inset: 0; background: currentColor; opacity: 0; transition: opacity .15s var(--out); }
+@media (hover:hover) { button:hover::after, a.btn:hover::after { opacity: .08 } }
+button:focus-visible, a.btn:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+button:active, a.btn:active { transform: scale(.97); } button:active::after, a.btn:active::after { opacity: .12; }
+.filled { background: var(--primary); color: var(--on-primary); }
+.large { height: 56px; padding: 0 40px; border-radius: 28px; font-size: 16px; }
+.tonal { background: var(--sc); color: var(--on-sc); }
+.outlined { border: 1px solid var(--outline); }
+button:disabled { background: color-mix(in srgb, var(--on-surface) 12%, transparent); color: color-mix(in srgb, var(--on-surface) 38%, transparent); cursor: default; transform: none; }
+button:disabled::after { display: none; }
+
+.nav { flex: none; display: flex; justify-content: center; padding: 12px 24px 16px; }
+.nav button + button { margin-left: 8px; }
+.dots { display: flex; justify-content: center; padding: 0 24px 20px; }
+.dots i { width: 8px; height: 8px; margin: 0 3px; border-radius: 4px; background: var(--outline-var); transition: background-color .3s var(--out), width .3s var(--emph); }
+.dots i.on { background: var(--primary); width: 24px; }
+
+/* page 2: Discord. Three channel messages, each with its own small animation. */
+:root { --spring: cubic-bezier(.34,1.36,.64,1); }
+@keyframes fill { from { width: 0 } }
+@keyframes pop { from { opacity: 0; transform: scale(.6) } }
+.dc { flex: 1; min-height: 0; padding: 8px 32px 0; display: flex; flex-direction: column; justify-content: center; }
+.dcmsg { flex: none; margin-bottom: 16px; padding: 20px 24px 22px; border-radius: 24px; background: var(--c); animation: rise .5s var(--emph) both; }
+.dcmsg:nth-child(1){animation-delay:.15s} .dcmsg:nth-child(2){animation-delay:.29s} .dcmsg:nth-child(3){animation-delay:.43s}
+.dcch { font-size: 13px; line-height: 18px; font-weight: 600; letter-spacing: .02em; color: var(--on-var); }
+.dcch b { margin-right: 2px; color: var(--ptext); }
+.dctext { margin-top: 4px; font-size: 17px; line-height: 24px; font-weight: 500; }
+.dcbars { margin-top: 12px; }
+.dcrow { height: 12px; margin-top: 8px; border-radius: 6px; overflow: hidden; background: var(--outline-var); } .dcrow:first-child { margin-top: 0; }
+.dcfill { height: 100%; border-radius: 6px; background: color-mix(in srgb, var(--on-surface) 28%, transparent); animation: fill .8s var(--emph) both; }
+.dcrow.lead .dcfill { background: var(--primary); }
+.dcrow:nth-child(1) .dcfill{animation-delay:.55s} .dcrow:nth-child(2) .dcfill{animation-delay:.67s} .dcrow:nth-child(3) .dcfill{animation-delay:.79s}
+.dcpeek { margin-top: 12px; display: flex; }
+.dcpeek i { flex: 1; height: 60px; margin-right: 10px; border-radius: 10px; background: var(--outline-var); animation: pop .5s var(--spring) both; } .dcpeek i:last-child { margin-right: 0; }
+.dcpeek i:nth-child(1){animation-delay:.75s} .dcpeek i:nth-child(2){animation-delay:.85s} .dcpeek i:nth-child(3){animation-delay:.95s}
+.dcticket { margin-top: 12px; display: flex; align-items: center; }
+.dcticket i { height: 30px; margin-right: 10px; border-radius: 13px; animation: rise .4s both; }
+.dcticket .t1 { width: 150px; background: var(--outline-var); animation-delay: .8s; }
+.dcticket .t2 { width: 96px; background: var(--primary); animation-delay: 1.05s; }
+.dccheck { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 16px; background: #4ade80; color: #0b2a14; animation: pop .5s 1.35s var(--spring) both; }
+.dcnote { flex: none; padding: 6px 4px 0; text-align: center; font-size: 14px; line-height: 20px; color: var(--on-var); animation: rise .5s .6s both; }
+.dcnote b { color: var(--on-surface); font-weight: 700; }
+#p2 .nav { margin-top: 0; }
+.outlined, .large:not(.filled):not(.tonal) { color: var(--on-surface); }
+
+#mode { position: fixed; top: 12px; right: 12px; z-index: 9; background: var(--sc); color: var(--on-sc); }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body>
+<div class="scrim" id="root">
+<button id="mode" class="tonal" onclick="root.classList.toggle('dark')">Light / Dark</button>
+<div class="card">
+
+  <div class="page show" id="p1">
+    <div class="top"><h2 contenteditable>What's new</h2><p class="sub" contenteditable>Latest changes in Realistic EMS</p></div>
+    <div class="nbody" contenteditable>
+      <div class="ver">26.0.7b<span class="badge">Latest</span></div>
+      <div class="label sec">New</div>
+      <div class="li"><i></i><span>Ambulance: calls follow the clock. More traffic accidents in rush hour, more sick people in the morning and evening, more assaults on weekend nights.</span></div>
+      <div class="li"><i></i><span>Ambulance: Call times page. Draw how many calls each type gets per hour, weekdays and weekends apart; Advanced shows all 32 call codes. Above 100 % extra calls happen, extra traffic calls are real crashes.</span></div>
+      <div class="li"><i></i><span>Ambulance: everyone in a crashed car is a patient and gets an ambulance.</span></div>
+      <div class="li"><i></i><span>Ambulance, and every unit heading to a traffic accident: stuck within 100 m of the call, or facing a detour around one-way streets, it drives the last stretch against the direction.</span></div>
+      <div class="li"><i></i><span>Fire: engines use the emergency corridor like ambulances and police.</span></div>
+      <div class="li"><i></i><span>Thanks to <a href="https://mods.paradoxplaza.com/authors/arthaix/cities_skylines_2" target="_blank">Arthaix</a> for the Russian translation.</span></div>
+
+      <div class="older" contenteditable="false">
+        <span>Older versions are listed on GitHub.</span>
+        <div class="btns"><a class="btn tonal" href="https://github.com/BrickCraftLP/Realistic-EMS-CS2/releases" target="_blank">Releases</a><button class="outlined" style="margin-left:8px" onclick="window.open('https://discord.gg/w4QpAV9GT4','_blank')">Discord</button></div>
+      </div>
+    </div>
+    <div class="nav"><button class="filled large" onclick="show(2)">OK</button></div>
+  </div>
+
+  <div class="page" id="p2">
+    <div class="top"><h2 contenteditable>Join the Discord</h2><p class="sub" contenteditable>Bugs, ideas and first looks, all in one place.</p></div>
+    <div class="dc">
+      <div class="dcmsg"><div class="dcch"><b>#</b>feature-votes</div><div class="dctext" contenteditable>Vote on what gets built next.</div>
+        <div class="dcbars"><div class="dcrow lead"><div class="dcfill" style="width:78%"></div></div><div class="dcrow"><div class="dcfill" style="width:46%"></div></div><div class="dcrow"><div class="dcfill" style="width:24%"></div></div></div></div>
+      <div class="dcmsg"><div class="dcch"><b>#</b>sneak-peeks</div><div class="dctext" contenteditable>See new features before they ship.</div>
+        <div class="dcpeek"><i></i><i></i><i></i></div></div>
+      <div class="dcmsg"><div class="dcch"><b>#</b>open-a-ticket</div><div class="dctext" contenteditable>Report a bug or send a suggestion. A ticket opens a private thread with the team.</div>
+        <div class="dcticket"><i class="t1"></i><i class="t2"></i><span class="dccheck"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div></div>
+      <div class="dcnote" contenteditable>Attach screenshots and the log file to your ticket: <b>Logs/RealisticEMS.log</b></div>
+    </div>
+    <div class="nav"><button class="filled large" onclick="window.open('https://discord.gg/w4QpAV9GT4','_blank')">Join the Discord</button><button class="outlined large" onclick="window.open('https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues','_blank')">GitHub Issues</button><button class="large" onclick="show(1)">Close</button></div>
+  </div>
+
+  <div class="dots"><i class="on" id="d1"></i><i id="d2"></i></div>
+</div>
+</div>
+<script>
+function show(n){ for (const i of [1,2]) { document.getElementById("p"+i).classList.toggle("show", i==n); document.getElementById("d"+i).classList.toggle("on", i==n); } }
+</script>
+</body>
+</html>

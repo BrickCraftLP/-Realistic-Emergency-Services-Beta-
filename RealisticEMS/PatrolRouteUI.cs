@@ -19,8 +19,9 @@ using PoliceStation = Game.Buildings.PoliceStation;
 namespace RealisticEMS
 {
     /// <summary>
-    /// Map tool for a patrol route, like vanilla's transit line tool: left click a road adds a waypoint (a check stop while
-    /// "check stop" is on; clicking the last waypoint's road again toggles its stop), right click removes the last one,
+    /// Map tool for a patrol route, like vanilla's transit line tool: left click a road adds a waypoint on the lane
+    /// nearest to the cursor, so each side of the road is its own (a check stop while "check stop" is on); clicking a waypoint
+    /// selects it, dragging moves it, dragging the line inserts one, right click removes the last one,
     /// Esc or "Done" saves, "Cancel" drops the changes. The route always closes back to its first waypoint.
     /// Started from the station panel (PatrolRouteSection); the panel while drawing is patrol-tool.tsx (PatrolToolUISystem).
     /// </summary>
@@ -34,10 +35,24 @@ namespace RealisticEMS
         public static readonly List<PatrolWaypoint> Points = new List<PatrolWaypoint>();
         public static int Version; // bumped on every change, for the tool panel and the overlay cache
         public static Entity Hover { get; private set; }
+        /// <summary>Driving lane under the cursor (its side of the road) and the point on it. Null = the road has no usable lane.</summary>
+        public static Entity HoverLane { get; private set; }
+        public static float3 HoverPos { get; private set; }
+        private const float SnapDistance = 8f; // vanilla's for transit lines (RouteInitializeSystem)
         /// <summary>Waypoint clicked for editing its stand time in the tool panel, -1 = none.</summary>
         public static int Selected = -1;
         public const int StopStep = 5, MaxStop = 120;
         private bool m_Closing;
+
+        // Drag, as in vanilla's line tool. Line: pressed on the route line, becomes a new waypoint there once the cursor moves.
+        private enum Drag { None, Waypoint, New, Line }
+        private Drag m_Drag;
+        private int m_DragAt;        // waypoint dragged; Line: index the new one gets
+        private bool m_DragMoved;
+        private Entity m_DragLane;   // where the button went down
+        private float3 m_DragPos;
+        private PatrolWaypoint m_DragOld;
+        public static bool Dragging { get; private set; }
 
         /// <summary>Upgrade-menu item of police stations that opens this tool, PatrolLinePrefabSystem.</summary>
         public static PatrolLinePrefab Prefab;
@@ -60,6 +75,7 @@ namespace RealisticEMS
             Version++;
             var tool = world.GetOrCreateSystemManaged<PatrolRouteToolSystem>();
             tool.m_Closing = false;
+            tool.EndDrag();
             world.GetOrCreateSystemManaged<ToolSystem>().activeTool = tool;
         }
 
@@ -84,7 +100,8 @@ namespace RealisticEMS
                 else if (IsNew) PatrolRoutes.Remove(em, Station, RouteId); // new route without a single waypoint: gone again
                 Log.Info($"patrol tool: route {RouteId} of station={Station.Index} {(save ? $"saved, {Points.Count} waypoints" : "cancelled")}");
             }
-            RouteId = -1; Points.Clear(); Hover = Entity.Null; Selected = -1; Version++;
+            EndDrag();
+            RouteId = -1; Points.Clear(); Hover = HoverLane = Entity.Null; Selected = -1; Version++;
         }
 
         public override void InitializeRaycast()
@@ -92,7 +109,7 @@ namespace RealisticEMS
             base.InitializeRaycast();
             // Roads for waypoints, buildings to pick the police station.
             m_ToolRaycastSystem.typeMask = TypeMask.Net | TypeMask.StaticObjects;
-            m_ToolRaycastSystem.netLayerMask = Layer.Road;
+            m_ToolRaycastSystem.netLayerMask = Layer.Road | Layer.PublicTransportRoad;
             m_ToolRaycastSystem.collisionMask = CollisionMask.OnGround | CollisionMask.Overground;
         }
 
@@ -125,19 +142,30 @@ namespace RealisticEMS
             if (Station != Entity.Null && !em.Exists(Station))
             {
                 if (RouteId >= 0) { RouteId = -1; Points.Clear(); }
+                EndDrag();
                 Station = Entity.Null; Version++;
             }
             var old = Hover;
-            Hover = Entity.Null;
+            Hover = HoverLane = Entity.Null;
+            HoverPos = default;
             Entity building = Entity.Null;
             float curve = 0.5f;
             if (GetRaycastResult(out Entity e, out RaycastHit hit))
             {
-                if (em.HasComponent<Edge>(e) && em.HasComponent<Road>(e)) { Hover = e; curve = hit.m_CurvePosition; }
+                if (em.HasComponent<Edge>(e) && em.HasComponent<Road>(e)) 
+                {
+                    Hover = e; curve = hit.m_CurvePosition;
+                    if (PatrolRoutes.NearestLane(em, e, hit.m_HitPosition, out var lane, out float t))
+                    {
+                        HoverLane = lane;
+                        HoverPos = Colossal.Mathematics.MathUtils.Position(em.GetComponentData<Curve>(lane).m_Bezier, t);
+                    }
+                }
                 else if (IsStation(e)) building = e;
             }
             if (Hover != old) Version++;
-            if (applyAction.WasPressedThisFrame())
+            if (m_Drag != Drag.None) UpdateDrag(curve);
+            else if (applyAction.WasPressedThisFrame())
             {
                 // The route belongs to the station whose upgrade menu opened the tool; a station is only picked when none is set.
                 if (building != Entity.Null && Station == Entity.Null)
@@ -170,31 +198,97 @@ namespace RealisticEMS
                 }
                 RouteId = id; IsNew = true; m_Closing = false; Message = "";
             }
-            // A road that already has a waypoint: select it, its stand time is edited in the tool panel.
-            int at = Points.FindIndex(p => p.m_Edge == Hover);
-            if (at >= 0) Selected = Selected == at ? -1 : at;
-            else
-            {
-                int stand = 0;
-                if (StopMode && PatrolRoutes.TryGet(EntityManager, Station, RouteId, out var r, null)) stand = math.max(StopStep, (int)r.m_StopMinutes);
-                Points.Add(new PatrolWaypoint { m_Route = RouteId, m_Edge = Hover, m_Curve = curve, m_Stop = (byte)stand });
-                Selected = -1;
-            }
+            // On a waypoint: select or drag it. On the line: drag inserts one. Else a new one at the end, which can be dragged on.
+            int at = Points.FindIndex(OnWaypoint), leg = -1;
+            if (at < 0 && HoverLane != Entity.Null)
+                leg = PatrolLeg.Of(EntityManager, Points).FindIndex(l => l.Curves.Any(c => Colossal.Mathematics.MathUtils.Distance(c, HoverPos, out _) < 2f));
+            m_Drag = at >= 0 ? Drag.Waypoint : leg >= 0 ? Drag.Line : Drag.New;
+            if (m_Drag == Drag.New) Points.Add(NewPoint(Hover, curve, HoverPos));
+            m_DragAt = at >= 0 ? at : leg >= 0 ? leg + 1 : Points.Count - 1;
+            m_DragOld = m_Drag == Drag.Line ? NewPoint(Hover, curve, HoverPos) : Points[m_DragAt];
+            m_DragMoved = false; m_DragLane = HoverLane; m_DragPos = HoverPos;
+            if (m_Drag == Drag.New) Selected = -1;
             Version++;
+        }
+
+        private PatrolWaypoint NewPoint(Entity edge, float curve, float3 pos)
+        {
+            int stand = 0;
+            if (StopMode && PatrolRoutes.TryGet(EntityManager, Station, RouteId, out var r, null)) stand = math.max(StopStep, (int)r.m_StopMinutes);
+            return new PatrolWaypoint { m_Route = RouteId, m_Edge = edge, m_Curve = curve, m_Stop = (byte)stand, m_Pos = pos };
+        }
+
+        /// <summary>Button held since Click: the waypoint follows the cursor from lane to lane. Right click or Esc puts it back.</summary>
+        private void UpdateDrag(float curve)
+        {
+            if (RouteId < 0 || m_DragAt > Points.Count || m_Drag != Drag.Line && m_DragAt >= Points.Count) { EndDrag(); return; }
+            if (secondaryApplyAction.WasPressedThisFrame() || cancelAction.WasPressedThisFrame())
+            {
+                if (m_Drag == Drag.Waypoint) Points[m_DragAt] = m_DragOld;
+                else if (m_Drag == Drag.New || m_DragMoved) Points.RemoveAt(m_DragAt);
+                Selected = -1; EndDrag(); Version++;
+                return;
+            }
+            if (HoverLane != Entity.Null)
+            {
+                if (!m_DragMoved && (HoverLane != m_DragLane || math.distance(HoverPos, m_DragPos) > SnapDistance * 0.5f))
+                {
+                    m_DragMoved = Dragging = true;
+                    Selected = -1;
+                    if (m_Drag == Drag.Line) Points.Insert(m_DragAt, m_DragOld);
+                }
+                if (m_DragMoved && math.any(Points[m_DragAt].m_Pos != HoverPos))
+                {
+                    var p = Points[m_DragAt];
+                    p.m_Edge = Hover; p.m_Curve = curve; p.m_Pos = HoverPos;
+                    Points[m_DragAt] = p;
+                    Version++;
+                }
+            }
+            if (applyAction.IsPressed()) return;
+            // Released. Without moving it was a click: select the waypoint, or add one at the end where the route passes a second time.
+            if (!m_DragMoved)
+            {
+                if (m_Drag == Drag.Waypoint) Selected = Selected == m_DragAt ? -1 : m_DragAt;
+                else if (m_Drag == Drag.Line) { Points.Add(m_DragOld); Selected = -1; }
+            }
+            else if (Points.Count > 1)
+            {
+                // Dropped on the waypoint before or after it: the two become one.
+                int n = Points.Count, i = m_DragAt;
+                if (Near(Points[i], Points[(i + 1) % n]) || Near(Points[i], Points[(i + n - 1) % n])) Points.RemoveAt(i);
+            }
+            EndDrag(); Version++;
+        }
+
+        private void EndDrag() { m_Drag = Drag.None; m_DragMoved = Dragging = false; }
+
+        private bool Near(PatrolWaypoint a, PatrolWaypoint b) =>
+            a.m_Edge == b.m_Edge && PatrolRoutes.NearestLane(EntityManager, a.m_Edge, a.m_Pos, out var lane, out _) && OnWaypoint(b, a.m_Edge, lane, a.m_Pos);
+
+        private bool OnWaypoint(PatrolWaypoint p) => OnWaypoint(p, Hover, HoverLane, HoverPos);
+
+        /// <summary>The point is on this waypoint: same lane and close to it. The other side of the road is a new waypoint.</summary>
+        private bool OnWaypoint(PatrolWaypoint p, Entity edge, Entity onLane, float3 at)
+        {
+            if (p.m_Edge != edge) return false;
+            if (onLane == Entity.Null || !PatrolRoutes.Position(EntityManager, p, out var pos)) return true;
+            float dist = math.distance(pos.xz, at.xz);
+            if (!p.HasSide) return dist < 2f * SnapDistance; // dot in the middle of the road
+            return dist < SnapDistance && PatrolRoutes.NearestLane(EntityManager, edge, p.m_Pos, out var lane, out _) && lane == onLane;
         }
     }
 
     /// <summary>
     /// Draws routes on the roads: the route being drawn (tool), all routes of a selected police station, or the route of a
-    /// selected route car. Lines follow the road path between waypoints (PatrolRoutes.Path); check stops are larger dots.
+    /// selected route car. Lines follow the lanes a patrol car drives between waypoints (PatrolLeg); check stops are larger dots.
     /// </summary>
     public partial class PatrolOverlaySystem : GameSystemBase
     {
         private OverlayRenderSystem m_Overlay;
         private SelectedInfoUISystem m_Selected;
         private ToolSystem m_Tools;
-        private int m_ToolVersion = -1;
-        private (List<Entity> edges, float length) m_ToolPath;
+        private readonly List<PatrolLeg> m_Shown = new List<PatrolLeg>(); // drawn per leg of the tool's route: the last found way while a new one is searched
         private readonly List<PatrolWaypoint> m_Wps = new List<PatrolWaypoint>();
 
         protected override void OnCreate()
@@ -205,44 +299,35 @@ namespace RealisticEMS
             m_Tools = World.GetOrCreateSystemManaged<ToolSystem>();
         }
 
-        /// <summary>Loop path of the route being drawn, cached per tool change.</summary>
-        public (List<Entity> edges, float length) ToolPath()
-        {
-            if (m_ToolVersion != PatrolRouteToolSystem.Version)
-            {
-                m_ToolVersion = PatrolRouteToolSystem.Version;
-                m_ToolPath = PatrolRoutes.Loop(EntityManager, PatrolRouteToolSystem.Points.Select(p => p.m_Edge).ToList());
-            }
-            return m_ToolPath;
-        }
-
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
             if (!Mod.Setting.PatrolRoutes) return;
             var em = EntityManager;
+            DrawHotspots();
             if (m_Tools.activeTool is PatrolRouteToolSystem && PatrolRouteToolSystem.RouteId >= 0)
             {
                 PatrolRoutes.TryGet(em, PatrolRouteToolSystem.Station, PatrolRouteToolSystem.RouteId, out var r, null);
                 var buffer = Begin();
-                DrawRoute(buffer, ToolPath().edges, PatrolRouteToolSystem.Points, Color(r.m_Color, 1f));
+                // A leg being searched again (waypoint dragged) keeps its last way on screen instead of flickering.
+                var legs = PatrolLeg.Of(em, PatrolRouteToolSystem.Points, PatrolRouteToolSystem.Dragging);
+                if (m_Shown.Count != legs.Count) { m_Shown.Clear(); m_Shown.AddRange(legs); }
+                for (int i = 0; i < legs.Count; i++) if (legs[i].Ready) m_Shown[i] = legs[i];
+                DrawRoute(buffer, m_Shown, PatrolRouteToolSystem.Points, Color(r.m_Color, 1f));
                 int pick = PatrolRouteToolSystem.Selected;
-                if (pick >= 0 && pick < PatrolRouteToolSystem.Points.Count && em.TryGetComponent(PatrolRouteToolSystem.Points[pick].m_Edge, out Curve sc))
-                    buffer.DrawCircle(new UnityEngine.Color(1f, 0.85f, 0.1f, 1f), new UnityEngine.Color(0f, 0f, 0f, 0f), 2f, 0, new float2(0f, 1f),
-                        Colossal.Mathematics.MathUtils.Position(sc.m_Bezier, PatrolRouteToolSystem.Points[pick].m_Curve), 24f);
-                if (PatrolRouteToolSystem.Hover != Entity.Null && em.TryGetComponent(PatrolRouteToolSystem.Hover, out Curve hc))
-                    buffer.DrawCurve(new UnityEngine.Color(1f, 1f, 1f, 0.9f), new UnityEngine.Color(1f, 1f, 1f, 0.35f), 0.5f, 0, hc.m_Bezier, 6f, new float2(1f, 1f));
+                if (pick >= 0 && pick < PatrolRouteToolSystem.Points.Count && PatrolRoutes.Position(em, PatrolRouteToolSystem.Points[pick], out var picked))
+                    buffer.DrawCircle(new UnityEngine.Color(1f, 0.85f, 0.1f, 1f), new UnityEngine.Color(0f, 0f, 0f, 0f), 2f, 0, new float2(0f, 1f), picked, 24f);
+                DrawHover(buffer);
                 m_Overlay.AddBufferWriter(default);
                 return;
             }
             // Tool open from the toolbar, no route started yet: the routes the picked station already has, and the hovered road.
             bool tool = m_Tools.activeTool is PatrolRouteToolSystem;
             var sel = tool ? PatrolRouteToolSystem.Station : m_Selected.selectedEntity;
-            if (tool && sel != Entity.Null && PatrolRouteToolSystem.Hover != Entity.Null && em.TryGetComponent(PatrolRouteToolSystem.Hover, out Curve hc2))
+            if (tool && sel != Entity.Null && PatrolRouteToolSystem.Hover != Entity.Null)
             {
-                var hb = Begin();
-                hb.DrawCurve(new UnityEngine.Color(1f, 1f, 1f, 0.9f), new UnityEngine.Color(1f, 1f, 1f, 0.35f), 0.5f, 0, hc2.m_Bezier, 6f, new float2(1f, 1f));
+                DrawHover(Begin());
                 m_Overlay.AddBufferWriter(default);
             }
             if (sel == Entity.Null || !em.Exists(sel)) return;
@@ -255,7 +340,37 @@ namespace RealisticEMS
             foreach (var route in routes)
             {
                 if (only >= 0 && route.m_Id != only || !PatrolRoutes.TryGet(em, station, route.m_Id, out _, m_Wps) || m_Wps.Count == 0) continue;
-                DrawRoute(buf, PatrolRoutes.Path(em, station, route.m_Id, m_Wps).edges, m_Wps, Color(route.m_Color, route.m_Enabled != 0 ? 1f : 0.4f));
+                DrawRoute(buf, PatrolLeg.Of(em, m_Wps), m_Wps, Color(route.m_Color, route.m_Enabled != 0 ? 1f : 0.4f));
+            }
+            m_Overlay.AddBufferWriter(default);
+        }
+
+        /// <summary>Hotspot roads (red), and a ring per watched building: white = transit station, yellow = firm, purple = prison / hospital, red = high crime.</summary>
+        private void DrawHotspots()
+        {
+            if (!HotspotSystem.Show || HotspotSystem.Spots.Count == 0) return;
+            var em = EntityManager;
+            bool tool = m_Tools.activeTool is PatrolRouteToolSystem;
+            var sel = m_Selected.selectedEntity;
+            if (!tool && !(sel != Entity.Null && em.Exists(sel) && em.HasComponent<PoliceStation>(sel))) return;
+            var buf = Begin();
+            foreach (var s in HotspotSystem.Spots)
+            {
+                if (!em.Exists(s.m_Building)) continue;
+                if (s.m_Crime >= 0.5f && s.m_Edge != Entity.Null && em.TryGetComponent(s.m_Edge, out Curve c))
+                {
+                    var red = new UnityEngine.Color(0.95f, 0.2f, 0.15f, 0.9f);
+                    buf.DrawCurve(red, new UnityEngine.Color(red.r, red.g, red.b, 0.4f), 0.3f, 0, c.m_Bezier, 5f, new float2(1f, 1f));
+                }
+                var col = s.m_Kind switch
+                {
+                    HotspotSystem.Kind.Station => UnityEngine.Color.white,
+                    HotspotSystem.Kind.Firm => new UnityEngine.Color(1f, 0.85f, 0.1f, 1f),
+                    HotspotSystem.Kind.Sensitive => new UnityEngine.Color(0.7f, 0.4f, 0.95f, 1f),
+                    _ => new UnityEngine.Color(0.95f, 0.2f, 0.15f, 1f),
+                };
+                var fill = new UnityEngine.Color(col.r, col.g, col.b, 0.25f);
+                buf.DrawCircle(col, fill, 1.5f, 0, new float2(0f, 1f), s.m_Pos, 25f + 40f * math.saturate(s.m_Score));
             }
             m_Overlay.AddBufferWriter(default);
         }
@@ -267,18 +382,49 @@ namespace RealisticEMS
             return buffer;
         }
 
-        private void DrawRoute(OverlayRenderSystem.Buffer buffer, List<Entity> edges, List<PatrolWaypoint> points, UnityEngine.Color color)
+        /// <summary>The lane under the cursor and where the waypoint would go (the whole road if it has no usable lane).</summary>
+        private void DrawHover(OverlayRenderSystem.Buffer buffer)
+        {
+            var lane = PatrolRouteToolSystem.HoverLane;
+            bool side = lane != Entity.Null;
+            if (!EntityManager.TryGetComponent(side ? lane : PatrolRouteToolSystem.Hover, out Curve c)) return;
+            var line = new UnityEngine.Color(1f, 1f, 1f, 0.9f);
+            buffer.DrawCurve(line, new UnityEngine.Color(1f, 1f, 1f, 0.35f), side ? 0.3f : 0.5f, 0, c.m_Bezier, side ? 3f : 6f, new float2(1f, 1f));
+            if (side) buffer.DrawCircle(line, new UnityEngine.Color(1f, 1f, 1f, 0.6f), 1f, 0, new float2(0f, 1f), PatrolRouteToolSystem.HoverPos, 7f);
+        }
+
+        private void DrawRoute(OverlayRenderSystem.Buffer buffer, List<PatrolLeg> legs, List<PatrolWaypoint> points, UnityEngine.Color color)
         {
             var em = EntityManager;
-            var fill = color; fill.a *= 0.75f;
-            foreach (var e in edges)
-                if (em.TryGetComponent(e, out Curve c)) buffer.DrawCurve(color, fill, 0.3f, 0, c.m_Bezier, 4f, new float2(1f, 1f));
+            // Bus-line look: solid ribbon with a darker rim, a white chevron every ~40 m showing the driving direction.
+            var fill = color; fill.a = UnityEngine.Mathf.Min(color.a, 0.9f);
+            var rim = new UnityEngine.Color(color.r * 0.55f, color.g * 0.55f, color.b * 0.55f, color.a);
+            var white = new UnityEngine.Color(1f, 1f, 1f, color.a);
+            for (int i = 0; i < legs.Count; i++)
+            {
+                foreach (var c in legs[i].Curves)
+                {
+                    buffer.DrawCurve(rim, fill, 0.6f, 0, c, 6f, new float2(1f, 1f));
+                    float len = Colossal.Mathematics.MathUtils.Length(c);
+                    int n = UnityEngine.Mathf.Max(1, UnityEngine.Mathf.RoundToInt(len / 40f));
+                    for (int k = 0; k < n; k++)
+                    {
+                        float3 p = Colossal.Mathematics.MathUtils.Position(c, (k + 0.5f) / n);
+                        float3 d = math.normalizesafe(Colossal.Mathematics.MathUtils.Tangent(c, (k + 0.5f) / n));
+                        float3 side = new float3(-d.z, 0f, d.x);
+                        buffer.DrawLine(white, white, 0f, 0, new Colossal.Mathematics.Line3.Segment(p - d * 1.2f + side * 1.4f, p + d * 1.2f), 0.6f, new float2(1f, 1f));
+                        buffer.DrawLine(white, white, 0f, 0, new Colossal.Mathematics.Line3.Segment(p - d * 1.2f - side * 1.4f, p + d * 1.2f), 0.6f, new float2(1f, 1f));
+                    }
+                }
+                // No way for a car: red dashes straight to the next waypoint.
+                if (legs[i].Failed && PatrolRoutes.Position(em, points[i], out var a) && PatrolRoutes.Position(em, points[(i + 1) % points.Count], out var b) && math.distance(a, b) > 1f)
+                    buffer.DrawDashedLine(new UnityEngine.Color(0.95f, 0.2f, 0.15f, 0.9f), new Colossal.Mathematics.Line3.Segment(a, b), 3f, 8f, 6f);
+            }
             foreach (var p in points)
             {
-                if (!em.TryGetComponent(p.m_Edge, out Curve c)) continue;
-                var pos = Colossal.Mathematics.MathUtils.Position(c.m_Bezier, p.m_Curve);
-                if (p.m_Stop != 0) buffer.DrawCircle(UnityEngine.Color.white, color, 1f, 0, new float2(0f, 1f), pos, 14f);
-                else buffer.DrawCircle(color, UnityEngine.Color.white, 1f, 0, new float2(0f, 1f), pos, 7f);
+                if (!PatrolRoutes.Position(em, p, out var pos)) continue;
+                if (p.m_Stop != 0) buffer.DrawCircle(UnityEngine.Color.white, color, 1.2f, 0, new float2(0f, 1f), pos, 16f);
+                else buffer.DrawCircle(rim, UnityEngine.Color.white, 1.2f, 0, new float2(0f, 1f), pos, 9f);
             }
         }
 
@@ -321,6 +467,8 @@ namespace RealisticEMS
                 if (i < 0 || i >= p.Count) return;
                 p.RemoveAt(i); PatrolRouteToolSystem.Selected = -1; PatrolRouteToolSystem.Version++;
             }));
+            AddBinding(new TriggerBinding<int>(Group, "jump", i => HotspotSystem.Jump(World, i)));
+            AddBinding(new TriggerBinding<bool>(Group, "hotspots", on => { HotspotSystem.Show = on; PatrolRouteToolSystem.Version++; }));
             AddBinding(new TriggerBinding<bool>(Group, "stopMode", on => { PatrolRouteToolSystem.StopMode = on; PatrolRouteToolSystem.Version++; }));
         }
 
@@ -343,7 +491,7 @@ namespace RealisticEMS
             bool hasStation = active && station != Entity.Null && em.Exists(station);
             PatrolRoute r = default;
             if (editing) PatrolRoutes.TryGet(em, PatrolRouteToolSystem.Station, PatrolRouteToolSystem.RouteId, out r, null);
-            var path = editing ? World.GetOrCreateSystemManaged<PatrolOverlaySystem>().ToolPath() : (new List<Entity>(), 0f);
+            var path = editing ? PatrolLeg.Path(em, PatrolRouteToolSystem.Points, PatrolRouteToolSystem.Dragging) : (new List<Entity>(), 0f);
             var pts = PatrolRouteToolSystem.Points;
             w.TypeBegin("ptool.State");
             w.PropertyName("active"); w.Write(active);
@@ -364,6 +512,28 @@ namespace RealisticEMS
             w.PropertyName("selectedRoad"); w.Write(sel >= 0 && EntityManager.TryGetComponent(pts[sel].m_Edge, out Aggregated ag) ? World.GetOrCreateSystemManaged<NameSystem>().GetRenderedLabelName(ag.m_Aggregate) : "");
             w.PropertyName("selectedCrime"); w.Write(sel >= 0 ? CrimePercent(pts[sel].m_Edge) : -1);
             w.PropertyName("stopMode"); w.Write(PatrolRouteToolSystem.StopMode);
+            w.PropertyName("hotspots"); w.Write(HotspotSystem.Show);
+            var names = World.GetOrCreateSystemManaged<NameSystem>();
+            int top = HotspotSystem.Show && active ? math.min(8, HotspotSystem.Spots.Count) : 0;
+            uint nowF = World.GetOrCreateSystemManaged<SimulationSystem>().frameIndex;
+            var cnt = new int[4];
+            if (HotspotSystem.Show && active) foreach (var sp in HotspotSystem.Spots) cnt[(int)sp.m_Kind]++;
+            w.PropertyName("counts"); w.ArrayBegin(4u); foreach (var c in cnt) w.Write(c); w.ArrayEnd();
+            w.PropertyName("hot"); w.ArrayBegin((uint)top);
+            for (int i = 0; i < top; i++)
+            {
+                var sp = HotspotSystem.Spots[i];
+                w.TypeBegin("ptool.Hot");
+                w.PropertyName("name"); w.Write(em.Exists(sp.m_Building) ? names.GetRenderedLabelName(sp.m_Building) : "");
+                w.PropertyName("kind"); w.Write((int)sp.m_Kind);
+                w.PropertyName("crime"); w.Write((int)math.round(100f * sp.m_Crime));
+                w.PropertyName("trend"); w.Write(sp.m_Trend);
+                w.PropertyName("lastMin"); w.Write(CrimePressureSystem.Visited.TryGetValue(sp.m_Edge, out var lv) && nowF >= lv ? (int)((nowF - lv) / OnSceneCareSystem.FramesPerGameMinute) : -1);
+                w.PropertyName("day"); w.Write((int)math.round(10f * sp.m_Day));
+                w.PropertyName("night"); w.Write((int)math.round(10f * sp.m_Night));
+                w.TypeEnd();
+            }
+            w.ArrayEnd();
             w.TypeEnd();
         }
 
@@ -378,6 +548,25 @@ namespace RealisticEMS
 
         public static int LapMinutes(float metres, int stopMinutes) =>
             (int)math.round(metres / PatrolRoutes.LapSpeed / (OnSceneCareSystem.FramesPerGameMinute / 60f)) + stopMinutes;
+    }
+
+    /// <summary>Selected-vehicle panel: "Patrol route: name" for a police car driving a station route (UI/src/mods/patrol-car-section.tsx).</summary>
+    public partial class PatrolCarSection : InfoSectionBase
+    {
+        protected override string group => nameof(PatrolCarSection);
+        private string m_Name = "";
+        public static void Install(World world, List<ISectionSource> sections) => sections.Add(world.GetOrCreateSystemManaged<PatrolCarSection>());
+        protected override void Reset() => m_Name = "";
+        protected override void OnProcess() { }
+        protected override void OnUpdate()
+        {
+            var em = EntityManager;
+            var e = selectedEntity;
+            m_Name = "";
+            visible = e != Entity.Null && em.Exists(e) && em.TryGetComponent(e, out PatrolCar pc)
+                && PatrolRoutes.TryGet(em, pc.m_Station, pc.m_Route, out var r, null) && (m_Name = r.m_Name.ToString()) != null;
+        }
+        public override void OnWriteProperties(IJsonWriter w) { w.PropertyName("route"); w.Write(m_Name); }
     }
 
     /// <summary>
@@ -407,6 +596,10 @@ namespace RealisticEMS
                 if (id >= 0) PatrolRouteToolSystem.Begin(World, s, id, true);
                 RequestUpdate();
             }));
+            AddBinding(new TriggerBinding<int>(group, "auto", preset => { if (IsPolice(selectedEntity)) { HotspotSystem.AutoRoute(World, selectedEntity, preset); RequestUpdate(); } }));
+            AddBinding(new TriggerBinding<int, int>(group, "addStop", (route, spot) => { if (IsPolice(selectedEntity)) { HotspotSystem.AddStop(World, selectedEntity, route, spot); RequestUpdate(); } }));
+            AddBinding(new TriggerBinding<int>(group, "jump", i => HotspotSystem.Jump(World, i)));
+            AddBinding(new TriggerBinding<bool>(group, "hotspots", on => { HotspotSystem.Show = on; RequestUpdate(); }));
             AddBinding(new TriggerBinding<int>(group, "edit", id => { if (IsPolice(selectedEntity)) PatrolRouteToolSystem.Begin(World, selectedEntity, id, false); }));
             AddBinding(new TriggerBinding<int>(group, "remove", id => { if (IsPolice(selectedEntity)) { PatrolRoutes.Remove(EntityManager, selectedEntity, id); RequestUpdate(); } }));
             AddBinding(new TriggerBinding<int, string>(group, "rename", (id, name) => Change(id, r =>
@@ -497,11 +690,30 @@ namespace RealisticEMS
             w.PropertyName("assigned"); w.Write(routes.Where(r => r.m_Enabled != 0).Sum(r => (int)r.m_Cars));
             w.PropertyName("costDay"); w.Write(routes.Sum(r => PatrolRouteSystem.CostPerDay(r, r.m_Cars)));
             w.PropertyName("editing"); w.Write(PatrolRouteToolSystem.Editing(World));
+            w.PropertyName("hotspots"); w.Write(HotspotSystem.Show);
+            // Hotspots (score >= 0.5) no police car drove along in the last 4 game hours, worst 3.
+            var alerts = new List<(int i, HotspotSystem.Spot s)>();
+            for (int i = 0; i < HotspotSystem.Spots.Count && alerts.Count < 3; i++)
+            {
+                var sp = HotspotSystem.Spots[i];
+                if (sp.m_Score >= 0.5f && !(CrimePressureSystem.Visited.TryGetValue(sp.m_Edge, out var v) && now - v < (uint)(4 * PatrolRoutes.FramesPerHour))) alerts.Add((i, sp));
+            }
+            var names = World.GetOrCreateSystemManaged<NameSystem>();
+            w.PropertyName("alerts"); w.ArrayBegin((uint)(IsPolice(s) ? alerts.Count : 0));
+            if (IsPolice(s)) foreach (var (i, sp) in alerts)
+            {
+                w.TypeBegin("pr.Alert");
+                w.PropertyName("idx"); w.Write(i);
+                w.PropertyName("name"); w.Write(em.Exists(sp.m_Building) ? names.GetRenderedLabelName(sp.m_Building) : "");
+                w.PropertyName("crime"); w.Write((int)math.round(100f * sp.m_Crime));
+                w.TypeEnd();
+            }
+            w.ArrayEnd();
             w.PropertyName("routes"); w.ArrayBegin((uint)routes.Count);
             foreach (var r in routes)
             {
                 PatrolRoutes.TryGet(em, s, r.m_Id, out _, m_Wps);
-                var path = PatrolRoutes.Path(em, s, r.m_Id, m_Wps);
+                var path = PatrolLeg.Path(em, m_Wps);
                 var key = (s, r.m_Id);
                 PatrolRouteSystem.Running.TryGetValue(key, out var running);
                 PatrolRouteSystem.Warnings.TryGetValue(key, out var warn);
@@ -528,6 +740,19 @@ namespace RealisticEMS
                 w.PropertyName("interrupts"); w.Write(r.m_Interrupts);
                 w.PropertyName("lastLapMin"); w.Write(r.m_LastLap == 0 || r.m_LastLap > now ? -1 : (int)((now - r.m_LastLap) / OnSceneCareSystem.FramesPerGameMinute));
                 w.PropertyName("coverage"); w.Write(PatrolRouteSystem.Coverage(path.edges, now));
+                var rep = HotspotSystem.Report(path.edges);
+                w.PropertyName("covers"); w.Write(rep.Item1);
+                w.PropertyName("gaps"); w.ArrayBegin((uint)rep.Item2.Count);
+                foreach (var gi in rep.Item2)
+                {
+                    var gs = HotspotSystem.Spots[gi];
+                    w.TypeBegin("pr.Gap");
+                    w.PropertyName("idx"); w.Write(gi);
+                    w.PropertyName("name"); w.Write(em.Exists(gs.m_Building) ? names.GetRenderedLabelName(gs.m_Building) : "");
+                    w.PropertyName("crime"); w.Write((int)math.round(100f * gs.m_Crime));
+                    w.TypeEnd();
+                }
+                w.ArrayEnd();
                 w.PropertyName("trend"); w.ArrayBegin((uint)(trend?.Count ?? 0));
                 if (trend != null) foreach (var v in trend) w.Write(v);
                 w.ArrayEnd();

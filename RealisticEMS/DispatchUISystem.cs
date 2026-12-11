@@ -39,16 +39,13 @@ namespace RealisticEMS
     public partial class DispatchUISystem : UISystemBase
     {
         private const string Group = "realisticEMS";
-        private ValueBinding<bool> m_SpotEditor, m_Debug, m_Open, m_Intro, m_News, m_NewsBug;
+        private ValueBinding<bool> m_SpotEditor, m_Debug, m_Open, m_Intro, m_News, m_NewsBug, m_TourDone;
+        private ValueBinding<string> m_UiStore;
         private RawValueBinding m_State, m_RoadsBinding, m_Settings, m_BuildingsBinding, m_GroundBinding, m_Naming;
         private EntityQuery m_Ambulances, m_Hospitals, m_Roads, m_Police, m_Fire, m_Healthy, m_Buildings, m_Trees, m_Parks;
         private int m_RoadCount = -1;
         private bool m_Map3dOpen;
-        // Bug report page (news.tsx): screenshot picker + direct send (ReportShots, LogExport.Send)
-        private ValueBinding<string> m_Shots, m_ReportState, m_Crash;
-        private ValueBinding<bool> m_CanSend;
-        private readonly Queue<string> m_ThumbQueue = new Queue<string>();
-        private List<System.IO.FileInfo> m_ShotFiles = new List<System.IO.FileInfo>();
+        private ValueBinding<string> m_Crash;
         private WaterSystem m_Water;
         private const int GroundN = 256; private const float GroundCell = 14336f / GroundN; // whole playable map, 56 m cells // buildings are only collected while the 3D map is open
         private NameSystem m_NameSystem;
@@ -56,7 +53,11 @@ namespace RealisticEMS
         private ResponderDispatchSystem m_Responders;
         private SimulationSystem m_Sim;
         private TimeSystem m_Time;
-        private int m_Frame;
+        private float m_GroundAt = float.MinValue;
+        private string m_Ground; // last ground grid, reused for 30 s
+        private uint m_PushedFrame;
+        private int m_PausedPushes, m_HomePush, m_RoadSeen;
+        private float m_NextPush; private const float PushSeconds = 0.5f;
 
         protected override void OnCreate()
         {
@@ -74,6 +75,10 @@ namespace RealisticEMS
             m_Roads = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Edge>(), ComponentType.ReadOnly<Game.Net.Curve>(), ComponentType.ReadOnly<Game.Net.Road>(), ComponentType.ReadOnly<PrefabRef>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(m_State = new RawValueBinding(Group, "state", Write));
+            CreateCityStats();
+            CreateCallLog();
+            CreateFireAao();
+            CreateCallCurves();
             CreatePolice(); // POL app: polState + setApp (PoliceBoard.cs)
             AddBinding(m_RoadsBinding = new RawValueBinding(Group, "roads", WriteRoads));
             AddBinding(m_Debug = new ValueBinding<bool>(Group, "debug", false));
@@ -87,7 +92,7 @@ namespace RealisticEMS
             AddBinding(m_GroundBinding = new RawValueBinding(Group, "ground", WriteGround));
             AddBinding(new TriggerBinding(Group, "refreshMap3d", () => { m_Map3dOpen = true; m_BuildingsBinding.Update(); m_GroundBinding.Update(); m_RoadsBinding.Update(); }));
             AddBinding(new TriggerBinding(Group, "closeMap3d", () => { m_Map3dOpen = false; m_BuildingsBinding.Update(); m_GroundBinding.Update(); })); // sends [] so the UI drops the data
-            AddBinding(new TriggerBinding(Group, "toggle", () => { m_Debug.Update(DebugUnlocked); m_Open.Update(!m_Open.value); m_State.Update(); m_RoadCount = -1; }));
+            AddBinding(new TriggerBinding(Group, "toggle", () => { m_Debug.Update(DebugUnlocked); m_Open.Update(!m_Open.value); if (m_Open.value) PushApp(); m_RoadCount = -1; }));
             m_Healthy = GetEntityQuery(ComponentType.ReadOnly<Citizen>(), ComponentType.ReadOnly<CurrentBuilding>(), ComponentType.Exclude<HealthProblem>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(new TriggerBinding<string, int>(Group, "debugCall", DebugCall));
@@ -96,6 +101,7 @@ namespace RealisticEMS
             AddBinding(m_SpotEditor = new ValueBinding<bool>(Group, "spotEditor", false));
             AddBinding(new TriggerBinding(Group, "toggleSpotEditor", () => { SidewalkParkingSystem.Editor = DebugUnlocked && !SidewalkParkingSystem.Editor; m_SpotEditor.Update(SidewalkParkingSystem.Editor); }));
             AddBinding(new TriggerBinding<string>(Group, "debugAccident", DebugAccident));
+            AddBinding(new TriggerBinding<string>(Group, "debugCrime", DebugCrime));
             AddBinding(new TriggerBinding<int, int>(Group, "jumpTo", JumpTo));
             AddBinding(new TriggerBinding<int, int, string>(Group, "renameEntity", RenameEntity));
             AddBinding(new TriggerBinding<int, int, string>(Group, "setStationSign", SetStationSign));
@@ -117,11 +123,15 @@ namespace RealisticEMS
             }));
             AddBinding(new TriggerBinding<int, string>(Group, "setNameRule", (k, rule) => { UnitNamingSystem.SetRule(k, rule); m_Naming.Update(); }));
             AddBinding(new TriggerBinding(Group, "refreshNaming", () => m_Naming.Update()));
-            AddBinding(new TriggerBinding(Group, "renameAllStations", () => { World.GetOrCreateSystemManaged<UnitNamingSystem>().RenameAll(); m_State.Update(); }));
+            AddBinding(new TriggerBinding(Group, "renameAllStations", () => { World.GetOrCreateSystemManaged<UnitNamingSystem>().RenameAll(); PushApp(); }));
             AddBinding(m_Settings = new RawValueBinding(Group, "settings", WriteSettings));
             AddBinding(new TriggerBinding<string, int>(Group, "setSetting", SetSetting));
             // Setup screen (intro.tsx): opens on the first game load, again from the Dashboard.
             AddBinding(m_Intro = new ValueBinding<bool>(Group, "intro", false));
+            AddBinding(m_UiStore = new ValueBinding<string>(Group, "uiStore", Mod.Setting.UiStore ?? "{}"));
+            AddBinding(new TriggerBinding<string>(Group, "setUiStore", v => { Mod.Setting.UiStore = v; Mod.Setting.ApplyAndSave(); m_UiStore.Update(v); }));
+            AddBinding(m_TourDone = new ValueBinding<bool>(Group, "tourDone", Mod.Setting.TourDone));
+            AddBinding(new TriggerBinding<bool>(Group, "setTourDone", v => { Mod.Setting.TourDone = v; Mod.Setting.ApplyAndSave(); m_TourDone.Update(v); }));
             AddBinding(new TriggerBinding(Group, "openIntro", () => { m_Settings.Update(); m_Intro.Update(true); }));
             AddBinding(new TriggerBinding(Group, "closeIntro", () =>
             {
@@ -133,36 +143,14 @@ namespace RealisticEMS
             AddBinding(m_News = new ValueBinding<bool>(Group, "news", false));
             AddBinding(m_NewsBug = new ValueBinding<bool>(Group, "newsBug", false)); // true: open straight on the bug report page
             AddBinding(new TriggerBinding(Group, "openNews", () => { m_NewsBug.Update(false); m_News.Update(true); }));
-            AddBinding(new TriggerBinding(Group, "openBugReport", () => { m_NewsBug.Update(true); m_News.Update(true); }));
-            AddBinding(m_Shots = new ValueBinding<string>(Group, "shots", "[]"));
-            AddBinding(m_ReportState = new ValueBinding<string>(Group, "reportState", ""));
-            AddBinding(m_CanSend = new ValueBinding<bool>(Group, "canSend", false));
-            LogExport.StateChanged += s => m_ReportState.Update(s);
+            AddBinding(new TriggerBinding(Group, "openBugReport", OpenBugReport));
+            OpenBugReportHook = OpenBugReport;
             // Crash notification (crash.tsx): name of the module that just failed, "" = hidden. Set from Guard, so it
             // still shows when this system itself is the one failing.
             AddBinding(m_Crash = new ValueBinding<string>(Group, "crash", ""));
             AddBinding(new TriggerBinding(Group, "dismissCrash", () => m_Crash.Update("")));
-            Guard.Critical += module => m_Crash.Update(module);
+            Guard.Critical += OnCritical;
             AddBinding(new TriggerBinding(Group, "debugCrash", () => { if (DebugUnlocked) m_Crash.Update("HospitalSelection"); })); // Debug page: preview only, nothing fails
-            // picker opened: list screenshots now, thumbnails one per frame in OnUpdate
-            AddBinding(new TriggerBinding(Group, "listShots", () =>
-            {
-                m_CanSend.Update(Mod.Setting?.ReportConsent == true);
-                m_ReportState.Update("");
-                m_ShotFiles = ReportShots.List();
-                m_ThumbQueue.Clear();
-                foreach (var f in m_ShotFiles) if (!ReportShots.HasThumb(f.Name)) m_ThumbQueue.Enqueue(f.Name);
-                m_Shots.Update(ReportShots.ListJson(m_ShotFiles));
-            }));
-            // names joined by '|'; LogExport.Send re-validates each against the Screenshots folder
-            AddBinding(new TriggerBinding<string>(Group, "sendReport", arg =>
-            {
-                // name|name + newline + note: first line = screenshots, rest = the player's description
-                arg = arg ?? "";
-                int nl = arg.IndexOf((char)10);
-                string names = nl < 0 ? arg : arg.Substring(0, nl), note = nl < 0 ? "" : arg.Substring(nl + 1);
-                LogExport.Send(names.Split(new[] { '|' }, System.StringSplitOptions.RemoveEmptyEntries), note);
-            }));
             AddBinding(new TriggerBinding(Group, "closeNews", () =>
             {
                 m_News.Update(false);
@@ -172,10 +160,24 @@ namespace RealisticEMS
             // Fixed URLs only: the UI cannot ask for an arbitrary address.
             AddBinding(new TriggerBinding(Group, "openIssues", () => UnityEngine.Application.OpenURL("https://github.com/BrickCraftLP/Realistic-EMS-CS2/issues")));
             AddBinding(new TriggerBinding(Group, "openReleases", () => UnityEngine.Application.OpenURL("https://github.com/BrickCraftLP/Realistic-EMS-CS2/releases")));
-            AddBinding(new TriggerBinding(Group, "openBugDiscord", () => UnityEngine.Application.OpenURL("https://discord.gg/X8JASANhVV")));
-            AddBinding(new TriggerBinding(Group, "openDiscord",() => UnityEngine.Application.OpenURL("https://discord.gg/hvhxPs7CCA")));
+            AddBinding(new TriggerBinding(Group, "openArthaix", () => UnityEngine.Application.OpenURL("https://mods.paradoxplaza.com/authors/arthaix/cities_skylines_2")));
+            AddBinding(new TriggerBinding(Group, "openBugDiscord", () => UnityEngine.Application.OpenURL("https://discord.gg/w4QpAV9GT4")));
+            AddBinding(new TriggerBinding(Group, "openCaddy", () => UnityEngine.Application.OpenURL("https://mods.paradoxplaza.com/mods/171515/Windows"))); // recommended asset, What's new
+            AddBinding(new TriggerBinding(Group, "openDiscord",() => UnityEngine.Application.OpenURL("https://discord.gg/w4QpAV9GT4")));
             VehicleStateSection.Install(World);
         }
+
+        private void OnCritical(string module) => m_Crash.Update(module);
+
+        protected override void OnDestroy()
+        {
+            Guard.Critical -= OnCritical; OpenBugReportHook = null; // static: would keep this system alive
+            base.OnDestroy();
+        }
+
+        /// <summary>Opens the bug report page (news.tsx); set while the UI system exists, used by Setting.ReportBugs.</summary>
+        internal static System.Action OpenBugReportHook;
+        private void OpenBugReport() { m_NewsBug.Update(true); m_News.Update(true); }
 
         protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
         {
@@ -212,7 +214,7 @@ namespace RealisticEMS
                 UnitNamingSystem.RenameUnit(e);
             }
             else if (name.Length > 0) World.GetOrCreateSystemManaged<NameSystem>().SetCustomName(e, name);
-            m_State.Update();
+            PushApp();
         }
 
         /// <summary>Operations page: station call sign (same rules as the building panel's StationCallsignSection).</summary>
@@ -224,7 +226,7 @@ namespace RealisticEMS
             else if (StationCallsign.TryParse(sign, out var parsed) && !World.GetOrCreateSystemManaged<UnitNamingSystem>().Taken(sign, e)) EntityManager.AddComponentData(e, parsed);
             else return;
             UnitNamingSystem.RenameStation(e);
-            m_State.Update();
+            PushApp();
         }
 
         /// <summary>Operations page: generated call sign for one station.</summary>
@@ -233,7 +235,7 @@ namespace RealisticEMS
             var e = new Entity { Index = index, Version = version };
             if (!EntityManager.Exists(e) || !StationCallsignSection.IsStation(EntityManager, e)) return;
             World.GetOrCreateSystemManaged<UnitNamingSystem>().GenerateFor(e);
-            m_State.Update();
+            PushApp();
         }
 
         /// <summary>Opens the dispatch window (FirePlanSystem shows its result there).</summary>
@@ -351,25 +353,113 @@ namespace RealisticEMS
                 }
                 if (edge == Entity.Null) { Log.Warn("accident_debug: no highway segment with cars"); return; }
             }
+            var ev = StartAccident(em, edge);
+            if (ev == Entity.Null) { Log.Warn("accident_debug: no road accident event prefab"); return; }
+            Log.Info($"accident_debug kind={kind} edge={edge.Index} event={ev.Index}");
+            JumpTo(edge.Index, edge.Version);
+        }
+
+        /// <summary>
+        /// Debug tab, crime: starts a vanilla crime event on a citizen, the same event CrimeCheckSystem raises. The citizen plans it, walks
+        /// to a crime scene, police are dispatched, arrest, prison van (PoliceDispatchSystem). "random" picks any citizen inside a
+        /// building, "selected" the selected citizen (or a random one inside the selected building); both jump to the criminal.
+        /// </summary>
+        private void DebugCrime(string kind)
+        {
+            if (!DebugUnlocked) return;
+            var em = EntityManager;
+            bool instant = kind.EndsWith(":now"); // skip the walk: the crime happens in the building the citizen stands in
+            if (instant) kind = kind.Substring(0, kind.Length - 4);
+            Entity target = Entity.Null;
+            if (kind == "selected")
+            {
+                var sel = World.GetExistingSystemManaged<SelectedInfoUISystem>()?.selectedEntity ?? Entity.Null;
+                if (em.TryGetComponent<Game.Creatures.Resident>(sel, out var r)) sel = r.m_Citizen;
+                if (em.HasComponent<Citizen>(sel)) target = sel;
+                else if (em.HasComponent<Game.Buildings.Building>(sel))
+                {
+                    using var inside = m_Healthy.ToEntityArray(Allocator.Temp);
+                    foreach (var c in inside) if (em.GetComponentData<CurrentBuilding>(c).m_CurrentBuilding == sel) { target = c; break; }
+                }
+                if (target == Entity.Null) { Log.Warn($"crime_debug: selection {sel.Index} is no citizen or building with citizens"); return; }
+            }
+            else
+            {
+                using var all = m_Healthy.ToEntityArray(Allocator.Temp);
+                if (all.Length == 0) { Log.Warn("crime_debug: no citizen"); return; }
+                target = all[new System.Random().Next(all.Length)];
+            }
+            var ev = StartCrime(em, target, instant);
+            if (ev == Entity.Null) return;
+            Log.Info($"crime_debug: criminal={target.Index} event={ev.Index} instant={instant}");
+            JumpTo(target.Index, target.Version);
+        }
+
+        /// <summary>Vanilla crime event on this citizen (what CrimeCheckSystem raises). instant: no planning or walk, the crime opens in the
+        /// building the citizen stands in. Also used by ManhuntSystem to catch an escaped criminal.</summary>
+        internal static Entity StartCrime(EntityManager em, Entity target, bool instant)
+        {
+            var prefab = Entity.Null;
+            using (var pq = em.CreateEntityQuery(ComponentType.ReadOnly<EventData>(), ComponentType.ReadOnly<CrimeData>(), ComponentType.Exclude<Locked>()))
+            using (var prefabs = pq.ToEntityArray(Allocator.Temp))
+                foreach (var p in prefabs)
+                    if (em.GetComponentData<CrimeData>(p).m_RandomTargetType == EventTargetType.Citizen) { prefab = p; break; }
+            if (prefab == Entity.Null) { Log.Warn("crime: no crime event prefab"); return Entity.Null; }
+            using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
+            em.CreateEntity(em.GetComponentData<EventData>(prefab).m_Archetype, created);
+            var ev = created[0];
+            em.SetComponentData(ev, new PrefabRef(prefab));
+            em.GetBuffer<Game.Events.TargetElement>(ev).Add(new Game.Events.TargetElement(target));
+            if (instant) m_Instant.Add((target, ev, 0));
+            return ev;
+        }
+
+        private static readonly List<(Entity citizen, Entity ev, int tries)> m_Instant = new List<(Entity, Entity, int)>();
+
+        /// <summary>Once vanilla made the citizen a criminal of our event (Planning), skip planning and the walk: a plain Robber who
+        /// is "at the crime" in the current building, so CriminalSystem opens the crime scene right there.</summary>
+        private void ApplyInstantCrime()
+        {
+            if (m_Instant.Count == 0) return;
+            var em = EntityManager;
+            for (int i = m_Instant.Count - 1; i >= 0; i--)
+            {
+                var (c, ev, tries) = m_Instant[i];
+                if (!em.Exists(c) || !em.Exists(ev) || tries > 600) { m_Instant.RemoveAt(i); continue; }
+                if (!em.TryGetComponent(c, out Criminal cr) || cr.m_Event != ev) { m_Instant[i] = (c, ev, tries + 1); continue; }
+                cr.m_Flags &= ~(CriminalFlags.Planning | CriminalFlags.Preparing);
+                cr.m_Flags |= CriminalFlags.Robber;
+                em.SetComponentData(c, cr);
+                var trips = em.GetBuffer<TripNeeded>(c);
+                for (int t = trips.Length - 1; t >= 0; t--) if (trips[t].m_Purpose == Purpose.Crime) trips.RemoveAt(t);
+                var tp = new TravelPurpose { m_Purpose = Purpose.Crime };
+                if (em.HasComponent<TravelPurpose>(c)) em.SetComponentData(c, tp); else em.AddComponentData(c, tp);
+                m_Instant.RemoveAt(i);
+            }
+        }
+
+        /// <summary>Starts a vanilla traffic accident on this road segment (the event RoadSafetySystem creates; vanilla picks the car).
+        /// Also used by CallVolumeSystem for extra rush-hour crashes. Entity.Null if the game has no road accident prefab.</summary>
+        internal static Entity StartAccident(EntityManager em, Entity edge)
+        {
             var prefab = Entity.Null;
             using (var pq = em.CreateEntityQuery(ComponentType.ReadOnly<EventData>(), ComponentType.ReadOnly<TrafficAccidentData>(), ComponentType.Exclude<Locked>()))
             using (var prefabs = pq.ToEntityArray(Allocator.Temp))
                 foreach (var p in prefabs)
                     if (em.GetComponentData<TrafficAccidentData>(p).m_RandomSiteType == Game.Prefabs.EventTargetType.Road) { prefab = p; break; }
-            if (prefab == Entity.Null) { Log.Warn("accident_debug: no road accident event prefab"); return; }
+            if (prefab == Entity.Null) return Entity.Null;
             using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
             em.CreateEntity(em.GetComponentData<EventData>(prefab).m_Archetype, created);
             var ev = created[0];
             em.SetComponentData(ev, new PrefabRef(prefab));
             em.GetBuffer<Game.Events.TargetElement>(ev).Add(new Game.Events.TargetElement(edge));
-            Log.Info($"accident_debug kind={kind} edge={edge.Index} event={ev.Index}");
-            JumpTo(edge.Index, edge.Version);
+            return ev;
         }
 
         /// <summary>A car drives on one of the segment's lanes (vanilla needs one to crash).</summary>
-        private bool HasCars(Entity edge)
+        private bool HasCars(Entity edge) => HasCars(EntityManager, edge);
+        internal static bool HasCars(EntityManager em, Entity edge)
         {
-            var em = EntityManager;
             if (!em.TryGetBuffer<Game.Net.SubLane>(edge, true, out var lanes)) return false;
             foreach (var l in lanes)
                 if (em.HasComponent<Game.Net.CarLane>(l.m_SubLane) && em.TryGetBuffer<Game.Net.LaneObject>(l.m_SubLane, true, out var objs) && objs.Length > 0) return true;
@@ -459,38 +549,41 @@ namespace RealisticEMS
         private void Tick()
         {
             base.OnUpdate();
-            if (m_ThumbQueue.Count > 0)
-            {
-                ReportShots.MakeThumb(m_ThumbQueue.Dequeue());
-                m_Shots.Update(ReportShots.ListJson(m_ShotFiles));
-            }
             ApplySign();
+            ApplyInstantCrime();
             uint now = m_Sim.frameIndex;
-            if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); PolTrack(now); }
-            if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); PolSample(); Persist(); }
+            if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); PolTrack(now); FireTrack(now); }
+            if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); PolSample(); FireSample(); Persist(); }
             m_Debug.Update(DebugUnlocked); // live: unlocks without reopening the window
-            if (!m_Open.value || ++m_Frame % 30 != 0) return;
-            if (m_App == "pol") m_PolState.Update(); else m_State.Update();
+            if (!m_Open.value || UnityEngine.Time.unscaledTime < m_NextPush) return;
+            m_NextPush = UnityEngine.Time.unscaledTime + PushSeconds; // wall clock, not frames: a fast PC would otherwise re-render the whole panel more often
+            m_CityStats.Update();
+            // Paused: nothing moves, so only every 4th push (building or bulldozing a station while paused still shows up).
+            if (now != m_PushedFrame || ++m_PausedPushes >= 4) { m_PushedFrame = now; m_PausedPushes = 0; PushApp(false); }
             // ponytail: road count as change signal; a moved road with same count is missed until the panel is reopened.
             int roads = m_Roads.CalculateEntityCount();
-            if (roads != m_RoadCount) { m_RoadCount = roads; m_RoadsBinding.Update(); }
+            if (roads != m_RoadCount && (m_RoadCount < 0 || roads == m_RoadSeen)) { m_RoadCount = roads; m_RoadsBinding.Update(); } // not while the count still changes (player building)
+            m_RoadSeen = roads;
         }
 
         /// <summary>Flat int array, 10 per road edge: bezier a, b, c, d as x, z (meters), width (m), 1 = highway. Drawn by KarteTab / Map3D.</summary>
         private void WriteRoads(IJsonWriter w)
         {
-            using var ents = m_Roads.ToEntityArray(Allocator.Temp);
+            using var curves = m_Roads.ToComponentDataArray<Game.Net.Curve>(Allocator.Temp);
+            using var prefabs = m_Roads.ToComponentDataArray<PrefabRef>(Allocator.Temp);
             var em = EntityManager;
-            w.ArrayBegin((uint)ents.Length * 10);
-            foreach (var e in ents)
+            var known = new Dictionary<Entity, (int width, int highway)>();
+            w.ArrayBegin((uint)curves.Length * 10);
+            for (int i = 0; i < curves.Length; i++)
             {
-                var b = em.GetComponentData<Game.Net.Curve>(e).m_Bezier;
-                var prefab = em.GetComponentData<PrefabRef>(e).m_Prefab;
-                float width = em.TryGetComponent<NetGeometryData>(prefab, out var ng) ? ng.m_DefaultWidth : 8f;
-                bool highway = em.TryGetComponent<RoadData>(prefab, out var rd) && (rd.m_Flags & Game.Prefabs.RoadFlags.UseHighwayRules) != 0;
+                var b = curves[i].m_Bezier;
+                var prefab = prefabs[i].m_Prefab;
+                if (!known.TryGetValue(prefab, out var road))
+                    known[prefab] = road = (em.TryGetComponent<NetGeometryData>(prefab, out var ng) ? (int)ng.m_DefaultWidth : 8,
+                        em.TryGetComponent<RoadData>(prefab, out var rd) && (rd.m_Flags & Game.Prefabs.RoadFlags.UseHighwayRules) != 0 ? 1 : 0);
                 w.Write((int)b.a.x); w.Write((int)b.a.z); w.Write((int)b.b.x); w.Write((int)b.b.z);
                 w.Write((int)b.c.x); w.Write((int)b.c.z); w.Write((int)b.d.x); w.Write((int)b.d.z);
-                w.Write((int)width); w.Write(highway ? 1 : 0);
+                w.Write(road.width); w.Write(road.highway);
             }
             w.ArrayEnd();
         }
@@ -524,6 +617,7 @@ namespace RealisticEMS
         private void WriteGround(IJsonWriter w)
         {
             if (!m_Map3dOpen) { w.Write(""); return; }
+            if (m_Ground != null && UnityEngine.Time.unscaledTime - m_GroundAt < 30f) { w.Write(m_Ground); return; }
             var cells = new char[GroundN * GroundN];
             for (int i = 0; i < cells.Length; i++) cells[i] = '0';
             int Cell(float x, float z) { int cx = (int)((x + 7168f) / GroundCell), cz = (int)((z + 7168f) / GroundCell); return cx < 0 || cz < 0 || cx >= GroundN || cz >= GroundN ? -1 : cz * GroundN + cx; }
@@ -549,7 +643,8 @@ namespace RealisticEMS
                     var pos = new float3(-7168f + (cx + 0.5f) * GroundCell, 0, -7168f + (cz + 0.5f) * GroundCell);
                     if (WaterUtils.SampleDepth(ref water, pos) > 0.5f) cells[cz * GroundN + cx] = '1';
                 }
-            w.Write(new string(cells));
+            m_GroundAt = UnityEngine.Time.unscaledTime;
+            w.Write(m_Ground = new string(cells));
         }
 
         private void Pos(IJsonWriter w, Entity e)
@@ -600,9 +695,7 @@ namespace RealisticEMS
             var depots = new List<Entity>();
             foreach (var h in hosp)
             {
-                var prefab = em.GetComponentData<PrefabRef>(h).m_Prefab;
-                // ponytail: base prefab capacity only; building upgrades (extra wings) are not added.
-                int beds = em.HasComponent<HospitalData>(prefab) ? em.GetComponentData<HospitalData>(prefab).m_PatientCapacity : 0;
+                int beds = StationFleetSystem.BedSlots(em, h); // incl. upgrades (extra wings): the base prefab alone showed small clinics at 2000%
                 if (!em.HasBuffer<Patient>(h)) { if (em.HasBuffer<OwnedVehicle>(h)) depots.Add(h); continue; }
                 hospitals.Add((h, em.GetBuffer<Patient>(h, true).Length, beds, HospitalSelectionSystem.CanAcceptPatients(em.GetComponentData<Hospital>(h))));
             }
@@ -780,7 +873,8 @@ namespace RealisticEMS
         {
             base.OnGamePreload(purpose, mode);
             m_Ems.Clear(); m_Dispatch.Clear(); m_CallInfo.Clear(); m_CallYear = -1; m_CallCounter = 0; Ampds.Forced.Clear();
-            ClearPolice();
+            m_Ground = null;
+            ClearPolice(); ClearFire();
         }
 
         /// <summary>Counts each new RTW dispatch and measures the game time until it stands on scene.</summary>
@@ -789,9 +883,11 @@ namespace RealisticEMS
             var em = EntityManager;
             using var amb = m_Ambulances.ToEntityArray(Allocator.Temp);
             var seen = new HashSet<Entity>();
+            var live = new HashSet<Entity>(m_Responders.Patients); // finished calls drop their number
             foreach (var e in amb)
             {
                 var a = em.GetComponentData<Ambulance>(e);
+                if (a.m_TargetPatient != Entity.Null) live.Add(a.m_TargetPatient); // also during the transport: vanilla drops Dispatched at pickup
                 if (a.m_TargetPatient == Entity.Null || (a.m_State & AmbulanceFlags.Dispatched) == 0 || NefDispatchSystem.IsNef(em, e)) continue;
                 seen.Add(e);
                 if (!m_Dispatch.TryGetValue(e, out var d) || d.patient != a.m_TargetPatient)
@@ -799,6 +895,11 @@ namespace RealisticEMS
                     d = (a.m_TargetPatient, now, false);
                     m_Ems.NewCall();
                     CallInfo(a.m_TargetPatient);
+                }
+                if (Mod.Setting.KeepCallHistory)
+                {
+                    var ci = CallInfo(a.m_TargetPatient); bool coded = m_Units.TryGetCode(e, out var lc) && lc != null;
+                    LogLive(a.m_TargetPatient, 'R', ci.no, ci.addr, coded ? lc.ToString() : "", coded ? lc.Level.ToString()[0].ToString() : "", coded ? lc.Reason : "", m_Units.TryGetCallsign(e, out var cs) ? cs : $"#{e.Index}");
                 }
                 // UnitNamingSystem assigns the code a few frames after the dispatch.
                 if (!d.counted && m_Units.TryGetCode(e, out var code) && code != null)
@@ -814,10 +915,10 @@ namespace RealisticEMS
                 m_Dispatch[e] = d;
             }
             foreach (var gone in m_Dispatch.Keys.Where(e => !seen.Contains(e)).ToList()) m_Dispatch.Remove(gone);
-            var live = new HashSet<Entity>(m_Dispatch.Values.Select(d => d.patient)); // finished calls drop their number
             foreach (var p in NefDispatchSystem.NefByPatient.Keys) live.Add(p);
             foreach (var p in HelicopterSystem.HeliByPatient.Keys) live.Add(p);
-            foreach (var gone in m_CallInfo.Keys.Where(p => !live.Contains(p)).ToList()) m_CallInfo.Remove(gone);
+            foreach (var gone in m_CallInfo.Keys.Where(p => !live.Contains(p)).ToList()) { LogClosed(gone, 'R'); m_CallInfo.Remove(gone); }
+            if (!Mod.Setting.KeepCallHistory && (m_CallLog.Count > 0 || m_LiveCalls.Count > 0)) ClearCallLog();
         }
 
         private void Sample()

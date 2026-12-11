@@ -14,15 +14,15 @@ namespace RealisticEMS
     [SettingsUIKeyboardAction(RotateSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ForgetSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUITabOrder(Dispatch, Scene, Driving, General, Logs)]
-    [SettingsUIGroupOrder(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
-    [SettingsUIShowGroupName(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, Beta, About, Sharing, Logging)]
+    [SettingsUIGroupOrder(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, About, Sharing, Logging)]
+    [SettingsUIShowGroupName(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, About, Sharing, Logging)]
     public class Setting : ModSetting
     {
         public const string Dispatch = "Dispatch", Scene = "Scene", Driving = "Driving", General = "General";
         public const string Hospitals = "Hospitals", Depots = "Depots", Calls = "Calls", Volunteer = "Volunteer", Police = "Police";
         public const string Care = "Care", Doctor = "Doctor", Parking = "Parking";
         public const string WayAhead = "WayAhead", Lanes = "Lanes", Corridor = "Corridor", Siren = "Siren";
-        public const string About = "About", Beta = "Beta";
+        public const string About = "About";
         /// <summary>Tab id is "&lt;page id&gt;.Logs" = "RealisticEMS.RealisticEMS.Setting.Logs"; crash.tsx selects it by that id.</summary>
         public const string Logs = "Logs", Sharing = "Sharing", Logging = "Logging";
 
@@ -71,6 +71,10 @@ namespace RealisticEMS
         /// <summary>How many sick/injured calls happen compared to vanilla (CallVolumeSystem).</summary>
         [SettingsUISection(Dispatch, Calls)]
         public CallVolume CallVolume { get; set; }
+
+        /// <summary>Calls follow the clock: per AMPDS protocol, weekday/weekend and hour (CallCurves, CallVolumeSystem).</summary>
+        [SettingsUISection(Dispatch, Calls)]
+        public bool TimeOfDayCalls { get; set; }
 
         /// <summary>Burning buildings get an alarm level: more engines and police by building type and street (FireAlarmSystem).</summary>
         [SettingsUISection(Dispatch, Calls)]
@@ -154,6 +158,27 @@ namespace RealisticEMS
         [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
         [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
         public bool CrimeTypes { get; set; }
+
+        /// <summary>Manhunt for escaped criminals (ManhuntSystem): chance in percent that the search finds them.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 0, max = 100, step = 5)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public int ManhuntCatchPercent { get; set; }
+
+        /// <summary>Average search time in game minutes before a found criminal is arrested at their location.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 10, max = 120, step = 5)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public int ManhuntMinutes { get; set; }
+
+        /// <summary>Cars sent to the scene when the search finds the criminal.</summary>
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUISlider(min = 1, max = 6, step = 1)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(PoliceDispatch), true)]
+        public int ManhuntCars { get; set; }
 
         /// <summary>Police personnel costs, charged every game hour: base upkeep per station plus a cost per officer (both per game day).</summary>
         [SettingsUISection(Dispatch, Police)]
@@ -279,6 +304,10 @@ namespace RealisticEMS
         [SettingsUISection(Driving, Corridor)]
         public bool OncomingOvertake { get; set; }
 
+        /// <summary>Pass a queue on the dedicated tram track beside the lane; trams stop (Driving/TramTrack.cs).</summary>
+        [SettingsUISection(Driving, Corridor)]
+        public bool TramTrackOvertake { get; set; }
+
         /// <summary>Cars stopped for an emergency vehicle pull into a free parking space beside them (Driving/ParkAside.cs).</summary>
         [SettingsUISection(Driving, Corridor)]
         public bool CarsPullIntoParking { get; set; }
@@ -301,6 +330,14 @@ namespace RealisticEMS
         [SettingsUIHidden]
         public bool IntroSeen { get; set; }
 
+        /// <summary>Set when the tutorial (UI/src/mods/tour.tsx) was finished or skipped; restart clears it. Not localStorage: the game does not keep that.</summary>
+        [SettingsUIHidden]
+        public bool TourDone { get; set; }
+
+        /// <summary>Panel look and layout (dark mode, theme, home layout, map filters) as one JSON object, written by UI/src/mods/store.ts.</summary>
+        [SettingsUIHidden]
+        public string UiStore { get; set; } = "{}";
+
         /// <summary>Ambulances/helicopters based at map-edge outside connections may respond (OutsideEmsSystem). Default = vanilla.</summary>
         [SettingsUIHidden]
         public bool OutsideEms { get; set; }
@@ -315,17 +352,6 @@ namespace RealisticEMS
 
         // ---- General ----
 
-        /// <summary>Experimental Apple-Maps-style 3D map ("3D Beta" chip). Off = zero cost; the classic map is untouched.</summary>
-        // Disabled for now: opening it crashes large cities natively (cohtml). Restore "{ get; set; }" and drop SettingsUIHidden to re-enable.
-        [SettingsUIHidden]
-        public bool EnableMap3dPro { get => false; set { } }
-
-        /// <summary>0 = Auto (driven by the frame-budget gate), 1 low, 2 medium, 3 high.</summary>
-        [SettingsUIHidden]
-        [SettingsUISection(General, Beta)]
-        [SettingsUISlider(min = 0, max = 3, step = 1)]
-        [SettingsUIDisableByCondition(typeof(Setting), nameof(EnableMap3dPro), true)]
-        public int Map3dQuality { get; set; }
 
         /// <summary>Read-only; shown as text in Options.</summary>
         /// <summary>Text language of the mod; Game follows the game language. Also picked on the setup screen (intro.tsx).</summary>
@@ -337,21 +363,23 @@ namespace RealisticEMS
         }
         private ModLanguage m_Language;
 
+        /// <summary>Side of the app rail in the dispatch panel (home.tsx); false = left.</summary>
+        [SettingsUISection(General, About)]
+        public bool RailRight { get; set; }
+
+        /// <summary>Keeps finished calls (last 500, saved with the city) so the dispatch search can find them (CallLog.cs).</summary>
+        [SettingsUISection(General, About)]
+        public bool KeepCallHistory { get; set; }
+
         [SettingsUISection(General, About)]
         public string Version => typeof(Setting).Assembly.GetName().Version.ToString();
 
         // ---- Errors & logs (the crash notification, crash.tsx, opens this tab) ----
 
-        /// <summary>Saved consent for SendReport; the description holds the privacy notice. Unticking revokes it.</summary>
-        // ponytail: plain bool, so a changed privacy notice won't re-ask; store a notice version here if the notice changes
-        [SettingsUISection(Logs, Sharing)]
-        public bool ReportConsent { get; set; }
-
-        /// <summary>Button: uploads the quick report to the developer (LogExport.Send). Disabled until ReportConsent is ticked.</summary>
+        /// <summary>Button: opens the bug report / Discord page (news.tsx); in the main menu it opens the invite directly.</summary>
         [SettingsUISection(Logs, Sharing)]
         [SettingsUIButton]
-        [SettingsUIDisableByCondition(typeof(Setting), nameof(ReportConsent), true)]
-        public bool SendReport { set => LogExport.Send(); }
+        public bool ReportBugs { set { if (DispatchUISystem.OpenBugReportHook != null) DispatchUISystem.OpenBugReportHook(); else UnityEngine.Application.OpenURL("https://discord.gg/w4QpAV9GT4"); } }
 
         /// <summary>Button: writes a filtered JSON report (LogExport.RunQuick).</summary>
         [SettingsUISection(Logs, Sharing)]
@@ -367,6 +395,10 @@ namespace RealisticEMS
         [SettingsUISection(Dispatch, Calls)][SettingsUIHidden] public string NameRulePolice { get; set; }
         [SettingsUISection(Dispatch, Calls)][SettingsUIHidden] public string NameRuleAmbulance { get; set; }
         [SettingsUISection(Dispatch, Calls)][SettingsUIHidden] public string NameRuleFire { get; set; }
+        /// <summary>Fire AAO table, see FireAao; empty = defaults.</summary>
+        [SettingsUIHidden] public string FireAao { get; set; }
+        /// <summary>Call time curves, see CallCurves; empty = defaults.</summary>
+        [SettingsUIHidden] public string CallCurves { get; set; }
 
         /// <summary>Button: generates a callsign for every station from its place name, replacing existing ones (UnitNamingSystem.RenameAll).</summary>
         [SettingsUISection(Dispatch, Calls)]
@@ -400,15 +432,17 @@ namespace RealisticEMS
         public override void SetDefaults()
         {
             RejectFullHospitals = true;
-            OutsideEms = true;
-            OutsideHospitals = true;
+            OutsideEms = false;
+            OutsideHospitals = false;
             AvailableOnlyAtDepot = true;
             OnlyDepotsDispatch = true;
             ShowUnitNames = true;
             NameRulePolice = NameRuleAmbulance = NameRuleFire = UnitNamingSystem.DefaultRule;
             CallMix = CallMix.Realistic;
             CallVolume = CallVolume.Balanced;
-            EnableNef = false;
+            TimeOfDayCalls = true;
+            CallCurves = "";
+            EnableNef = true;
             NefPerHospital = 2;
             NefMaxWaitMinutes = 30;
             EnableHelicopter = false;
@@ -418,6 +452,9 @@ namespace RealisticEMS
             PoliceTransporter = false;
             CrimeTypes = true;
             PoliceInjuryPermille = 5;
+            ManhuntCatchPercent = 70;
+            ManhuntMinutes = 40;
+            ManhuntCars = 3;
             PolicePersonnelCosts = true;
             PoliceStationUpkeep = 1500;
             PoliceOfficerCost = 100;
@@ -439,6 +476,7 @@ namespace RealisticEMS
             EmergencyLaneChange = true;
             EmergencyCorridor = true;
             OncomingOvertake = true;
+            TramTrackOvertake = true;
             CarsPullIntoParking = true;
             JamReroute = false; // disabled: not working yet
             JamRerouteFactor = 200;
@@ -454,9 +492,7 @@ namespace RealisticEMS
             VolunteerTurnoutMinutes = 5;
             VolunteerUpkeepPercent = 25;
             VolunteerSiren = true;
-            BedCapacityPercent = 25;
-            EnableMap3dPro = false;
-            Map3dQuality = 0;
+            BedCapacityPercent = 10;
         }
     }
 
@@ -474,7 +510,7 @@ namespace RealisticEMS
         {
             var d = new Dictionary<string, string>
             {
-                { m_Setting.GetSettingsLocaleID(), T("Realistischer Rettungsdienst", "Realistic Emergency Medical Services") },
+                { m_Setting.GetSettingsLocaleID(), T("Realistic Emergency Services", "Realistic Emergency Services") },
                 { "RealisticEMS.Lang", I18n.LangFor(m_LocaleId) }, // read by the UI (i18n.ts) to pick its language
                 { "SelectedInfoPanel.VEHICLE_STATES[OnScene]", T("Am Einsatzort", "On scene") }, // VehicleStateSection
                 { "Assets.NAME[" + DepotPrefabSystem.DepotName + "]", T("Rettungswache", "Ambulance Depot") },
@@ -506,7 +542,7 @@ namespace RealisticEMS
             Tab(Setting.Driving, "Einsatzfahrt", "Emergency driving");
             Tab(Setting.General, "Allgemein", "General");
             Tab(Setting.Logs, "Fehler & Protokoll", "Errors & logs");
-            Group(Setting.Sharing, "Protokoll an Entwickler senden", "Share logs with the developer");
+            Group(Setting.Sharing, "Fehler melden und Feedback", "Report bugs and feedback");
             Group(Setting.Logging, "Protokollierung", "Logging");
             Group(Setting.Hospitals, "Spitäler", "Hospitals");
             Group(Setting.Depots, "Rettungswachen", "Ambulance depots");
@@ -525,6 +561,15 @@ namespace RealisticEMS
             Opt(nameof(Setting.CrimeTypes), "Deliktarten", "Crime types",
                 "Tatorte werden je nach Gebäude und Uhrzeit zu Ladendiebstahl, Raub, Einbruch, häuslicher Gewalt, Körperverletzung, Diebstahl oder Sachbeschädigung, jeweils mit eigener Priorität und Dauer. Bei Gewaltdelikten wird manchmal jemand im Gebäude verletzt und der Rettungsdienst alarmiert. Einbruch und Sachbeschädigung kosten die Bewohner oder den Betrieb Geld.",
                 "Crime scenes become shoplifting, robbery, burglary, domestic violence, assault, theft or vandalism depending on the building and the time of day, each with its own priority and duration. Violent crimes sometimes hurt someone in the building, and an ambulance is called. Break-ins and vandalism cost the residents or the business money.");
+            Opt(nameof(Setting.ManhuntCatchPercent), "Fahndung: Erfolgsquote (%)", "Manhunt: success rate (%)",
+                "Entkommt ein Täter, sucht die Polizei nach ihm. Mit dieser Wahrscheinlichkeit wird er gefunden und dort festgenommen, wo er sich gerade aufhält (Gebäude); sonst bleibt er frei.",
+                "When a criminal escapes, the police search for them. With this chance they are found and arrested where they are (in a building); otherwise they stay free.");
+            Opt(nameof(Setting.ManhuntMinutes), "Fahndung: Suchdauer (Min.)", "Manhunt: search time (min)",
+                "Durchschnittliche Spielminuten, bis ein gesuchter Täter gefunden wird (zwischen der Hälfte und dem 1,5-Fachen).",
+                "Average game minutes until a wanted criminal is found (between half and one and a half times this).");
+            Opt(nameof(Setting.ManhuntCars), "Fahndung: Streifenwagen", "Manhunt: patrol cars",
+                "Anzahl Streifenwagen, die zum Fundort fahren, sobald ein gesuchter Täter gefunden wurde.",
+                "Number of patrol cars that drive to the spot once a wanted criminal is found.");
             Opt(nameof(Setting.PoliceInjuryPermille), "Verletzungsrisiko (‰)", "Injury risk (‰)",
                 "Wahrscheinlichkeit pro Streifenwagen und P0/P1-Einsatz, dass ein Beamter verletzt wird. Der Wagen fällt dann eine Schicht lang aus. 5 ‰ = 1 von 200.",
                 "Chance per car and P0/P1 call that an officer gets hurt. The car is then out for one shift. 5 ‰ = 1 in 200.");
@@ -558,22 +603,18 @@ namespace RealisticEMS
             Group(Setting.Corridor, "Rettungsgasse und Überholen", "Emergency corridor and overtaking");
             Group(Setting.Siren, "Sirene", "Siren");
             Group(Setting.About, "Info", "About");
-            Group(Setting.Beta, "Experimentell (Beta)", "Experimental (Beta)");
-            Opt(nameof(Setting.EnableMap3dPro), "3D-Karte Beta (experimentell)", "3D map beta (experimental)",
-                "Zusätzliche 3D-Karte im Apple-Maps-Stil mit eigenen Low-Poly-Modellen und Live-Fahrzeugen. Arbeitet nur, wenn die Bildrate nicht leidet (z. B. pausierte Simulation). Die normale Karte bleibt unverändert.",
-                "Extra Apple-Maps-style 3D map with generated low-poly models and live vehicles. Only works when it does not cost framerate (e.g. paused simulation). The normal map stays unchanged.");
-            Opt(nameof(Setting.Map3dQuality), "3D-Karte Beta: Qualität", "3D map beta: quality",
-                "0 = Auto (nach Bildrate), 1 = niedrig, 2 = mittel, 3 = hoch.",
-                "0 = Auto (by framerate), 1 = low, 2 = medium, 3 = high.");
 
             Opt(nameof(Setting.Version), "Version", "Version", "Installierte Mod-Version.", "Installed mod version.");
             Opt(nameof(Setting.Language), "Sprache", "Language", "Sprache der Mod-Texte. \"Spiel\" folgt der Spielsprache (Deutsch, Französisch, Spanisch, sonst Englisch).",
-                "Language of the mod texts. \"Game\" follows the game language (German, French, Spanish, otherwise English).");
+                "Language of the mod texts. \"Game\" follows the game language (German, French, Spanish, Russian, otherwise English).");
+            Opt(nameof(Setting.KeepCallHistory), "Einsatzverlauf speichern", "Keep call history", "Speichert die letzten 500 abgeschlossenen Einsätze (Rettungsdienst, Polizei, Feuerwehr), damit die Suche der Leitstelle sie findet.", "Keeps the last 500 finished calls (ambulance, police, fire) so the dispatch search can find them.");
+            Opt(nameof(Setting.RailRight), "App-Leiste rechts", "App rail on the right", "Zeigt die App-Leiste der Leitstelle rechts statt links.", "Shows the dispatch app rail on the right instead of the left.");
             d[m_Setting.GetEnumValueLocaleID(ModLanguage.Game)] = T("Spiel", "Game");
             d[m_Setting.GetEnumValueLocaleID(ModLanguage.English)] = "English";
             d[m_Setting.GetEnumValueLocaleID(ModLanguage.German)] = "Deutsch";
             d[m_Setting.GetEnumValueLocaleID(ModLanguage.French)] = "Français";
             d[m_Setting.GetEnumValueLocaleID(ModLanguage.Spanish)] = "Español";
+            d[m_Setting.GetEnumValueLocaleID(ModLanguage.Russian)] = "Русский";
             Opt(nameof(Setting.RejectFullHospitals), "Volle Spitäler ablehnen", "Reject full hospitals",
                 "RTW bringen Patienten nur in Spitäler mit freiem Bett.",
                 "Ambulances only transport to hospitals with a free bed.");
@@ -601,6 +642,9 @@ namespace RealisticEMS
             d[m_Setting.GetEnumValueLocaleID(CallVolume.Few)] = T("Wenige", "Few");
             d[m_Setting.GetEnumValueLocaleID(CallVolume.Balanced)] = T("Ausgewogen", "Balanced");
             d[m_Setting.GetEnumValueLocaleID(CallVolume.Many)] = T("Viele", "Many");
+            Opt(nameof(Setting.TimeOfDayCalls), "Einsätze nach Tageszeit", "Calls by time of day",
+                "Einsätze folgen Uhrzeit und Wochentag: mehr Verkehrsunfälle im Berufsverkehr, mehr Kranke am Morgen und Abend. Die Kurven pro Einsatzart lassen sich in der Leitstelle unter Einstellungen › Einsatzzeiten ändern. Über 100% entstehen zusätzliche Einsätze.",
+                "Calls follow the clock and the weekday: more traffic accidents in rush hour, more sick people in the morning and evening. Edit the curve of each call type in the dispatch panel under Settings › Call times. Above 100% extra calls are created.");
             Opt(nameof(Setting.BedCapacityPercent), "Bettenkapazität der Spitäler", "Hospital bed capacity",
                 "Anteil der Vanilla-Betten (Spital 500, Klinik 100). Bei 25% hat ein Spital 125 Betten und ist bei einer Welle schnell voll. Wirkt sofort.",
                 "Share of the vanilla beds (hospital 500, clinic 100). At 25% a hospital has 125 beds and fills up quickly during a wave. Applies immediately.");
@@ -664,7 +708,7 @@ namespace RealisticEMS
                 "Löscht den Platz, auf dem das ausgewählte Fahrzeug steht.", "Deletes the taught spot the selected vehicle stands on.");
             foreach (var (a, de, en) in new[] { (Setting.TeachSpotAction, "Parkplatz beibringen", "Teach parking spot"), (Setting.RotateSpotAction, "Parkplatz drehen", "Rotate parking spot"), (Setting.ForgetSpotAction, "Parkplatz vergessen", "Forget parking spot") })
                 d[m_Setting.GetBindingKeyLocaleID(a)] = T(de, en);
-            d[m_Setting.GetBindingMapLocaleID()] = T("Realistischer Rettungsdienst", "Realistic EMS");
+            d[m_Setting.GetBindingMapLocaleID()] = T("Realistic Emergency Services", "Realistic Emergency Services");
             Opt(nameof(Setting.PushBlockers), "Einsatzfahrzeug drängt Vordermann", "Emergency vehicles push vehicles ahead",
                 "Fahrzeuge vor einem Einsatzfahrzeug mit Blaulicht werden sofort weitergeschoben (Vanilla macht das erst nach 5 s). Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "Vehicles in front of an emergency vehicle with lights are pushed on immediately (vanilla waits 5 s). Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
@@ -680,9 +724,12 @@ namespace RealisticEMS
             Opt(nameof(Setting.EmergencyCorridor), "Rettungsgasse", "Emergency corridor",
                 "Autobahn (1 bis 4 Spuren): Sobald der Verkehr stockt, bilden die Autos die Rettungsgasse, auch ohne Einsatzfahrzeug. Alle anderen Straßen: sobald der Verkehr stockt und ein Einsatzfahrzeug auf der Route kommt, nach denselben Regeln. Bei einer Spur je Richtung fahren beide Richtungen an ihren rechten Rand, das Einsatzfahrzeug fährt auf der Mittellinie, und der Gegenverkehr hält, während es vorbeifährt. Für die Feuerwehr fahren auf diesen Straßen alle Spuren beider Richtungen an den rechten Rand, und sie fährt über die Mittellinie. Jede Spur rückt als Ganzes zur Seite, Lkw und Anhänger inklusive, damit die Reihen gerade bleiben: die linke Spur nach links, alle anderen nach rechts, auf der Autobahn bis auf den Pannenstreifen. Bei nur einer Spur fahren alle nach rechts. Die Autos lenken noch im Rollen hinüber, stehende gleiten sanft. Die Gasse ist breit genug für die Feuerwehr. Vor Ausfahrten und an Auffahrten bleibt der Pannenstreifen frei und niemand hält an, damit die Rampen frei bleiben. Das Einsatzfahrzeug fährt mit etwa 50 km/h durch die Gasse (etwa 30 km/h, solange sie sich noch bildet) ohne die Spur zu wechseln, bis zum Ende der Gasse, und biegt von dort in jede Richtung ab, während der übrige Verkehr der Kreuzung wartet. Mehrere Einsatzfahrzeuge hintereinander fahren gemeinsam durch: Die Autos warten, bis das letzte vorbei ist. Kreisverkehre bleiben Vanilla. Danach lenken die Autos sanft zurück und fahren weiter. Sehr schmale Straßen (Spuren unter 2,7 m): Die Autos davor fahren an den rechten Rand und halten, der Gegenverkehr ebenso, und es überholt über die Mittellinie. Ist die Straße dafür zu eng, biegt die Kolonne an der nächsten Kreuzung anders ab. Im Linksverkehr gespiegelt. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "Highways (1 to 4 lanes): as soon as traffic slows down, cars form the corridor, even with no emergency vehicle around. All other roads: as soon as traffic slows and an emergency vehicle is coming along the route, by the same rules. With one lane each way both directions pull to their right edge, the emergency vehicle drives on the centre line, and oncoming traffic stops while it passes. For fire engines on these roads all lanes of both directions pull to the right edge and the fire engine drives over the centre line. Every lane moves aside as a whole, trucks and trailers included, so the rows stay straight: the left lane moves left, all others move right, on highways onto the shoulders. With a single lane everyone moves right. Cars steer over while still rolling, standing ones glide smoothly. The corridor is wide enough for fire engines. Near exits and entries the shoulder stays clear and nobody stops, so the ramps stay free. The emergency vehicle drives through at about 50 km/h (about 30 km/h while the corridor is still forming) without changing lanes, to the end of the corridor, and turns from there in any direction while the other junction traffic waits. Several emergency vehicles in a row pass together: cars wait until the last one has passed. Roundabouts stay vanilla. Afterwards cars steer back smoothly and drive on. Very narrow roads (lanes under 2.7 m): cars ahead pull to the right edge and stop, oncoming traffic too, and it passes over the centre line. If the road is too narrow, the queue turns off at the next junction instead. Mirrored in left-hand traffic. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
-            Opt(nameof(Setting.OncomingOvertake), "Auf der Gegenfahrbahn überholen", "Overtake on the oncoming lane",
+            Opt(nameof(Setting.OncomingOvertake),"Auf der Gegenfahrbahn überholen", "Overtake on the oncoming lane",
                 "Auf Straßen mit einer Spur pro Richtung weichen Lkw, Busse und Wohnmobile nicht aus. Steht so ein Fahrzeug in der Kolonne, wird die Gegenfahrbahn gesperrt: Autos, die in sie einfahren wollen, warten an der Kreuzung (ohne Umleitung). Ist sie leer, überholt das Einsatzfahrzeug die ganze Kolonne darauf. Danach fahren alle weiter. Fährt langsamer Verkehr davor und ist die Gegenfahrbahn frei, überholt es ebenso. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "On roads with one lane per direction, trucks, buses and campers do not move aside. If such a vehicle is in the queue, the oncoming lane is closed: cars about to enter it wait at the junction (no rerouting). Once it is empty, the emergency vehicle overtakes the whole queue on it. Afterwards everyone drives on. Slower traffic moving ahead is overtaken the same way when the oncoming lane is free. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
+            Opt(nameof(Setting.TramTrackOvertake), "Auf Tramgleisen fahren", "Drive on tram tracks",
+                "Auf Straßen mit eigenem Tramgleis neben der Spur überholen Einsatzfahrzeuge langsamen Verkehr darauf, nur in ihrer eigenen Richtung. Trams hinter ihnen halten mit Warnblinker an. Steht eine Tram davor und ist die Spur daneben frei, hält auch sie und das Einsatzfahrzeug fährt um sie herum. Sonst fährt die Tram weiter und das Fahrzeug folgt ihr. Liegt im selben Straßenabschnitt eine Tramhaltestelle voraus, bleiben sie vom Gleis weg. Gleise, die sich eine Spur mit Autos teilen, sind nicht betroffen. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
+                "On roads with a separate tram track beside the lane, emergency vehicles pass slow traffic on it, in their own direction only. Trams behind them stop with hazard lights on. If a tram is ahead and the lane beside it is free, it stops too and the emergency vehicle swerves around it. Otherwise the tram drives on and the vehicle follows. With a tram stop ahead on the same road segment they stay off the track. Tracks that share a lane with cars are not affected. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
             Opt(nameof(Setting.CarsPullIntoParking), "Autos weichen in Parkplätze aus", "Cars pull into parking spaces",
                 "Autos, die für ein Einsatzfahrzeug mit Blaulicht anhalten, fahren in einen freien Parkplatz neben sich, wenn es dort einen gibt, und fahren danach weiter. Auch im fließenden Verkehr: Autos bis ~60 m vor dem Einsatzfahrzeug mit freiem Parkplatz halten dort an, alle anderen fahren weiter. Bei Schräg- und Querparkplätzen stellen sie sich längs in den straßenseitigen Teil. Bushaltestellen und Bäume bleiben frei. Ohne freien Parkplatz bleibt es beim Ausweichen an den Rand. Lkw, Busse und Anhänger bleiben auf der Spur.",
                 "Cars that stop for an emergency vehicle with lights pull into a free parking space beside them, if there is one, and drive on afterwards. In moving traffic too: cars up to ~60 m ahead of the emergency vehicle that have a free space stop there, all others drive on. In angled and perpendicular parking they stand lengthwise in the road-side part. Bus stops and trees are kept clear. Without a free space they just move to the kerb as before. Trucks, buses and trailers stay in their lane.");
@@ -712,26 +759,9 @@ namespace RealisticEMS
             Opt(nameof(Setting.ExportQuickReport), "Kurzbericht exportieren", "Export quick report",
                 "Schreibt eine kleine JSON-Datei nach Logs/: nur Warnungen und Fehler, gleiche Meldungen zusammengefasst (Anzahl, erstes/letztes Auftreten, Beispiele), dazu die letzten 20 Zeilen und die Anzahl der anderen Code-Mods und Mods, die in den Fehlern auftauchen (Name, Version, Ladestatus).",
                 "Writes a small JSON file to Logs/: only warnings and errors, repeated messages grouped (count, first/last time, samples), plus the last 20 lines and the number of other code mods and the mods that show up in the errors (name, version, load state).");
-            Opt(nameof(Setting.SendReport), "Bericht an Entwickler senden", "Send report to developer",
-                "Lädt den Kurzbericht über ein Google-Formular hoch. Ordnerpfade werden vorher entfernt. Das Ergebnis steht im Protokoll.",
-                "Uploads the quick report through a Google Form. Folder paths are removed first. The result is written to the log.");
-            Opt(nameof(Setting.ReportConsent), "Ich stimme dem Senden von Berichten zu", "I agree to sending reports",
-                "Nötig für 'Bericht an Entwickler senden'. Freiwillig, jederzeit widerrufbar durch Abwählen. Gesendet wird nur beim Klick auf den Button, nur zur Fehlersuche: " +
-                "Mod-Version, Zeitpunkt (UTC), Protokoll-Stufe und -Filter, Zeilenanzahl je Stufe, Warnungen und Fehler aus RealisticEMS.log (zusammengefasst, bis zu 3 Beispiele mit Stacktrace), die letzten 20 Zeilen dieser Datei, " +
-                "und die Anzahl der anderen Code-Mods; Mods, die in den Fehlern zusammen mit dieser Mod auftauchen, nur wenn du im Dialog vor dem Senden zustimmst (Name, Version, Ladestatus, Ladefehler), sowie bis zu 3 Screenshots, die du selbst auswählst (verkleinert). " +
-                "Die Protokollzeilen können Spieldaten enthalten (Objekt-IDs, Prefab-Namen, Positionen). " +
-                "Nicht gesendet: Name, E-Mail, Steam-/Paradox-Konto, Geräte-ID, Spielstände, Einstellungen, andere Protokolle; Namen anderer Mods ohne deine Zustimmung; Ordnerpfade werden entfernt, nur Dateinamen bleiben. " +
-                "Berichte sind anonym: Sie enthalten nichts, womit sie dir oder deinem PC zugeordnet werden können, und können daher auch nicht einzeln gelöscht werden. " +
-                "Übertragung über Google Forms; Google verarbeitet dabei deine IP-Adresse (Google-Datenschutzerklärung), sie wird nicht an den Entwickler weitergegeben. " +
-                "Berichte können mit KI-Diensten (Anthropic, OpenAI, Google, auch in den USA) ausgewertet werden und werden nach spätestens 12 Monaten gelöscht.",
-                "Required for 'Send report to developer'. Voluntary, revoke any time by unticking. Data is only sent when you click the button, and only to fix bugs: " +
-                "mod version, time (UTC), log level and filter, line count per level, warnings and errors from RealisticEMS.log (grouped, up to 3 samples with stack trace), the last 20 lines of that file, " +
-                "and the number of other code mods; mods that show up in the errors together with this mod only if you agree in the dialog before sending (name, version, load state, load error), plus up to 3 screenshots you pick yourself (shrunk). " +
-                "Log lines may contain game data (object IDs, prefab names, positions). " +
-                "Not sent: name, email, Steam/Paradox account, device ID, save games, settings, other logs; names of other mods without your approval; folder paths are removed, only file names remain. " +
-                "Reports are anonymous: they contain nothing that links them to you or your PC, so they also cannot be deleted individually. " +
-                "Sent through Google Forms; Google processes your IP address (Google Privacy Policy), it is not passed on to the developer. " +
-                "Reports may be analysed with AI services (Anthropic, OpenAI, Google, including in the USA) and are deleted after 12 months at the latest.");
+            Opt(nameof(Setting.ReportBugs), "Fehler melden / Discord", "Report bugs / Discord",
+                "Öffnet die Seite zum Discord-Server: Fehler melden und Vorschläge per Ticket, Abstimmungen über neue Funktionen, erste Einblicke.",
+                "Opens the page for the Discord server: report bugs and send suggestions through a ticket, vote on new features, get sneak peeks.");
             Opt(nameof(Setting.DebugPassword), "Debug-Passwort", "Debug password",
                 "Schaltet die Debug-Seite in der Leitstelle frei.", "Unlocks the Debug page in the dispatch window.");
             Opt(nameof(Setting.DepotAmbulances), "RTW pro Wache", "Ambulances per depot",
