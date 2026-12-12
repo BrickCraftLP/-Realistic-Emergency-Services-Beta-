@@ -1,4 +1,5 @@
 import { bindValue, trigger, useValue } from "cs2/api";
+import { useState } from "react";
 import { tr, useLang } from "./i18n";
 import { M3, Switch } from "./station-section";
 import { duration } from "./patrol-section";
@@ -9,6 +10,8 @@ const state$ = bindValue<ToolState | null>("patrolTool", "state", null);
 
 export const PatrolTool = () => {
     const s = useValue(state$);
+    const [pos, setPos] = useState({ x: 0, y: 0 }); // drag offset, kept until the game restarts
+    const [mini, setMini] = useState(false);
     const lang = useLang(), t = (de: string, en: string, fr?: string, es?: string) => tr(lang, de, en, fr, es);
     if (!s || !s.active) return null;
     // Order of HotspotSystem.Kind: crime, station, firm, sensitive.
@@ -18,11 +21,24 @@ export const PatrolTool = () => {
         backgroundColor: primary ? M3.primary : "#3e4759", color: primary ? M3.onPrimary : "#d9e2f9" });
     const card: React.CSSProperties = { margin: "10rem 0", padding: "12rem 16rem", borderRadius: "16rem", backgroundColor: "#2b3040" };
     const round: React.CSSProperties = { width: "34rem", height: "34rem", borderRadius: "17rem", border: "none", backgroundColor: "#3e4759", color: "#d9e2f9", fontSize: "20rem", fontWeight: 700 };
+    // Drag by the title. window listeners: the mouse may leave the title while moving fast.
+    const grab = (e: React.MouseEvent) => {
+        const x = e.clientX - pos.x, y = e.clientY - pos.y;
+        const move = (m: MouseEvent) => setPos({ x: m.clientX - x, y: m.clientY - y });
+        const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
+    };
     return (
         <div role="dialog" aria-label={t("Streifenroute zeichnen", "Draw patrol route")}
-            style={{ position: "absolute", top: "90rem", left: "50%", transform: "translateX(-50%)", width: "460rem", padding: "20rem 20rem 16rem",
+            style={{ position: "absolute", top: "90rem", right: "20rem", transform: `translate(${pos.x}px, ${pos.y}px)`, width: "460rem", padding: "20rem 20rem 16rem",
                 borderRadius: "28rem", backgroundColor: "#1f2330", borderTop: `6rem solid ${s.color}`, color: M3.ink, pointerEvents: "auto" }}>
-            <div style={{ fontSize: "18rem", fontWeight: 700 }}>{s.phase === "draw" ? s.name : t("Neue Streifenroute", "New patrol route")}</div>
+            <div style={{ display: "flex", alignItems: "center" }}>
+                <div onMouseDown={grab} style={{ flex: 1, fontSize: "18rem", fontWeight: 700, cursor: "move" }}>{s.phase === "draw" ? s.name : t("Neue Streifenroute", "New patrol route")}</div>
+                <button aria-label={mini ? t("Ausklappen", "Expand", "Déplier", "Expandir") : t("Einklappen", "Collapse", "Replier", "Contraer")} aria-expanded={!mini}
+                    onClick={() => setMini(!mini)} style={round}>{mini ? "+" : "−"}</button>
+            </div>
+            {!mini && <>
             {s.station !== "" && <div style={{ fontSize: "13rem", color: M3.ink2 }}>{s.station}</div>}
             {s.phase === "draw" && <div style={{ fontSize: "14rem", color: M3.ink2, margin: "4rem 0 8rem" }}>
                 {t(`${s.points} Wegpunkte · ${s.stops} Kontrollpunkte · ${(s.lengthM / 1000).toFixed(1)} km · Runde ≈ ${duration(s.lapMin)}`,
@@ -90,7 +106,8 @@ export const PatrolTool = () => {
                 </div>)}
                 <div style={{ fontSize: "12rem" }}>{t("Klick: Kamera springt hin", "Click: camera jumps there")}</div>
             </div>}
-            <div style={{ display: "flex", margin: "0 -4rem" }}>
+            </>}
+            <div style={{ display: "flex", margin: mini ? "10rem -4rem 0" : "0 -4rem" }}>
                 <button style={btn(false)} disabled={s.points === 0} onClick={() => trigger("patrolTool", "undo")}>{t("Rückgängig", "Undo")}</button>
                 {s.phase === "draw" && <button style={btn(false)} onClick={() => trigger("patrolTool", "cancel")}>{t("Abbrechen", "Cancel")}</button>}
                 <button style={btn(true)} onClick={() => trigger("patrolTool", "done")}>{t("Fertig", "Done")}</button>

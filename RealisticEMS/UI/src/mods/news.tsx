@@ -17,7 +17,7 @@ type Entry = { v: string; en: Section[]; de: Section[]; fr?: Section[]; es?: Sec
 // Newest first. Keep only the latest here; older ones live on the GitHub releases page. When adding a version, also bump Mod.Version (Mod.cs).
 const LOG: Entry[] = ([
     {
-        v: "26.0.7b",
+        v: "26.0.7-1b",
         en: [
             { kind: "new", items: [
                 "Ambulance: calls follow the clock. More traffic accidents in rush hour, more sick people in the morning and evening, more assaults on weekend nights.",
@@ -37,6 +37,7 @@ const LOG: Entry[] = ([
                 "Thanks to Arthaix for the Russian translation.",
             ] },
             { kind: "fixed", items: [
+                "Police: the patrol route window now sits on the right, can be dragged by its title and collapsed, so it no longer covers the map.",
                 "Hospital capacity counts building upgrades. Small clinics no longer show 2000 %.",
                 "Call numbers stay on the patient during transport and disappear when the call ends.",
                 "Tutorial, dark mode, theme and home layout are kept after a restart.",
@@ -64,6 +65,7 @@ const LOG: Entry[] = ([
                 "Danke an Arthaix für die russische Übersetzung.",
             ] },
             { kind: "fixed", items: [
+                "Polizei: Das Fenster für Streifenrouten steht jetzt rechts, lässt sich am Titel verschieben und einklappen und verdeckt die Karte nicht mehr.",
                 "Krankenhausbetten zählen Ausbauten mit. Kleine Kliniken zeigen keine 2000 % mehr.",
                 "Einsatznummern bleiben während des Transports beim Patienten und verschwinden, wenn der Einsatz endet.",
                 "Tour, Dunkelmodus, Farbschema und Startbildschirm bleiben nach einem Neustart erhalten.",
@@ -91,6 +93,7 @@ const LOG: Entry[] = ([
                 "Merci à Arthaix pour la traduction russe.",
             ] },
             { kind: "fixed", items: [
+                "Police : la fenêtre des itinéraires de patrouille est à droite, se déplace par son titre et se replie, sans masquer la carte.",
                 "La capacité des hôpitaux compte les extensions. Les petites cliniques n'affichent plus 2000 %.",
                 "Les numéros d'appel restent sur le patient pendant le transport et disparaissent à la fin de l'appel.",
                 "Visite, mode sombre, thème et écran d'accueil sont conservés après un redémarrage.",
@@ -118,6 +121,7 @@ const LOG: Entry[] = ([
                 "Gracias a Arthaix por la traducción al ruso.",
             ] },
             { kind: "fixed", items: [
+                "Policía: la ventana de rutas de patrulla está a la derecha, se arrastra por el título y se contrae, sin tapar el mapa.",
                 "La capacidad de los hospitales cuenta las ampliaciones. Las clínicas pequeñas ya no muestran 2000 %.",
                 "Los números de aviso siguen en el paciente durante el traslado y desaparecen al terminar el aviso.",
                 "El recorrido, el modo oscuro, el tema y la pantalla de inicio se conservan tras reiniciar.",

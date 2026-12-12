@@ -62,9 +62,13 @@ AI disclosure: the layout, icons and logo lettering of the preview images were d
 	<Tag Value="UIHealthcare" />
 	<Tag Value="UIPolice" />
 	<ForumLink Value="" />
-	<ModVersion Value="26.0.7b" />
+	<ModVersion Value="26.0.7-1b" />
 	<GameVersion Value="1.*" />
 	<ChangeLog>
+26.0.7-1b
+Fixed
+- Police: the patrol route window now sits on the right, can be dragged by its title and collapsed, so it no longer covers the map.
+
 26.0.7b
 New
 - Ambulance: calls follow the clock. More traffic accidents in rush hour, more sick people in the morning and evening, more assaults on weekend nights.
