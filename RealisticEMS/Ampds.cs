@@ -185,8 +185,23 @@ namespace RealisticEMS
             return candidates[rnd.Next(candidates.Count)];
         }
 
-        /// <summary>Cardiac arrest survival when the first ambulance arrives: -10 %/min, -5 %/min with bystander CPR.</summary>
-        public static float ArrestSurvival(float minutes, bool cpr) => Math.Max(0f, Math.Min(1f, 1f - minutes * (cpr ? 0.05f : 0.10f)));
+        /// <summary>Cardiac arrest survival when the first ambulance arrives: -10 %/min, -5 %/min with CPR, which a bystander
+        /// starts at once and a Firstresponder App volunteer at helperAt.</summary>
+        public static float ArrestSurvival(float minutes, bool cpr, float helperAt = float.PositiveInfinity)
+        {
+            float without = cpr ? 0f : Math.Min(minutes, helperAt);
+            return Math.Max(0f, Math.Min(1f, 1f - without * 0.10f - (minutes - without) * 0.05f));
+        }
+
+        /// <summary>What the crew finds, which may differ from the dispatched level (mostly over-triage, as in real EMS):
+        /// 8 % two lower, 22 % one lower, 50 % as dispatched, 15 % one higher, 5 % two higher. roll is 0..1.</summary>
+        public static AmpdsLevel FoundLevel(AmpdsLevel dispatched, float roll) => (AmpdsLevel)Math.Max((int)AmpdsLevel.Omega,
+            Math.Min((int)AmpdsLevel.Echo, (int)dispatched + (roll < 0.08f ? -2 : roll < 0.30f ? -1 : roll < 0.80f ? 0 : roll < 0.95f ? 1 : 2)));
+
+        public const float MaxCareFactor = 1.7f;
+
+        /// <summary>Treatment time relative to the on-scene setting, by the level found (Charlie = the setting).</summary>
+        public static float CareFactor(AmpdsLevel found) => new[] { 0.4f, 0.5f, 0.7f, 1f, 1.3f, MaxCareFactor }[(int)found];
 
         /// <summary>Response time target: 15 min in town, 20 min rural.</summary>
         public static float TargetMinutes(bool urban) => urban ? 15f : 20f;
@@ -234,6 +249,7 @@ namespace RealisticEMS
             var arrest = Pick(HealthProblemFlags.Dead, CallCause.None, CitizenAge.Adult, false, 0, 1);
             Expect(arrest != null && arrest.Protocol == 9 && arrest.Level >= AmpdsLevel.Delta, "dead -> 09 D/E");
             Expect(Math.Abs(ArrestSurvival(5, false) - 0.5f) < 1e-4f && Math.Abs(ArrestSurvival(5, true) - 0.75f) < 1e-4f && ArrestSurvival(15, false) == 0f, "arrest survival per minute");
+            Expect(Math.Abs(ArrestSurvival(8, false, 4) - 0.4f) < 1e-4f && Math.Abs(ArrestSurvival(8, false) - 0.2f) < 1e-4f && Math.Abs(ArrestSurvival(3, false, 4) - 0.7f) < 1e-4f, "firstresponder CPR");
             var living = Enumerable.Range(0, 400).Select(i => Pick(HealthProblemFlags.Sick, CallCause.None, CitizenAge.Adult, false, 5, i)).Where(x => x?.Protocol == 9).ToList();
             Expect(living.Count > 0 && living.All(x => x.Level >= AmpdsLevel.Delta), "living arrest -> 09 D/E");
             var crash = Pick(HealthProblemFlags.Injured, CallCause.TrafficAccident, CitizenAge.Adult, false, 80, 7);
@@ -241,6 +257,8 @@ namespace RealisticEMS
             int Deltas(CallMix m) => Enumerable.Range(0, 1000).Count(s => Pick(HealthProblemFlags.Sick, CallCause.None, CitizenAge.Adult, false, 30, s, m)?.Level >= AmpdsLevel.Delta);
             int balanced = Deltas(CallMix.Balanced);
             Expect(Deltas(CallMix.Realistic) < balanced && balanced < Deltas(CallMix.Dramatic), "call mix presets order D/E share");
+            Expect(FoundLevel(AmpdsLevel.Charlie, 0.5f) == AmpdsLevel.Charlie && FoundLevel(AmpdsLevel.Omega, 0f) == AmpdsLevel.Omega
+                && FoundLevel(AmpdsLevel.Echo, 0.99f) == AmpdsLevel.Echo && CareFactor(AmpdsLevel.Charlie) == 1f, "on-scene severity");
             CallCurves.SelfCheck(Expect);
         }
     }

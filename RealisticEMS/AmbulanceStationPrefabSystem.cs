@@ -106,7 +106,12 @@ namespace RealisticEMS
             up.GetComponent<ServiceUpgrade>().m_Buildings = new[] { station };
             if (service != null && up.TryGet(out ServiceObject uso)) uso.m_Service = service;
             var h = up.AddComponent<Hospital>();
+            // Vanilla defaults are 10 beds that treat patients: that would turn the station into a hospital.
+            h.m_PatientCapacity = 0;
             h.m_AmbulanceCapacity = 3;
+            h.m_TreatmentBonus = 0;
+            h.m_TreatDiseases = false;
+            h.m_TreatInjuries = false;
             Log.Info($"AddPrefab({UpgradeName}) = {m_PrefabSystem.AddPrefab(up)}, cloned from {garage.name}");
         }
 

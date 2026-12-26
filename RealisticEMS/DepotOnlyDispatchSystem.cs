@@ -21,9 +21,12 @@ namespace RealisticEMS
         private EntityQuery m_DepotQuery;
         private EntityQuery m_ParkedQuery;
 
+        private Game.Simulation.SimulationSystem m_Simulation;
+
         protected override void OnCreate()
         {
             base.OnCreate();
+            m_Simulation = World.GetOrCreateSystemManaged<Game.Simulation.SimulationSystem>();
             m_HospitalQuery = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_DepotQuery = GetEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<OwnedVehicle>(), ComponentType.Exclude<Patient>(), ComponentType.Exclude<Game.Objects.OutsideConnection>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_ParkedQuery = GetEntityQuery(ComponentType.ReadWrite<Ambulance>(), ComponentType.ReadOnly<ParkedCar>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
@@ -34,10 +37,11 @@ namespace RealisticEMS
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
+            if (!HospitalSelectionSystem.AroundStationTick(m_Simulation.frameIndex)) return;
             if (!Mod.Setting.OnlyDepotsDispatch || m_DepotQuery.IsEmpty) return;
             // Per road area (RoadReachSystem): a hospital stops sending only if a depot can reach its area by road.
             // A hospital on an island without a depot keeps its ambulances.
-            // Built on first use: this runs every frame, and mostly nothing has to change.
+            // Built on first use: this runs often, and mostly nothing has to change.
             RoadReachSystem reach = null;
             HashSet<Entity> depotAreas = null;
             bool Covered(Entity building)

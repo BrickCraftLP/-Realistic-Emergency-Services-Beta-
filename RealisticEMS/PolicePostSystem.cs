@@ -193,7 +193,7 @@ namespace RealisticEMS
         private PrefabSystem m_PrefabSystem;
         private EntityQuery m_Hidden, m_Posts;
         private readonly List<(Entity building, PrefabBase prefab, bool toPost)> m_Swaps = new List<(Entity, PrefabBase, bool)>();
-        private readonly List<Entity> m_Definitions = new List<Entity>(); // deleted next frame, see DepotPlanSystem
+        private readonly List<Entity> m_Definitions = new List<Entity>(); // deleted next frame
         public static string Status = "";
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => 16;

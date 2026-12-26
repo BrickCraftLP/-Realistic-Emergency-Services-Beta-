@@ -3,7 +3,9 @@ import { useSyncExternalStore } from "react";
 export const store: Record<string, any> = {};
 const subs = new Set<() => void>();
 export const set = (k: string, v: any) => { store[k] = v; subs.forEach(f => f()); };
-export const bindValue = <T,>(_g: string, name: string, def: T) => ({ name, def });
+export const bindValue = <T,>(_g: string, name: string, def: T) => ({ name, def,
+    get value(): T { return name in store ? store[name] : def; },
+    subscribe(f: (v: T) => void) { const w = () => f(this.value); subs.add(w); return { dispose: () => subs.delete(w) }; } });
 export const useValue = (b: any) => useSyncExternalStore(f => (subs.add(f), () => subs.delete(f)), () => (b.name in store ? store[b.name] : b.def));
 export const trigger = (_g: string, name: string, ...a: any[]) => {
     console.log("trigger", name, ...a);

@@ -49,7 +49,7 @@ namespace RealisticEMS
             public Kind Kind; public Phase Phase;
             public Entity Base, Site, Patient, Location, Police, Rtw, Clinic, Dest;
             public bool DoctorOut, DoctorBack, Carry;
-            public bool Standby, OnRoad; public float3 LandAt; // Standby: backup next to the NEF, no doctor of its own. OnRoad: lands at LandAt on a closed road
+            public bool Standby; // backup next to the NEF, no doctor of its own
             public uint Since, OnSiteSince;
         }
 
@@ -151,7 +151,7 @@ namespace RealisticEMS
             uint now = m_Sim.frameIndex;
             if (m_Restore) { m_Restore = false; RedirectOrphanedHandovers(); }
             if (now % 16 == 0) RecallVanillaHelis();
-            if (!Mod.Setting.EnableHelicopter) { HeliByPatient.Clear(); ShuttleByPatient.Clear(); return; }
+            if (!Mod.Setting.EnableHelicopter) { if (now % 16 == 0) WindDown(now); return; }
             StartNoRouteHandovers();
             HoldArrivingHandovers(); // every frame
             if (now % 16 != 0) return;
@@ -161,6 +161,34 @@ namespace RealisticEMS
             CleanupHandedOver();
             if (now % 256 == 0) m_Decided.RemoveWhere(p => !EntityManager.HasComponent<HealthProblem>(p)); // cured: the next emergency is a new case
             if (now % 256 == 0) ClinicTransfers(now);
+            RefreshCallUnits();
+        }
+
+        /// <summary>
+        /// Option switched off mid-mission: abort the missions and keep flying until the last helicopter is home.
+        /// A patient already on board is still flown to the hospital.
+        /// </summary>
+        private void WindDown(uint now)
+        {
+            var em = EntityManager;
+            m_NoRoute.Clear();
+            foreach (var heli in new List<Entity>(m_Missions.Keys))
+            {
+                var m = m_Missions[heli];
+                if (m.Phase == Phase.OnSite && m.Kind == Kind.Scene && em.Exists(heli) && !em.HasComponent<Deleted>(heli)
+                    && em.GetComponentData<Ambulance>(heli).m_TargetPatient != Entity.Null)
+                {
+                    DismissShuttle(m);
+                    Fly(heli, m, m.Dest);
+                }
+                else if (m.Phase == Phase.FlyIn || m.Phase == Phase.OnSite)
+                {
+                    HeliPatients.Remove(m.Patient); // free for a ground doctor at once, not only when the heli is home
+                    SendHome(heli, m, "helicopter switched off");
+                }
+                if (m_Missions.ContainsKey(heli)) UpdateMission(heli, m, now);
+            }
+            CleanupHandedOver();
             RefreshCallUnits();
         }
 
@@ -180,7 +208,7 @@ namespace RealisticEMS
             var prefab = em.GetComponentData<PrefabRef>(hospital).m_Prefab;
             if (!em.HasComponent<HospitalData>(prefab)) return Tier.None;
             var d = em.GetComponentData<HospitalData>(prefab);
-            return TierOf(d.m_PatientCapacity, maxCapacity, d.m_TreatInjuries);
+            return TierOf(BedCapacitySystem.Vanilla(em, prefab), maxCapacity, d.m_TreatInjuries);
         }
 
         private int MaxCapacity(NativeArray<Entity> hospitals)
@@ -189,7 +217,7 @@ namespace RealisticEMS
             foreach (var h in hospitals)
             {
                 var prefab = EntityManager.GetComponentData<PrefabRef>(h).m_Prefab;
-                if (EntityManager.HasComponent<HospitalData>(prefab)) max = math.max(max, EntityManager.GetComponentData<HospitalData>(prefab).m_PatientCapacity);
+                if (EntityManager.HasComponent<HospitalData>(prefab)) max = math.max(max, BedCapacitySystem.Vanilla(EntityManager, prefab));
             }
             return max;
         }
@@ -304,8 +332,8 @@ namespace RealisticEMS
             return area != Entity.Null && area == m_Roads.AreaOf(to);
         }
 
-        /// <summary>Nearest trauma hospital with free beds (any if none has room). traumaOnly false: clinics too, trauma preferred.</summary>
-        private Entity NearestTrauma(float3 at, Entity exclude = default, bool traumaOnly = true)
+        /// <summary>Nearest trauma hospital with free beds (any if none has room); with a patient, only one whose ward plan has a ward for them. traumaOnly false: clinics too, trauma preferred.</summary>
+        private Entity NearestTrauma(float3 at, Entity exclude = default, bool traumaOnly = true, Entity patient = default, AmpdsCode code = null)
         {
             var em = EntityManager;
             using var hospitals = m_Hospitals.ToEntityArray(Allocator.Temp);
@@ -316,6 +344,7 @@ namespace RealisticEMS
                 if (h == exclude || !Mod.Setting.OutsideHospitals && HospitalSelectionSystem.IsOutside(em, h)) continue;
                 var tier = TierOf(h, max);
                 if (tier == Tier.None || traumaOnly && tier != Tier.Trauma) continue;
+                if (patient != Entity.Null && !WardSystem.Suits(em, h, code, patient)) continue;
                 float score = math.distance(at, em.GetComponentData<Transform>(h).m_Position);
                 if (!HospitalSelectionSystem.CanAcceptPatients(em.GetComponentData<Hospital>(h))) score += 100000f;
                 if (tier != Tier.Trauma) score += 50000f;
@@ -379,7 +408,7 @@ namespace RealisticEMS
         // ---------------------------------------------------------------- doctor dispatch
 
         // ponytail: fixed distances; settings if players want to tune them.
-        private const float RoadLandBack = 40f, DoctorFlightKm = 10f;
+        private const float DoctorFlightKm = 10f;
 
         private Mission MissionFor(Entity patient)
         {
@@ -387,20 +416,14 @@ namespace RealisticEMS
             return null;
         }
 
-        /// <summary>Where to land for a call: on the closed road behind a crash (site = the crashed car), else the nearest free field.</summary>
-        private bool PickSite(Entity location, out Entity site, out Entity heliBase, out bool onRoad, out float3 landAt)
+        /// <summary>Where to land for a call: the nearest free field.</summary>
+        private bool PickSite(Entity location, out Entity site, out Entity heliBase)
         {
-            site = heliBase = Entity.Null; landAt = default; onRoad = false;
+            site = heliBase = Entity.Null;
             var em = EntityManager;
             if (location == Entity.Null || !em.HasComponent<Transform>(location)) return false;
             float3 at = Pos(location);
-            var crash = HighwayCrashSystem.SceneAt(location);
-            if (crash != null && crash.Closed.Count > 0 && !SiteTaken(location))
-            {
-                onRoad = true; site = location;
-                landAt = crash.At - math.normalizesafe(crash.Dir) * RoadLandBack; // upstream: traffic is stopped there
-            }
-            else site = NearestFreeSite(at);
+            site = NearestFreeSite(at);
             if (site == Entity.Null) return false;
             heliBase = NearestHeliBase(at);
             return heliBase != Entity.Null;
@@ -410,11 +433,11 @@ namespace RealisticEMS
         public bool TryDispatchStandby(Entity patient, Entity location, AmpdsCode code)
         {
             if (!Mod.Setting.EnableHelicopter || !Mod.Setting.EnableNef || code == null || code.Level < AmpdsLevel.Delta || MissionFor(patient) != null) return false;
-            if (!PickSite(location, out var site, out var heliBase, out var onRoad, out var landAt)) return false;
+            if (!PickSite(location, out var site, out var heliBase)) return false;
             var heli = Spawn(heliBase, site);
             if (heli == Entity.Null) return false;
-            m_Missions[heli] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Since = m_Sim.frameIndex, Standby = true, OnRoad = onRoad, LandAt = landAt };
-            Log.Debug($"heli={heli.Index} backup with doctor car base={heliBase.Index} site={site.Index}{(onRoad ? " (closed road)" : "")} patient={patient.Index} code={code}");
+            m_Missions[heli] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Since = m_Sim.frameIndex, Standby = true };
+            Log.Debug($"heli={heli.Index} backup with doctor car base={heliBase.Index} site={site.Index} patient={patient.Index} code={code}");
             return true;
         }
 
@@ -428,7 +451,7 @@ namespace RealisticEMS
             if (!Mod.Setting.EnableHelicopter || !Mod.Setting.EnableNef || code == null || code.Level < AmpdsLevel.Delta) return false; // doctor off: no doctor flights
             if (HeliPatients.Contains(patient)) return true;
             if (MissionFor(patient) != null) return false; // backup heli already flying: the NEF is the doctor
-            if (!PickSite(location, out var site, out var heliBase, out var onRoad, out var landAt)) return false;
+            if (!PickSite(location, out var site, out var heliBase)) return false;
             float3 at = Pos(location);
             if (Mod.Setting.EnableNef)
             {
@@ -439,8 +462,8 @@ namespace RealisticEMS
             }
             var heliEntity = Spawn(heliBase, site);
             if (heliEntity == Entity.Null) return false;
-            var police = onRoad ? Entity.Null : m_Responders.CreatePoliceCar(Pos(site), site); // on the road the doctor walks
-            m_Missions[heliEntity] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Police = police, Since = m_Sim.frameIndex, OnRoad = onRoad, LandAt = landAt };
+            var police = m_Responders.CreatePoliceCar(Pos(site), site);
+            m_Missions[heliEntity] = new Mission { Kind = Kind.Scene, Base = heliBase, Site = site, Patient = patient, Location = location, Police = police, Since = m_Sim.frameIndex };
             HeliPatients.Add(patient);
             DoctorByPatient[patient] = Entity.Null; // requested; the crew waits for the doctor like for an NEF
             Log.Debug($"heli={heliEntity.Index} dispatched base={heliBase.Index} site={site.Index} patient={patient.Index}: {why}");
@@ -467,18 +490,9 @@ namespace RealisticEMS
             var em = EntityManager;
             var prefab = m_Responders.ThemedAmbulance(Game.Net.RoadTypes.Helicopter); // city theme (EU/NA)
             if (prefab == Entity.Null) { Log.Warn("no medical helicopter prefab unlocked"); return Entity.Null; }
-            using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
-            em.CreateEntity(em.GetComponentData<ObjectData>(prefab).m_Archetype, created);
-            var e = created[0];
-            em.SetComponentData(e, em.GetComponentData<Transform>(heliBase));
-            em.SetComponentData(e, new PrefabRef(prefab));
-            em.SetComponentData(e, new PseudoRandomSeed(ref m_Random));
-            em.AddComponentData(e, new TripSource(heliBase));
-            em.AddComponentData(e, default(Unspawned));
-            em.AddComponentData(e, new Owner(heliBase));
+            var e = VehicleOps.Spawn(em, prefab, heliBase, target, ref m_Random);
             // No patient and no ServiceDispatch: vanilla flies to the target and would turn home there; we hold it first.
             em.SetComponentData(e, new Ambulance(Entity.Null, target, AmbulanceFlags.Dispatched | AmbulanceFlags.Critical));
-            em.SetComponentData(e, new Target(target));
             return e;
         }
 
@@ -508,11 +522,11 @@ namespace RealisticEMS
             why = null;
             var hospital = em.GetComponentData<Target>(rtw).m_Target;
             float3 at = Pos(rtw);
-            dest = NearestTrauma(at);
+            dest = NearestTrauma(at, patient: a.m_TargetPatient, code: code);
             if (dest == Entity.Null || dest == hospital) return false;
             using var hospitals = m_Hospitals.ToEntityArray(Allocator.Temp);
             bool critical = code.Level >= AmpdsLevel.Delta;
-            if (critical && TierOf(hospital, MaxCapacity(hospitals)) == Tier.Clinic) { why = "critical patient, clinic has no trauma bay"; return true; }
+            if (critical && !WardSystem.ResusAt(em, hospital, code, a.m_TargetPatient) && TierOf(hospital, MaxCapacity(hospitals)) == Tier.Clinic) { why = "critical patient, clinic has no trauma bay"; return true; }
             // ponytail: PathInformation is vanilla's route to the chosen hospital (m_Duration includes congestion,
             // distance is the floor if it is unset); straight line for the flight.
             float ground = float.MaxValue;
@@ -546,7 +560,7 @@ namespace RealisticEMS
             float3 at = Pos(rtw);
             bool heliExists = false;
             foreach (var m in m_Missions.Values) heliExists |= m.Kind == Kind.Scene && m.Patient == patient && m.Phase != Phase.Home;
-            if (NearestTrauma(at) == Entity.Null || !heliExists && (NearestFreeSite(at) == Entity.Null || NearestHeliBase(at) == Entity.Null)) return false;
+            if (NearestTrauma(at, patient: patient, code: m_Units.TryGetCode(rtw, out var code) ? code : null) == Entity.Null || !heliExists && (NearestFreeSite(at) == Entity.Null || NearestHeliBase(at) == Entity.Null)) return false;
             m_NoRoute[rtw] = patient; // started in OnUpdate: no structural changes inside the caller's loop
             return true;
         }
@@ -561,7 +575,7 @@ namespace RealisticEMS
                 var rtw = kv.Key;
                 if (!em.Exists(rtw) || em.HasComponent<Deleted>(rtw)) continue;
                 var a = em.GetComponentData<Ambulance>(rtw);
-                var dest = NearestTrauma(Pos(rtw));
+                var dest = NearestTrauma(Pos(rtw), patient: em.GetComponentData<Ambulance>(rtw).m_TargetPatient, code: m_Units.TryGetCode(rtw, out var rtwCode) ? rtwCode : null);
                 if (dest == Entity.Null || !StartHandover(rtw, kv.Value, a.m_TargetLocation, dest, "no road connection to any hospital")) continue;
                 // Back to a plain transport: it was Returning|Transporting (hospital search failed).
                 a = em.GetComponentData<Ambulance>(rtw);
@@ -609,12 +623,12 @@ namespace RealisticEMS
 
         // ---------------------------------------------------------------- mission state machine
 
-        private uint Cap() => (uint)((Mod.Setting.NefMaxWaitMinutes + Mod.Setting.OnSceneMinutes + 120) * OnSceneCareSystem.FramesPerGameMinute);
+        private uint Cap() => (uint)((Mod.Setting.NefMaxWaitMinutes + Mod.Setting.OnSceneMinutes * Ampds.MaxCareFactor + 120) * OnSceneCareSystem.FramesPerGameMinute);
 
         private void UpdateMission(Entity heli, Mission m, uint now)
         {
             var em = EntityManager;
-            if (!em.Exists(heli) || em.HasComponent<Deleted>(heli)) { End(heli, m, "vehicle gone"); return; }
+            if (!em.Exists(heli) || em.HasComponent<Deleted>(heli)) { SendHome(heli, m, "vehicle gone"); return; } // also frees shuttle and handover
             if (m.Phase != Phase.Home && now - m.Since > Cap()) { SendHome(heli, m, "timeout"); return; }
             var a = em.GetComponentData<Ambulance>(heli);
 
@@ -625,7 +639,6 @@ namespace RealisticEMS
                     if (!Arrived(heli, target, out _)) break;
                     ResponderDispatchSystem.HoldVehicle(em, heli, Cap());
                     if (m.Kind == Kind.Scene) Land(heli, m);
-                    if (m.OnRoad && !m.Standby) DoctorByPatient[m.Patient] = heli; // doctor walks from the road to the patient
                     m.Phase = Phase.OnSite; m.OnSiteSince = now;
                     Log.Debug($"heli={heli.Index} landed at={target.Index}");
                     break;
@@ -764,12 +777,10 @@ namespace RealisticEMS
         private void SendHome(Entity heli, Mission m, string why)
         {
             var em = EntityManager;
-            if (m.Police != Entity.Null && em.Exists(m.Police)) { if (em.HasComponent<TripSource>(m.Police)) ResponderDispatchSystem.ReleaseVehicle(em, m.Police); SendPoliceHome(m.Police); }
-            m.Police = Entity.Null;
-            DoctorByPatient.Remove(m.Patient);
+            DismissShuttle(m);
             foreach (var kv in new List<KeyValuePair<Entity, Entity>>(m_Handover))
-                if (kv.Value == heli) { m_Handover.Remove(kv.Key); if (em.Exists(kv.Key) && em.HasComponent<TripSource>(kv.Key)) ResponderDispatchSystem.ReleaseVehicle(em, kv.Key); }
-            if (!em.Exists(heli)) { End(heli, m, why); return; }
+                if (kv.Value == heli) { m_Handover.Remove(kv.Key); RedirectToRoad(kv.Key, why); }
+            if (!em.Exists(heli) || em.HasComponent<Deleted>(heli)) { End(heli, m, why); return; }
             var a = em.GetComponentData<Ambulance>(heli);
             a.m_State = (a.m_State & ~(AmbulanceFlags.Dispatched | AmbulanceFlags.AtTarget | AmbulanceFlags.Critical | AmbulanceFlags.Transporting)) | AmbulanceFlags.Returning | AmbulanceFlags.Disabled;
             a.m_TargetPatient = Entity.Null;
@@ -781,6 +792,28 @@ namespace RealisticEMS
             Log.Debug($"heli={heli.Index} returning: {why}");
         }
 
+        private void DismissShuttle(Mission m)
+        {
+            var em = EntityManager;
+            if (m.Police != Entity.Null && em.Exists(m.Police)) { if (em.HasComponent<TripSource>(m.Police)) ResponderDispatchSystem.ReleaseVehicle(em, m.Police); SendPoliceHome(m.Police); }
+            m.Police = Entity.Null;
+            DoctorByPatient.Remove(m.Patient);
+        }
+
+        /// <summary>Handover ambulance whose flight is off: it searches a hospital by road (vanilla FindHospital, same as AmbulanceReturnSystem's retry).</summary>
+        private void RedirectToRoad(Entity v, string why)
+        {
+            var em = EntityManager;
+            if (!em.Exists(v) || em.HasComponent<Deleted>(v) || !em.HasComponent<Ambulance>(v) || !em.HasComponent<Target>(v) || !em.HasComponent<PathOwner>(v)) return;
+            if (em.HasComponent<TripSource>(v)) ResponderDispatchSystem.ReleaseVehicle(em, v); // was held at the field
+            var a = em.GetComponentData<Ambulance>(v);
+            if ((a.m_State & AmbulanceFlags.Transporting) == 0) return;
+            a.m_State = (a.m_State & ~AmbulanceFlags.Returning) | AmbulanceFlags.FindHospital;
+            em.SetComponentData(v, a);
+            Retarget(v, em.GetComponentData<Target>(v).m_Target); // keep a valid target until the hospital path arrives (see AmbulanceReturnSystem)
+            Log.Debug($"unit={m_Units.CallsignOf(v)} heli handover off ({why}), driving patient to hospital by road");
+        }
+
         private void End(Entity heli, Mission m, string why)
         {
             m_Missions.Remove(heli);
@@ -789,21 +822,7 @@ namespace RealisticEMS
             Log.Debug($"heli={heli.Index} mission ended: {why}");
         }
 
-        private void SendPoliceHome(Entity car)
-        {
-            var em = EntityManager;
-            if (!em.Exists(car) || em.HasComponent<Deleted>(car)) return;
-            // Station gone (bulldozed) or car broken: leave it to vanilla. Never Deleted on the road (native crash).
-            var owner = em.HasComponent<Owner>(car) ? em.GetComponentData<Owner>(car).m_Owner : Entity.Null;
-            if (!em.HasComponent<Game.Vehicles.PoliceCar>(car) || !em.HasComponent<Car>(car) || !em.Exists(owner) || em.HasComponent<Deleted>(owner)) return;
-            var p = em.GetComponentData<Game.Vehicles.PoliceCar>(car);
-            p.m_State |= PoliceCarFlags.Returning;
-            em.SetComponentData(car, p);
-            var c = em.GetComponentData<Car>(car);
-            c.m_Flags &= ~CarFlags.Emergency;
-            em.SetComponentData(car, c);
-            Retarget(car, owner);
-        }
+        private void SendPoliceHome(Entity car) => VehicleOps.SendPoliceHome(EntityManager, car);
 
         private void CleanupHandedOver()
         {
@@ -829,8 +848,7 @@ namespace RealisticEMS
 
         /// <summary>
         /// After a load (missions are not saved): an ambulance that was driving its patient to a landing field
-        /// still targets the park. It searches a hospital by road again instead (vanilla FindHospital, same as
-        /// AmbulanceReturnSystem's retry). Runs also with the feature off, for saves made while it was on.
+        /// still targets the park. It searches a hospital by road again instead. Runs also with the feature off, for saves made while it was on.
         /// </summary>
         private void RedirectOrphanedHandovers()
         {
@@ -842,11 +860,7 @@ namespace RealisticEMS
                 var a = em.GetComponentData<Ambulance>(v);
                 var target = em.GetComponentData<Target>(v).m_Target;
                 if ((a.m_State & AmbulanceFlags.Transporting) == 0 || !em.HasComponent<Game.Buildings.Park>(target)) continue;
-                if (em.HasComponent<TripSource>(v)) ResponderDispatchSystem.ReleaseVehicle(em, v); // was held at the field
-                a.m_State = (a.m_State & ~AmbulanceFlags.Returning) | AmbulanceFlags.FindHospital;
-                em.SetComponentData(v, a);
-                Retarget(v, target); // keep a valid target until the hospital path arrives (see AmbulanceReturnSystem)
-                Log.Debug($"unit={m_Units.CallsignOf(v)} heli handover lost on load, driving patient to hospital by road");
+                RedirectToRoad(v, "lost on load");
             }
         }
 
@@ -905,7 +919,7 @@ namespace RealisticEMS
                 // ponytail: health < 25 = critical; tune if transfers feel too frequent.
                 bool full = patients.Length >= capacity;
                 if (pick == Entity.Null || (lowest >= 25 && !full)) continue;
-                StartTransfer(clinic, pick, NearestTrauma(Pos(clinic), clinic), $"island clinic, {(full ? "full" : $"health={lowest}")}");
+                StartTransfer(clinic, pick, NearestTrauma(Pos(clinic), clinic, patient: pick), $"island clinic, {(full ? "full" : $"health={lowest}")}");
             }
         }
 
@@ -991,30 +1005,14 @@ namespace RealisticEMS
         {
             var em = EntityManager;
             var t = em.GetComponentData<Transform>(heli);
-            t.m_Position = m.OnRoad ? m.LandAt : Pos(m.Site);
+            t.m_Position = Pos(m.Site);
             em.SetComponentData(heli, t);
             if (!em.HasComponent<Updated>(heli)) em.AddComponent<Updated>(heli);
         }
 
-        private void Lights(Entity car)
-        {
-            var em = EntityManager;
-            var c = em.GetComponentData<Car>(car);
-            if ((c.m_Flags & CarFlags.Emergency) != 0) return;
-            c.m_Flags |= CarFlags.Emergency | CarFlags.StayOnRoad;
-            em.SetComponentData(car, c);
-            if (!em.HasComponent<EffectsUpdated>(car)) em.AddComponent<EffectsUpdated>(car);
-        }
+        private void Lights(Entity car) => VehicleOps.Lights(EntityManager, car, true);
 
-        private void Retarget(Entity e, Entity target)
-        {
-            var em = EntityManager;
-            var po = em.GetComponentData<PathOwner>(e);
-            var t = em.GetComponentData<Target>(e);
-            VehicleUtils.SetTarget(ref po, ref t, target);
-            em.SetComponentData(e, po);
-            em.SetComponentData(e, t);
-        }
+        private void Retarget(Entity e, Entity target) => VehicleOps.Retarget(EntityManager, e, target);
 
         // ---------------------------------------------------------------- self-check
 

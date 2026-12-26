@@ -39,7 +39,8 @@ namespace RealisticEMS
         public static float CorridorLayout(float[] offsets, float[] widths, float roomLeft, float roomRight, float[] shift)
         {
             int n = widths.Length;
-            const float W = CorridorVehicleWidth + 2f * Gap, V = DesignVehicleWidth;
+            const float V = DesignVehicleWidth;
+            float W = CorridorVehicleWidth + 2f * Gap;
             float capR = math.max(0f, roomRight + widths[n - 1] * 0.5f - V * 0.5f);
             if (n == 1)
             {
@@ -75,7 +76,8 @@ namespace RealisticEMS
         public static float KerbLayout(float[] offsets, float[] widths, float roomLeft, float roomRight, bool shared, float[] shift)
         {
             int n = widths.Length;
-            const float W = CorridorVehicleWidth + 2f * Gap, V = DesignVehicleWidth;
+            const float V = DesignVehicleWidth;
+            float W = CorridorVehicleWidth + 2f * Gap;
             float leftEdge = -widths[0] * 0.5f - roomLeft; // centre line, or the road edge on a one-way road
             shift[0] = math.max(0f, leftEdge + (shared ? W * 0.5f : W) + V * 0.5f);
             for (int j = 1; j < n; j++) shift[j] = math.max(0f, shift[j - 1] - math.max(0f, offsets[j] - offsets[j - 1] - V - LaneSqueeze));
@@ -83,6 +85,16 @@ namespace RealisticEMS
             if (excess > 0f) for (int j = 0; j < n; j++) shift[j] = math.max(0f, shift[j] - excess); // no more room at the kerb
             return shared ? leftEdge : (leftEdge + shift[0] - V * 0.5f) * 0.5f;
         }
+
+        /// <summary>Width of the corridor a layout leaves free: between the trucks of lanes 0 and 1, or from the road edge to the only lane's.</summary>
+        private static float FreeWidth(float[] offsets, float[] widths, float roomLeft, float[] shift) =>
+            widths.Length > 1 ? offsets[1] + shift[1] - shift[0] - DesignVehicleWidth : shift[0] - DesignVehicleWidth * 0.5f + widths[0] * 0.5f + roomLeft;
+
+        /// <summary>
+        /// The layout places every lane as if a truck drove in it. Metres a narrower car can go further aside until its outer
+        /// side is where the truck's would be: used where the corridor would be too narrow for a fire engine.
+        /// </summary>
+        private static float ToEdge(float width) => math.max(0f, (DesignVehicleWidth - width) * 0.5f);
 
         /// <summary>
         /// One carriageway with its layout and its corridor state. Shifts and lines are per lane in that lane's own
@@ -92,23 +104,38 @@ namespace RealisticEMS
         {
             public Entity[] Lanes;                  // one-way: centre-line side first; two-way: the lane it was built from, then the oncoming one
             public float[] Width, Shift, RampShift;
+            public bool Tight, RampTight;           // v2: that layout is too narrow for a fire engine between trucks (ToEdge)
             public float[] Ev, RampEv;              // emergency vehicle line from each lane's centre
-            public float[] KerbShift, KerbEv;       // kerb layout for fire engines (normal roads only, else null)
-            public Entity Opposite;                 // a lane of the oncoming carriageway beside lane 0 (moves away too)
+            public Entity Opposite;                 // a lane of the oncoming carriageway beside lane 0 (Null: YieldOncoming)
             public Entity Track;                    // dedicated tram track beside lane 0 (TramTrack.cs), Null if none
             public float TrackOffset;               // its centre from lane 0's centre
             public float Length;
-            public bool Highway, TwoWay, RampStart, RampEnd, WasKerb;
-            public int ActiveUntil = int.MinValue, ActiveSince, KerbUntil = int.MinValue, KerbSince;
+            public float RoomLeft;                  // v2, one-lane highway ramp: shoulder left of the lane, the vehicle's line runs on it
+            public Entity[] Feeds;                  // the same: junction lanes leading into it, their cars move aside as in the ramp itself (Null: none)
+            public bool Highway, TwoWay, RampStart, RampEnd;
+            public List<WalkBlock>[] NoWalk;        // v2: per lane, stretches where the sidewalk the layout uses is not free; Null if none
+            public float Progress;                  // v2: layout faded in 0..1 (CorridorV2.cs)
+            public readonly int[] LaneUntil = new int[2]; // v2, two-way: each direction only moves aside while a vehicle needs its side
+            public bool Moves(int k, int frame) => !UseV2 || !TwoWay || frame < LaneUntil[k];
+            public int ActiveUntil = int.MinValue, ActiveSince;
             public bool Active(int frame) => frame < ActiveUntil;
-            public bool Kerb(int frame) => KerbShift != null && frame < KerbUntil;
             public bool RampZone(float pos) => (RampStart && Length * pos < RampClear) || (RampEnd && Length * (1f - pos) < RampClear);
             /// <summary>Lateral target for the emergency vehicle on lane <paramref name="k"/>, from that lane's centre.</summary>
-            public float EvTarget(int k, float pos, int frame) => Kerb(frame) ? KerbEv[k] : (RampZone(pos) ? RampEv : Ev)[k];
+            public float EvTarget(int k, float pos) => (RampZone(pos) ? RampEv : Ev)[k];
             /// <summary>Where the cars of lane <paramref name="k"/> go, from its centre.</summary>
-            public float CarShift(int k, float pos, int frame) => Kerb(frame) ? KerbShift[k] : (RampZone(pos) ? RampShift : Shift)[k];
-            public int Since(int frame) => Kerb(frame) ? KerbSince : ActiveSince;
+            public float CarShift(int k, float pos) => (RampZone(pos) || WalkBlocked(k, pos) ? RampShift : Shift)[k];
+            /// <summary>The same for a car of this width: all the way to the edge where it is tight (lane 0 of several: the centre side).</summary>
+            public float CarShift(int k, float pos, float width) => CarShift(k, pos) + ((RampZone(pos) || WalkBlocked(k, pos) ? RampTight : Tight) ? Side(k) * ToEdge(width) : 0f);
+            public float Side(int k) => k == 0 && Lanes.Length > 1 && !TwoWay ? -1f : 1f;
+            private bool WalkBlocked(int k, float pos)
+            {
+                if (NoWalk != null) foreach (var b in NoWalk[k]) if (b.On && pos >= b.From && pos <= b.To) return true; // no lambda: asked for every car
+                return false;
+            }
         }
+
+        /// <summary>v2: part of a lane (curve positions) beside a tree or shelter, or beside a bus stop (On only while it has a bus or passengers).</summary>
+        private sealed class WalkBlock { public float From, To; public Entity Stop; public bool On; }
 
         private const float MinTownLane = 2.7f; // narrower town lanes (alleys): old squeeze / oncoming overtake (NormalRoad.cs)
 
@@ -125,10 +152,14 @@ namespace RealisticEMS
         private Cw GetCw(Entity lane)
         {
             var em = EntityManager;
+            if (m_Cw.TryGetValue(lane, out var hit) && hit != null && em.Exists(hit.Lanes[0])) return hit;
             if (em.HasComponent<MasterLane>(lane)) lane = FirstSlave(lane); // paths hold the group's master lane
             if (lane == Entity.Null) return null;
             if (m_Cw.TryGetValue(lane, out var cw) && (cw == null || em.Exists(cw.Lanes[0]))) return cw;
+            long lap = Lap();
             cw = BuildCw(lane);
+            double built = Since(lap);
+            m_StepBuild += built; m_MsBuild += built; m_Built++;
             m_Cw[lane] = cw;
             if (cw != null) foreach (var l in cw.Lanes) m_Cw[l] = cw;
             return cw;
@@ -160,18 +191,29 @@ namespace RealisticEMS
                 cw.Width[k] = math.max(2.5f, LaneWidth(list[k].lane));
             }
             float line = CorridorLayout(offset, cw.Width, ShoulderRoom(cw.Lanes[0], centre: true), ShoulderRoom(cw.Lanes[n - 1], centre: false), cw.Shift);
-            float rampLine = CorridorLayout(offset, cw.Width, 0f, 0f, cw.RampShift);
+            float walkLeft = 0f;
+            // v2 in town: too narrow for a fire engine, so cars may also use a wide paved sidewalk.
+            if (UseV2 && !highway && FreeWidth(offset, cw.Width, 0f, cw.Shift) < CorridorVehicleWidth + 2f * Gap - 0.01f)
+            {
+                bool oneWay = OncomingPartner(cw.Lanes[0], single: false).lane == Entity.Null;
+                var stops = new List<WalkBlock>();
+                walkLeft = oneWay ? SidewalkRoom(cw.Lanes[0], false, stops) : 0f;
+                float walkRight = SidewalkRoom(cw.Lanes[n - 1], true, stops);
+                if (walkLeft + walkRight > 0f) line = CorridorLayout(offset, cw.Width, walkLeft, walkRight, cw.Shift);
+                if (stops.Count > 0) { cw.NoWalk = new List<WalkBlock>[n]; for (int k = 0; k < n; k++) cw.NoWalk[k] = stops; }
+            }
+            // v2, one lane: the vehicle keeps the left shoulder near exits too (cars only stay off the right one). Without it
+            // its line jumped 0.7 m at every ramp zone, into the cars.
+            if (UseV2 && highway && n == 1) { cw.RoomLeft = ShoulderRoom(cw.Lanes[0], centre: true); cw.Feeds = LanesInto(cw.Lanes[0]); }
+            float rampLine = CorridorLayout(offset, cw.Width, cw.RoomLeft, 0f, cw.RampShift);
+            cw.Tight = UseV2 && TooNarrow(cw.Shift, highway ? ShoulderRoom(cw.Lanes[0], centre: true) : walkLeft);
+            cw.RampTight = UseV2 && TooNarrow(cw.RampShift, cw.RoomLeft);
+            bool TooNarrow(float[] shift, float roomLeft) => FreeWidth(offset, cw.Width, roomLeft, shift) < CorridorVehicleWidth + 2f * Gap - 0.01f;
             for (int k = 0; k < n; k++) { cw.Ev[k] = line - offset[k]; cw.RampEv[k] = rampLine - offset[k]; }
             if (!highway)
             {
                 (cw.Track, cw.TrackOffset) = TrackBeside(cw.Lanes[0]);
-                // Fire engines: everyone to the kerb, the oncoming carriageway beside it too (it shares the space).
                 cw.Opposite = OncomingPartner(cw.Lanes[0], single: false).lane;
-                cw.KerbShift = new float[n];
-                cw.KerbEv = new float[n];
-                float kerbLine = KerbLayout(offset, cw.Width, ShoulderRoom(cw.Lanes[0], centre: true), ShoulderRoom(cw.Lanes[n - 1], centre: false),
-                    shared: cw.Opposite != Entity.Null, cw.KerbShift);
-                for (int k = 0; k < n; k++) cw.KerbEv[k] = kerbLine - offset[k];
             }
             var owner = em.GetComponentData<Owner>(lane).m_Owner;
             if (cw.Highway && em.HasComponent<Edge>(owner) && em.HasComponent<Curve>(cw.Lanes[0]))
@@ -186,6 +228,25 @@ namespace RealisticEMS
             return cw;
         }
 
+        /// <summary>The junction lanes that end where <paramref name="lane"/> starts; Null if none.</summary>
+        private Entity[] LanesInto(Entity lane)
+        {
+            var em = EntityManager;
+            var road = em.GetComponentData<Owner>(lane).m_Owner;
+            if (!em.HasComponent<Edge>(road) || !em.HasComponent<Lane>(lane)) return null;
+            var edge = em.GetComponentData<Edge>(road);
+            var start = em.GetComponentData<Lane>(lane).m_StartNode;
+            var found = new List<Entity>();
+            foreach (var node in new[] { edge.m_Start, edge.m_End })
+            {
+                if (!em.HasBuffer<SubLane>(node)) continue;
+                foreach (var sl in em.GetBuffer<SubLane>(node, true))
+                    if (em.HasComponent<CarLane>(sl.m_SubLane) && em.HasComponent<Lane>(sl.m_SubLane) && !em.HasComponent<MasterLane>(sl.m_SubLane)
+                        && em.GetComponentData<Lane>(sl.m_SubLane).m_EndNode.EqualsIgnoreCurvePos(start)) found.Add(sl.m_SubLane);
+            }
+            return found.Count > 0 ? found.ToArray() : null;
+        }
+
         /// <summary>
         /// Two-way road with one lane each way: both directions pull to their kerb, the vehicle drives the centre line.
         /// Same layout as two lanes in one direction with the oncoming lane on the centre-line side, then turned into
@@ -195,12 +256,22 @@ namespace RealisticEMS
         {
             float wa = math.max(2.5f, LaneWidth(a)), wb = math.max(2.5f, LaneWidth(b));
             var shift = new float[2];
-            float line = CorridorLayout(new[] { 0f, d }, new[] { wb, wa }, 0f, 0f, shift); // in a's frame, from b's centre
+            float[] offsets = { 0f, d }, widths = { wb, wa };
+            float line = CorridorLayout(offsets, widths, 0f, 0f, shift); // in a's frame, from b's centre
+            var baseKerb = new[] { shift[1], -shift[0] };
+            var baseEv = new[] { line - d, -line };
+            bool TooNarrow() => UseV2 && FreeWidth(offsets, widths, 0f, shift) < CorridorVehicleWidth + 2f * Gap - 0.01f;
+            bool baseTight = TooNarrow();
+            List<WalkBlock> stopsA = new List<WalkBlock>(), stopsB = new List<WalkBlock>();
+            if (baseTight)
+            {
+                float walkB = SidewalkRoom(b, true, stopsB), walkA = SidewalkRoom(a, true, stopsA);
+                if (walkA + walkB > 0f) line = CorridorLayout(offsets, widths, walkB, walkA, shift);
+            }
             var lanes = new[] { a, b };
             var kerb = new[] { shift[1], -shift[0] };
             var ev = new[] { line - d, -line };
-            // Already everyone at the kerb and the vehicle on the centre line: the fire engine layout is the same.
-            return new Cw { Lanes = lanes, Width = new[] { wa, wb }, Shift = kerb, RampShift = kerb, Ev = ev, RampEv = ev, KerbShift = kerb, KerbEv = ev, TwoWay = true };
+            return new Cw { Lanes = lanes, Width = new[] { wa, wb }, Shift = kerb, RampShift = baseKerb, Ev = ev, RampEv = baseEv, TwoWay = true, Tight = TooNarrow(), RampTight = baseTight, NoWalk = stopsA.Count + stopsB.Count > 0 ? new[] { stopsA, stopsB } : null };
         }
 
         /// <summary>
@@ -223,7 +294,7 @@ namespace RealisticEMS
                 if (c == lane || !em.HasComponent<CarLane>(c) || !em.HasComponent<EdgeLane>(c) || !em.HasComponent<Curve>(c)
                     || em.HasComponent<MasterLane>(c) || IsPedestrianStreet(em, c)) continue;
                 var cb = em.GetComponentData<Curve>(c).m_Bezier;
-                MathUtils.Distance(cb, here, out float t);
+                Nearest(cb, here, out float t);
                 if (t <= 0f || t >= 1f || math.dot(math.normalizesafe(MathUtils.Tangent(cb, t)), dir) > -0.8f) continue; // not oncoming
                 float side = -math.dot(MathUtils.Position(cb, t) - here, right); // centre-line side is positive here
                 if (side > 0f && side < bestDistance) { best = c; bestDistance = side; }
@@ -291,32 +362,26 @@ namespace RealisticEMS
             foreach (var k in m_Keys) m_Cw.Remove(k);
         }
 
+        /// <summary>A bus or passengers at the stops beside the corridor: cars stay off the sidewalk there. True when that changed.</summary>
+        private bool UpdateStops(Cw cw)
+        {
+            if (cw.NoWalk == null) return false;
+            bool changed = false;
+            foreach (var blocks in cw.NoWalk)
+                foreach (var b in blocks)
+                {
+                    if (b.Stop == Entity.Null) continue; // tree, shelter: always
+                    bool on = EntityManager.Exists(b.Stop) && !SidewalkParkingSystem.StopEmpty(EntityManager, b.Stop, nobodyWaiting: true);
+                    changed |= on != b.On;
+                    b.On = on;
+                }
+            return changed;
+        }
+
         private void Activate(Cw cw, int frames)
         {
-            if (!cw.Active(m_Frame)) { cw.ActiveSince = m_Frame; m_ActiveCws.Add(cw); } // counted in the minute log (Stats)
+            if (!cw.Active(m_Frame)) { cw.ActiveSince = m_Frame; m_ActiveCws.Add(cw); UpdateStops(cw); } // counted in the minute log (Stats)
             cw.ActiveUntil = math.max(cw.ActiveUntil, m_Frame + frames);
-        }
-
-        /// <summary>
-        /// A fire engine on a normal road: the carriageway goes to the kerb layout, and so does the oncoming one beside it,
-        /// so the fire engine has the space along the centre line. Highways keep the normal corridor (median).
-        /// </summary>
-        private void OpenKerb(Cw cw)
-        {
-            Activate(cw, JamHoldFrames);
-            KerbOn(cw);
-            if (cw.Opposite == Entity.Null) return;
-            var opposite = GetCw(cw.Opposite);
-            if (opposite == null || opposite == cw) return;
-            Activate(opposite, JamHoldFrames);
-            KerbOn(opposite);
-        }
-
-        private void KerbOn(Cw cw)
-        {
-            if (cw.KerbShift == null) return;
-            if (!cw.Kerb(m_Frame)) cw.KerbSince = m_Frame;
-            cw.KerbUntil = math.max(cw.KerbUntil, m_Frame + JamHoldFrames);
         }
 
         /// <summary>
@@ -335,7 +400,8 @@ namespace RealisticEMS
             {
                 if (m_HighwayScan >= n) m_HighwayScan = 0;
                 var edge = m_HighwayEdges[m_HighwayScan++];
-                if (!em.HasBuffer<SubLane>(edge)) continue;
+                // ponytail: v2 opens jams only near an emergency vehicle; jams further away do not pre-form.
+                if (!em.HasBuffer<SubLane>(edge) || !NearEmergency(edge)) continue;
                 using var subLanes = em.GetBuffer<SubLane>(edge, true).ToNativeArray(Allocator.Temp);
                 foreach (var sl in subLanes)
                 {
@@ -343,6 +409,7 @@ namespace RealisticEMS
                     if (!em.HasComponent<CarLane>(l) || !em.HasComponent<EdgeLane>(l) || em.HasComponent<MasterLane>(l) || !em.HasBuffer<LaneObject>(l)) continue;
                     var cw = GetCw(l);
                     if (cw == null || !cw.Highway || cw.Lanes[0] != l) continue; // each carriageway once, from its first lane
+                    if (UseV2 && BusLane(cw) is int bus && bus >= 0 && BusLaneClear(cw.Lanes[bus], Entity.Null, 0f)) continue; // taken instead
                     int slow = 0;
                     foreach (var cl in cw.Lanes)
                     {
@@ -387,14 +454,14 @@ namespace RealisticEMS
             for (int i = m_ActiveCws.Count - 1; i >= 0; i--)
             {
                 var cw = m_ActiveCws[i];
+                if (UseV2 && cw.Highway) continue; // ApplyCorridorsV2
                 if (!cw.Active(m_Frame)) { m_ActiveCws.RemoveAt(i); continue; }
-                bool kerb = cw.Kerb(m_Frame), switched = kerb != cw.WasKerb; // a fire engine came or went: everyone moves again
-                if (!switched && ((cw.Lanes[0].Index + m_Frame) & 15) != 0 && m_Frame - cw.ActiveSince > 1) continue; // its turn, or just opened
-                cw.WasKerb = kerb;
+                if (((cw.Lanes[0].Index + m_Frame) & 15) != 0 && m_Frame - cw.ActiveSince > 1) continue; // its turn, or just opened
+                bool moved = UpdateStops(cw); // a bus or passengers came or left: everyone moves again
                 for (int k = 0; k < cw.Lanes.Length; k++)
                 {
                     var lane = cw.Lanes[k];
-                    if (!em.HasBuffer<LaneObject>(lane)) continue;
+                    if (!cw.Moves(k, m_Frame) || !em.HasBuffer<LaneObject>(lane)) continue;
                     using var objects = em.GetBuffer<LaneObject>(lane, true).ToNativeArray(Allocator.Temp);
                     foreach (var o in objects)
                     {
@@ -404,7 +471,7 @@ namespace RealisticEMS
                         if (cl.m_Lane != lane || cl.m_ChangeLane != Entity.Null) continue;
                         m_Visited++;
                         m_ShiftedAt[car] = m_Frame;
-                        if (switched) m_Settled.Remove(car);
+                        if (moved) m_Settled.Remove(car);
                         if (Speed(car) < 0.1f)
                         {
                             if (m_Settled.TryGetValue(car, out var value)) m_Eased[car] = (value, m_Frame); // in place
@@ -413,13 +480,15 @@ namespace RealisticEMS
                         }
                         m_Settled.Remove(car);
                         m_Sliding.Remove(car);
-                        float metres = WithPark(car, cw.CarShift(k, cl.m_CurvePosition.x, m_Frame));
+                        float metres = WithPark(car, cw.CarShift(k, cl.m_CurvePosition.x, VehicleWidth(car)));
+                        if (UseV2 && LateralFrom(lane, car, out float now)) metres = now + math.clamp(metres - now, -SteerReach(Speed(car)), SteerReach(Speed(car)));
                         float room = math.max(0.1f, cw.Width[k] - VehicleWidth(car));
                         cl.m_LanePosition = Ease(car, cl.m_LanePosition, LanePositionFor(car, cl, metres, cw.Width[k]), LateralStep * 16f / room);
                         em.SetComponentData(car, cl);
                     }
                 }
             }
+            ApplyCorridorsV2();
             Glide();
             SteerBack();
         }
@@ -434,11 +503,11 @@ namespace RealisticEMS
             foreach (var car in m_SlideKeys)
             {
                 var (cw, k) = m_Sliding[car];
-                bool valid = em.Exists(car) && IsCivilian(car) && cw.Active(m_Frame);
+                bool valid = em.Exists(car) && IsCivilian(car) && cw.Active(m_Frame) && cw.Moves(k, m_Frame);
                 var cl = valid ? em.GetComponentData<CarCurrentLane>(car) : default;
                 if (!valid || cl.m_Lane != cw.Lanes[k] || cl.m_ChangeLane != Entity.Null || Speed(car) >= 0.1f) { m_Sliding.Remove(car); continue; }
                 m_Visited++;
-                float metres = WithPark(car, cw.CarShift(k, cl.m_CurvePosition.x, m_Frame));
+                float metres = WithPark(car, cw.CarShift(k, cl.m_CurvePosition.x, VehicleWidth(car)));
                 float lateral = SetLateral(car, ref cl, metres, slide: true);
                 em.SetComponentData(car, cl);
                 m_ShiftedAt[car] = m_Frame;
@@ -448,7 +517,7 @@ namespace RealisticEMS
 
         // ---- Hidden cars: out of the lane lists while an emergency vehicle passes, back in afterwards ----
 
-        private const int HiddenFrames = 6;  // emergency vehicles refresh what they hide every 4 frames
+        private static int HiddenFrames => UseV2 ? 10 : 6; // emergency vehicles refresh what they hide on their turn (SetTurn)
         private readonly Dictionary<Entity, int> m_Hidden = new Dictionary<Entity, int>(); // car -> frame last hidden
         private long m_ReListed;             // hidden cars found back in a lane list before vanilla navigation (minute log)
 
@@ -499,18 +568,26 @@ namespace RealisticEMS
             }
         }
 
-        private void Relist(Entity lane, Entity v, float2 pos)
-        {
-            if (!EntityManager.HasBuffer<LaneObject>(lane)) return;
-            var buffer = EntityManager.GetBuffer<LaneObject>(lane);
-            NetUtils.RemoveLaneObject(buffer, v); // vanilla may have listed it again already: no duplicates
-            NetUtils.AddLaneObject(buffer, v, pos);
-        }
+        private void Relist(Entity lane, Entity v, float2 pos) => VehicleOps.Relist(EntityManager, lane, v, pos);
 
         // ---- Cost, logged once a minute ----
 
         private readonly System.Diagnostics.Stopwatch m_Watch = new System.Diagnostics.Stopwatch();
         private double m_MsSum, m_MsMax, m_MsJams, m_MsCopy, m_MsDrive, m_MsRest; // parts: see UpdateAll
+        private double m_MsObstacles, m_MsScan, m_MsJunction, m_MsPass, m_MsPull; // obstacles: before jams; the others: inside drive
+        private double m_MsWait, m_MsCrossings, m_MsSiren, m_MsTram, m_MsGap, m_MsLanes; // wait: for vanilla's jobs, before everything; the others: inside drive (gap includes scan, junction, pass)
+        private double m_MsNear, m_MsCars; // inside gap: vehicles beside the line; every car in the window
+        private long m_CarsSum;
+        private double m_MsKeep, m_MsShift, m_MsHeld, m_MsEntrances, m_MsBuild; // keep: inside gap; build: inside whoever asks first; the others: inside rest
+        private double m_StepJams, m_StepDrive, m_StepRest, m_StepWait, m_StepBuild, m_StepEntrances; // the step running now
+        private double m_StepVehicle; // longest single vehicle of the step
+        private string m_StepVehicleText = "";
+        private int m_StepGc;
+        private int m_Built;
+        private long m_Driven; // vehicles really driven (the others wait for their turn)
+        private string m_Worst = "";
+        private static long Lap() => System.Diagnostics.Stopwatch.GetTimestamp();
+        private static double Since(long lap) => (System.Diagnostics.Stopwatch.GetTimestamp() - lap) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         private long m_VisitedSum, m_EvSum;
         private int m_StatFrames;
 
@@ -518,16 +595,25 @@ namespace RealisticEMS
         {
             double ms = m_Watch.Elapsed.TotalMilliseconds;
             m_MsSum += ms;
-            m_MsMax = System.Math.Max(m_MsMax, ms);
+            if (ms > m_MsMax)
+            {
+                m_MsMax = ms;
+                if (ms > 5.0) m_Worst = $"wait:{m_StepWait:F1},jams:{m_StepJams:F1},drive:{m_StepDrive:F1},rest:{m_StepRest:F1},build:{m_StepBuild:F1},entrances:{m_StepEntrances:F1},gc:{m_StepGc},vehicle:{m_StepVehicle:F1}{(m_StepVehicle > 5.0 ? " " + m_StepVehicleText : "")}";
+            }
             m_VisitedSum += m_Visited;
             if (++m_StatFrames < 3600) return;
             if (m_ActiveCws.Count > 0 || m_MsMax > 1.0)
                 Log.Info($"corridor perf ms_per_step={m_MsSum / m_StatFrames:F3} ms_max={m_MsMax:F2} " +
                              $"jams={m_MsJams / m_StatFrames:F3} copy_and_wait={m_MsCopy / m_StatFrames:F3} drive={m_MsDrive / m_StatFrames:F3} rest={m_MsRest / m_StatFrames:F3} " +
-                             $"vehicles={(double)m_EvSum / m_StatFrames:F1} active_carriageways={m_ActiveCws.Count} " +
+                             $"obstacles={m_MsObstacles / m_StatFrames:F3} scan={m_MsScan / m_StatFrames:F3} junction={m_MsJunction / m_StatFrames:F3} pass={m_MsPass / m_StatFrames:F3} pull={m_MsPull / m_StatFrames:F3} " +
+                             $"wait={m_MsWait / m_StatFrames:F3} crossings={m_MsCrossings / m_StatFrames:F3} siren={m_MsSiren / m_StatFrames:F3} tram={m_MsTram / m_StatFrames:F3} gap={m_MsGap / m_StatFrames:F3} lanes={m_MsLanes / m_StatFrames:F3} " +
+                             $"near={m_MsNear / m_StatFrames:F3} cars={m_MsCars / m_StatFrames:F3} window_cars={m_CarsSum / m_StatFrames} keep={m_MsKeep / m_StatFrames:F3} shift={m_MsShift / m_StatFrames:F3} held={m_MsHeld / m_StatFrames:F3} entrances={m_MsEntrances / m_StatFrames:F3} build={m_MsBuild / m_StatFrames:F3} ring_waiting={m_RingWait.Count} built={m_Built} held_cars={m_Held.Count} worst_step=[{m_Worst}] " +
+                             $"version={(UseV2 ? "v2" : "v1")} vehicles={(double)m_EvSum / m_StatFrames:F1} driven={(double)m_Driven / m_StatFrames:F1} active_carriageways={m_ActiveCws.Count} " +
                              $"cars_per_frame={m_VisitedSum / m_StatFrames} shifted={m_ShiftedAt.Count} hidden={m_Hidden.Count} " +
                              $"relisted={m_ReListed} highway_edges={m_HighwayEdges.Count}");
-            m_MsSum = m_MsMax = m_MsJams = m_MsCopy = m_MsDrive = m_MsRest = 0; m_VisitedSum = m_EvSum = 0; m_StatFrames = 0; m_ReListed = 0;
+            m_MsNear = m_MsCars = 0; m_CarsSum = 0;
+            m_MsKeep = m_MsShift = m_MsHeld = m_MsEntrances = m_MsBuild = 0; m_Built = 0; m_Worst = "";
+            m_MsSum = m_MsMax = m_MsJams = m_MsCopy = m_MsDrive = m_MsRest = 0; m_MsObstacles = m_MsScan = m_MsJunction = m_MsPass = m_MsPull = 0; m_MsWait = m_MsCrossings = m_MsSiren = m_MsTram = m_MsGap = m_MsLanes = 0; m_VisitedSum = m_EvSum = m_Driven = 0; m_StatFrames = 0; m_ReListed = 0;
         }
 
     }

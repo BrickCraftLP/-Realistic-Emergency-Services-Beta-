@@ -37,6 +37,7 @@ const S: Step[] = [
         text: l => tr(l, "Alle Optionen, Dunkelmodus und Farben findest du in den Einstellungen", "All options, dark mode and colours live in Settings", "Options, mode sombre et couleurs sont dans les réglages", "Opciones, modo oscuro y colores están en ajustes") },
     { target: "back", done: () => !has("page-sx"),
         text: l => tr(l, "Mit dem Pfeil geht es zurück", "The arrow takes you back", "La flèche vous ramène", "La flecha te lleva atrás") },
+    { target: "", text: l => tr(l, "Optional (Beta): Krankenhausstationen zeichnen und im Skill-Baum neue freischalten. Einschalten unter Einstellungen › Disposition.", "Optional (beta): draw hospital wards and unlock more in the skill tree. Turn it on under Settings › Dispatch.", "En option (bêta) : dessinez les services et débloquez-en d'autres dans l'arbre de compétences. À activer dans Réglages › Régulation.", "Opcional (beta): dibuja las unidades y desbloquea más en el árbol de habilidades. Actívalo en Ajustes › Despacho.") },
     { target: "", text: l => tr(l, "Das war's! Über Einstellungen › Anzeige startest du die Tour neu.", "That's it! Restart the tour from Settings › Display.", "C'est tout ! Relancez la visite depuis Réglages › Affichage.", "¡Eso es todo! Reinicia el recorrido desde Ajustes › Pantalla.") },
 ];
 

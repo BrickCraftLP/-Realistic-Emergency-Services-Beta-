@@ -31,14 +31,15 @@ namespace RealisticEMS
         private void SingleLane(Entity e, EvState st, ref CarCurrentLane lane, Entity blocker, float speed, bool blockedByCar)
         {
             var s = Mod.Setting;
-            if (s.OncomingOvertake && lane.m_ChangeLane == Entity.Null
+            if (lane.m_ChangeLane == Entity.Null
                 && (st.Oncoming != null || (st.Blocked >= 60 && StartOncoming(e, st, lane, blocker, speed))))
             {
                 if (OncomingOvertake(e, st, ref lane, speed, blocker)) { EndSqueeze(st); return; }
                 EndOncoming(e, st);
             }
             bool start = blockedByCar && (st.Stuck >= 30 || (speed >= 0.5f && st.Blocked >= 30));
-            if (!s.EmergencyCorridor || lane.m_ChangeLane != Entity.Null || st.Cooldown > 0 || !(st.InSqueeze || start) || ParallelLanes(lane).Count >= 2) // lane search last: not free
+            if (!s.EmergencyCorridor || lane.m_ChangeLane != Entity.Null || st.Cooldown > 0 || !(st.InSqueeze || start)
+                || !m_LkEdgeLane.HasComponent(lane.m_Lane) || MultiLane(lane)) // no squeeze in a junction; lane search last: not free
             {
                 EndSqueeze(st);
                 return;
@@ -78,7 +79,9 @@ namespace RealisticEMS
                 }
                 st.RouteLane = Entity.Null;
             }
-            else if (blockedByCar && st.Blocked >= 6 && !st.InSqueeze) TryOvertake(e, st, ref lane);
+            // v2: looks for a free lane on its turn only; a blocked vehicle searched all lanes and their connections every frame.
+            // Not in a junction: its lanes are too short to overtake and merge back, but there are dozens to measure.
+            else if (blockedByCar && st.Blocked >= 6 && !st.InSqueeze && (!UseV2 || m_Turn && (m_LkEdgeLane.HasComponent(lane.m_Lane) || LaneRemaining(lane.m_Lane, 0f) >= MergeBackDistance + 5f))) TryOvertake(e, st, ref lane);
         }
 
         private void StartChange(Entity e, EvState st, ref CarCurrentLane lane, Entity target, string why)
@@ -171,7 +174,7 @@ namespace RealisticEMS
             var em = EntityManager;
             if (!em.HasComponent<Curve>(lane.m_Lane)) return;
             var bez = em.GetComponentData<Curve>(lane.m_Lane).m_Bezier;
-            Colossal.Mathematics.MathUtils.Distance(bez, em.GetComponentData<Game.Objects.Transform>(e).m_Position, out float t);
+            Nearest(bez, em.GetComponentData<Game.Objects.Transform>(e).m_Position, out float t);
             if (math.abs(t - lane.m_CurvePosition.x) < 0.02f) return;
             lane.m_CurvePosition.x = t;
             lane.m_CurvePosition.y = math.max(t, lane.m_CurvePosition.y);
@@ -227,7 +230,7 @@ namespace RealisticEMS
             public int Frames;
         }
 
-        private bool Overtaking(Entity v) => m_State.TryGetValue(v, out var s) && (s.Oncoming != null || s.Track != null);
+        private bool Overtaking(Entity v) => m_State.TryGetValue(v, out var s) && (s.Oncoming != null || s.Track != null || s.Tram != null && s.Tram.Out) || m_BusPass.ContainsKey(v);
 
         /// <summary>
         /// Trucks in the queue (or a big vehicle ourselves): close the oncoming lane and wait for it to empty. Slower
@@ -237,10 +240,10 @@ namespace RealisticEMS
         {
             if (m_Frame < st.OncomingRetryFrame) return false;
             st.OncomingRetryFrame = m_Frame + 60; // the checks below are not free: once a second at most
-            if (ParallelLanes(lane).Count > 1 || !EntityManager.HasComponent<EdgeLane>(lane.m_Lane) || NearOwnBuilding(e)) return false;
+            if (!m_LkEdgeLane.HasComponent(lane.m_Lane) || ParallelLanes(lane).Count > 1 || NearOwnBuilding(e)) return false;
             if (blocker != Entity.Null && EntityManager.HasComponent<Car>(blocker) && !IsCivilian(blocker)) return false;
             var oncoming = OncomingLane(e, lane);
-            if (oncoming == Entity.Null) return false;
+            if (oncoming == Entity.Null || UseV2 && LeavesRoundabout(oncoming)) return false; // closed, it would jam the roundabout
             var pass = new OncomingPass { Own = lane.m_Lane, Oncoming = oncoming, Entries = OncomingEntries(oncoming) };
             bool truck = VehicleLength(e) > BigVehicleLength || TruckAhead(e, lane, blocker);
             if (!truck && !(speed >= 1f && OncomingClear(e, pass))) return false;
@@ -299,6 +302,8 @@ namespace RealisticEMS
             return true;
         }
 
+        private readonly List<Entity> m_QueueAhead = new List<Entity>();
+
         private bool IsTruck(Entity v) => IsCivilian(v) && (HasTrailer(v) || VehicleLength(v) > BigVehicleLength);
 
         private bool TruckAhead(Entity e, CarCurrentLane lane, Entity blocker) =>
@@ -314,17 +319,19 @@ namespace RealisticEMS
         }
 
         /// <summary>Vehicles ahead of us on our lane up to its end (a trailer counts as its truck), not other overtakers.</summary>
+        // Reused list: read it before the next call, never keep it.
         private List<Entity> QueueAhead(Entity e, CarCurrentLane lane)
         {
             var em = EntityManager;
-            var result = new List<Entity>();
+            var result = m_QueueAhead;
+            result.Clear();
             if (!em.HasBuffer<LaneObject>(lane.m_Lane)) return result;
             bool forward = lane.m_CurvePosition.z >= lane.m_CurvePosition.x;
             float me = lane.m_CurvePosition.x;
             foreach (var o in em.GetBuffer<LaneObject>(lane.m_Lane, true))
             {
                 var car = Tractor(o.m_LaneObject);
-                if (car == e || result.Contains(car) || !em.HasComponent<Car>(car) || !em.HasComponent<CarCurrentLane>(car) || Overtaking(car)) continue;
+                if (car == e || !m_LkCar.HasComponent(car) || !m_LkCurrent.HasComponent(car) || result.Contains(car) || Overtaking(car)) continue;
                 if (forward ? o.m_CurvePosition.x > me : o.m_CurvePosition.y < me) result.Add(car);
             }
             return result;
@@ -401,6 +408,13 @@ namespace RealisticEMS
 
         // ---- One lane per direction: squeeze past over the centre line ----
 
+        /// <summary>A loop, no lambda: that one costs memory for every car.</summary>
+        private static bool Listed(List<(Entity car, float along)> cars, Entity car)
+        {
+            foreach (var c in cars) if (c.car == car) return true;
+            return false;
+        }
+
         private void EndSqueeze(EvState st) { st.InSqueeze = false; st.Kept.Clear(); st.Grace = 0; st.Offset = 0f; st.Still = 0; }
 
         /// <summary>
@@ -419,12 +433,12 @@ namespace RealisticEMS
                 foreach (var o in objects)
                 {
                     var car = Tractor(o.m_LaneObject);
-                    if (car != e && IsCivilian(car) && !candidates.Exists(c => c.car == car)) candidates.Add((car, Along(e, car)));
+                    if (car != e && IsCivilian(car) && !Listed(candidates, car)) candidates.Add((car, Along(e, car)));
                 }
             // The car in front may already stand on the next (junction) lane; cars already yielding stay in until passed.
-            if (blocker != Entity.Null && IsCivilian(blocker) && !candidates.Exists(c => c.car == blocker)) candidates.Add((blocker, Along(e, blocker)));
+            if (blocker != Entity.Null && IsCivilian(blocker) && !Listed(candidates, blocker)) candidates.Add((blocker, Along(e, blocker)));
             foreach (var car in st.Kept)
-                if (em.Exists(car) && IsCivilian(car) && !candidates.Exists(c => c.car == car)) candidates.Add((car, Along(e, car)));
+                if (em.Exists(car) && IsCivilian(car) && !Listed(candidates, car)) candidates.Add((car, Along(e, car)));
             candidates.Sort((a, b) => a.along.CompareTo(b.along));
 
             var ahead = new List<Entity>();
@@ -628,17 +642,30 @@ namespace RealisticEMS
 
         // ---- Junction: everyone else stops while an emergency vehicle in the gap crosses ----
 
+        private readonly HashSet<Entity> m_JunctionsHeld = new HashSet<Entity>();
+        private readonly HashSet<Entity> m_Meets = new HashSet<Entity>(); // junction lanes crossing, joining or leaving the vehicle's
+        private int m_JunctionFrame = -1;
+
         /// <summary>
         /// Cars about to enter the junction of <paramref name="nodeLane"/> (that can still stop) wait while the vehicle
         /// crosses. Cars already inside drive on and clear it; holding them deadlocked the vehicle, which waits for
         /// crossing traffic on its real junction lane. The ones right in its way are passed (PassThrough, overlaps).
+        /// Not <paramref name="all"/> (v2, it stays on its side): only cars whose way through the junction meets its own.
         /// </summary>
-        private void HoldJunction(Entity e, Entity nodeLane)
+        private void HoldJunction(Entity e, Entity nodeLane, bool all = true)
         {
             var em = EntityManager;
             if (!em.HasComponent<Owner>(nodeLane)) return;
             var node = em.GetComponentData<Owner>(nodeLane).m_Owner;
             if (!em.HasBuffer<ConnectedEdge>(node)) return;
+            if (m_JunctionFrame != m_Frame) { m_JunctionFrame = m_Frame; m_JunctionsHeld.Clear(); }
+            if (all ? !m_JunctionsHeld.Add(node) : m_JunctionsHeld.Contains(node)) return; // another vehicle holds it this frame
+            m_Meets.Clear();
+            if (!all)
+            {
+                m_Meets.Add(nodeLane);
+                if (m_LkOverlap.TryGetBuffer(nodeLane, out var overlaps)) for (int i = 0; i < overlaps.Length; i++) m_Meets.Add(overlaps[i].m_Other);
+            }
             using var edges = em.GetBuffer<ConnectedEdge>(node, true).ToNativeArray(Allocator.Temp);
             foreach (var ce in edges)
             {
@@ -646,15 +673,17 @@ namespace RealisticEMS
                 using var lanes = em.GetBuffer<SubLane>(ce.m_Edge, true).ToNativeArray(Allocator.Temp);
                 foreach (var sl in lanes)
                 {
-                    if (!em.HasComponent<CarLane>(sl.m_SubLane) || !em.HasBuffer<LaneObject>(sl.m_SubLane)) continue;
-                    using var objects = em.GetBuffer<LaneObject>(sl.m_SubLane, true).ToNativeArray(Allocator.Temp);
+                    if (!m_LkCarLane.HasComponent(sl.m_SubLane) || !m_LkObjects.TryGetBuffer(sl.m_SubLane, out var buffer) || buffer.Length == 0) continue;
+                    using var objects = buffer.ToNativeArray(Allocator.Temp);
                     foreach (var o in objects)
                     {
                         var car = Tractor(o.m_LaneObject);
                         if (!IsCivilian(car) || !em.HasBuffer<CarNavigationLane>(car)) continue;
-                        if (m_Held.ContainsKey(car)) { Hold(car, e); continue; }
                         var nav = em.GetBuffer<CarNavigationLane>(car, true);
                         if (nav.Length == 0 || !em.HasComponent<Owner>(nav[0].m_Lane) || em.GetComponentData<Owner>(nav[0].m_Lane).m_Owner != node) continue;
+                        if (!all && !m_Meets.Contains(nav[0].m_Lane)) continue; // its way does not meet ours
+                        // Only cars about to enter: one held on its way out of the junction must be able to leave.
+                        if (m_Held.ContainsKey(car)) { Hold(car, e); continue; }
                         var cl = em.GetComponentData<CarCurrentLane>(car);
                         float v = Speed(car);
                         if (RemainingDistance(cl) >= v * v / (2f * Braking(car))) Hold(car, e); // one that can no longer stop drives through

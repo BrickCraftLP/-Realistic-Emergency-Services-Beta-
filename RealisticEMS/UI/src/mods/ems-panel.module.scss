@@ -72,7 +72,9 @@ $slide: 0.34s $ease-emph;
 .dockFade { position: absolute; left: 0; right: 0; bottom: 0; height: 120rem; pointer-events: none;
     background-image: linear-gradient(to bottom, rgba(var(--bgc), 0), rgba(var(--bgc), 0.96) 70%); }
 
-.dock { position: absolute; left: 0; right: 0; bottom: 16rem; display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.dock { position: absolute; left: 0; right: 0; bottom: 16rem; display: flex; flex-direction: column; align-items: center; pointer-events: none; transition: transform 0.32s $ease-emph, opacity 0.2s $ease-out; }
+// sub views (Wards): the dock slides down out of the panel; nothing in it may catch clicks while away
+.dockOut { transform: translateY(160rem); opacity: 0; * { pointer-events: none; } }
 
 .dockRow { position: relative; display: flex; flex-direction: row; align-items: center; pointer-events: none; }
 
@@ -903,9 +905,6 @@ $themes: (
 .trendDot { position: absolute; width: 10rem; height: 10rem; margin: -5rem 0 0 -5rem; border-radius: 5rem; }
 .trendChip { display: inline-block; margin-top: 10rem; }
 
-// Fire cover plan: proposed new fire station.
-.mkNewSite { width: 16rem; height: 16rem; border-radius: 4rem; background-color: #f08a24; border: 2rem solid #fff; }
-.planRow { padding: 6rem 0; font-size: 14rem; color: $ink-2; }
 
 // ---- Dashboard widget grid (dashboard-preview/index.html). Positions/sizes are set inline in rem by DashboardTab. ----
 $wg-radius: 28rem;
@@ -1166,17 +1165,13 @@ $pol: (#2f5fd0, #ffffff, #d9e2ff, #dde3f6, #0f1c3f, #c6d3f5), (#adc6ff, #0a2c6b,
 // ---- Map, fire cover, depot planner: full-bleed map with floating controls ----
 .mapFull { position: relative; width: 92%; height: 570rem; margin: 0 4%; /* % heights collapse in game: 780 main - title - dock */ overflow: hidden; border-radius: 36rem; background-color: #F1F3F4; box-shadow: 0 2rem 12rem rgba(var(--shade), 0.14);
     > .map { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; } }
-.mapPlan { height: 540rem; margin-bottom: 28rem; }
-.planMap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 .map3dWrap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; }
-.mapEmpty { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 3; display: flex; flex-direction: column; background-color: rgba(var(--bgc), 0.7); }
 .mapBar { position: absolute; left: 20rem; top: 20rem; z-index: 4; display: flex; flex-direction: row; align-items: center; }
 .mapSeg { padding: 4rem; margin-right: 10rem; border-radius: 26rem; background-color: rgba(var(--bgc), 0.92); box-shadow: 0 2rem 10rem rgba(var(--shade), 0.2); }
 .mapPill { display: flex; flex-direction: row; align-items: center; height: 52rem; margin-right: 10rem; padding: 0 22rem 0 16rem; border: none; border-radius: 26rem;
     background-color: $primary-container; color: $on-secondary-container; font-size: 15rem; font-weight: 600; cursor: pointer; outline: none; box-shadow: 0 2rem 10rem rgba(var(--shade), 0.2);
     transition: border-radius 0.3s $spring, transform $press, background-color $motion;
     svg { width: 22rem; height: 22rem; margin-right: 8rem; } &:active { transform: scale(0.96); border-radius: 16rem; } }
-.mapPillSolid { background-color: $primary; color: $on-primary; }
 .mapKey { position: absolute; right: 20rem; top: 20rem; z-index: 4; display: flex; flex-direction: row; flex-wrap: wrap; max-width: 420rem; padding: 14rem 18rem 6rem 18rem; border-radius: 28rem;
     background-color: rgba(var(--bgc), 0.92); box-shadow: 0 2rem 10rem rgba(var(--shade), 0.2); font-size: 13rem; color: $ink-2;
     > span { display: flex; flex-direction: row; align-items: center; margin: 0 16rem 8rem 0; white-space: nowrap; > i { margin-right: 7rem; } }
@@ -1195,9 +1190,8 @@ $pol: (#2f5fd0, #ffffff, #d9e2ff, #dde3f6, #0f1c3f, #c6d3f5), (#adc6ff, #0a2c6b,
 // Fire engine: upright rounded bar (engine seen from above), distinct from the RTW circle and the police square.
 .mkFire { width: 11rem; height: 16rem; margin: 0 2rem; border-width: 2rem; border-style: solid; border-color: #ffffff; border-radius: 4rem; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.4); }
 .mapKey .mkFire { box-shadow: none; }
-.mkNewSite { width: 18rem; height: 18rem; border-radius: 6rem; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.4); }
 .markerLabel { margin-left: 6rem; padding: 2rem 8rem; border-radius: 10rem; background-color: rgba(var(--bgc), 0.94); color: $ink; font-size: 11rem; font-weight: 600; box-shadow: 0 1rem 4rem rgba(0, 0, 0, 0.25); }
-.mapKey .mkRtw, .mapKey .mkNef, .mapKey .mkHospital, .mapKey .mkStation, .mapKey .mkPolice, .mapKey .mkNewSite { box-shadow: none; }
+.mapKey .mkRtw, .mapKey .mkNef, .mapKey .mkHospital, .mapKey .mkStation, .mapKey .mkPolice { box-shadow: none; }
 
 .stPop { position: absolute; z-index: 5; transform: translate(-50%, 18rem); display: flex; flex-direction: column; min-width: 190rem; padding: 12rem 14rem; border-radius: 18rem;
     background-color: rgba(var(--bgc), 0.97); box-shadow: 0 2rem 12rem rgba(var(--shade), 0.3); color: $ink; font-size: 13rem;

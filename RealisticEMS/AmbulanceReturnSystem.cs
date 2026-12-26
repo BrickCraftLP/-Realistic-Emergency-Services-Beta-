@@ -1,3 +1,5 @@
+using Colossal.Entities;
+using Game.Citizens;
 using Game;
 using Game.Common;
 using Game.Pathfind;
@@ -30,6 +32,7 @@ namespace RealisticEMS
             base.OnCreate();
             m_Heli = World.GetOrCreateSystemManaged<HelicopterSystem>();
             m_Hospitals = World.GetOrCreateSystemManaged<HospitalSelectionSystem>();
+            m_Units = World.GetOrCreateSystemManaged<UnitNamingSystem>();
             // PathOwner = moving vehicle; parked ambulances lose it in ParkCar.
             m_Query = GetEntityQuery(ComponentType.ReadWrite<Ambulance>(), ComponentType.ReadOnly<PathOwner>(), ComponentType.ReadOnly<Owner>(), ComponentType.ReadOnly<Target>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
@@ -38,15 +41,11 @@ namespace RealisticEMS
 
         private readonly Dictionary<Entity, int> m_Attempts = new Dictionary<Entity, int>();      // ambulance -> failed hospital searches this trip
         private readonly Dictionary<Entity, Entity> m_Borrowed = new Dictionary<Entity, Entity>(); // ambulance -> real owner while a hospital is borrowed
+        private readonly HashSet<Entity> m_Redirected = new HashSet<Entity>(); // ward check done for this transport
+        private readonly HashSet<Entity> m_HomeChecked = new HashSet<Entity>(); // same, after a failed search sent it back to its own hospital
+        private UnitNamingSystem m_Units;
 
-        private void Retarget(Entity e, Entity target)
-        {
-            var pathOwner = EntityManager.GetComponentData<PathOwner>(e);
-            var t = EntityManager.GetComponentData<Target>(e);
-            VehicleUtils.SetTarget(ref pathOwner, ref t, target);
-            EntityManager.SetComponentData(e, pathOwner);
-            EntityManager.SetComponentData(e, t);
-        }
+        private void Retarget(Entity e, Entity target) => VehicleOps.Retarget(EntityManager, e, target);
 
         /// <summary>
         /// Moves the vehicle to another owner's OwnedVehicle buffer too. Vanilla only removes a deleted vehicle from its
@@ -88,6 +87,24 @@ namespace RealisticEMS
             }
         }
 
+        /// <summary>
+        /// Ambulances bringing a patient to this hospital. Only those already checked (or on the vanilla way home with
+        /// one) count, so the first ones keep their place and two deciding in the same tick do not both turn away.
+        /// </summary>
+        private int OnTheWay(Entity hospital, Entity self, NativeArray<Entity> entities, NativeArray<Ambulance> ambulances)
+        {
+            int n = 0;
+            for (int i = 0; i < entities.Length; i++)
+            {
+                var state = ambulances[i].m_State;
+                var v = entities[i];
+                if (v == self || (state & (AmbulanceFlags.Transporting | AmbulanceFlags.FindHospital)) != AmbulanceFlags.Transporting
+                    || (state & AmbulanceFlags.Returning) == 0 && !m_Redirected.Contains(v)) continue;
+                if (EntityManager.GetComponentData<Target>(v).m_Target == hospital && !EntityManager.HasComponent<Game.Vehicles.Helicopter>(v)) n++;
+            }
+            return n;
+        }
+
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
@@ -116,17 +133,101 @@ namespace RealisticEMS
                 }
                 // Heading home without a critical patient: no blue lights (vanilla only re-evaluates them on a new path).
                 const AmbulanceFlags urgent = AmbulanceFlags.Transporting | AmbulanceFlags.Critical;
-                if ((a.m_State & AmbulanceFlags.Returning) != 0 && (a.m_State & urgent) != urgent && EntityManager.HasComponent<Car>(entities[i])
+                if ((a.m_State & AmbulanceFlags.Returning) != 0 && (a.m_State & urgent) != urgent
                     && !ResponderDispatchSystem.HeldAt.ContainsKey(entities[i])) // fire standby: lights stay on while held
+                    VehicleOps.Lights(EntityManager, entities[i], false);
+                // On the way to a call: always with blue lights. Vanilla drops them on a new path once the request is gone.
+                else if ((a.m_State & (AmbulanceFlags.Dispatched | AmbulanceFlags.Returning | AmbulanceFlags.Transporting | AmbulanceFlags.AtTarget)) == AmbulanceFlags.Dispatched
+                    && EntityManager.HasComponent<Game.Objects.Moving>(entities[i]) && !OnSceneCareSystem.OnScene(EntityManager, entities[i])
+                    && !CrewHoldSystem.Held.Contains(entities[i]) && !StationFleetSystem.Alerted(EntityManager, entities[i]))
+                    VehicleOps.Lights(EntityManager, entities[i], true);
+                // City of the call: read when the transport starts, the ambulance is still there. ponytail: not saved, after loading it is where the ambulance is
+                if ((a.m_State & AmbulanceFlags.Transporting) == 0) m_CallCity.Remove(entities[i]);
+                else if (!m_CallCity.ContainsKey(entities[i])) m_CallCity[entities[i]] = Cities.At(EntityManager, EntityManager.GetComponentData<Game.Objects.Transform>(entities[i]).m_Position);
+                // Wards: a patient on the way to a hospital without the matching ward, or whose ward has used up its ambulance
+                // share, goes to the nearest hospital that fits, by borrowing it as owner like attempt 2 below (vanilla delivers
+                // there on "return home"). Wherever they end up, the patient is tagged as brought in by ambulance.
+                // A failed hospital search sends the ambulance of a hospital back there ("return home"), whatever that hospital treats: checked once too.
+                var phase = a.m_State & (AmbulanceFlags.Transporting | AmbulanceFlags.Returning | AmbulanceFlags.FindHospital);
+                bool failedHome = phase == (AmbulanceFlags.Transporting | AmbulanceFlags.Returning) && EntityManager.HasBuffer<Game.Buildings.Patient>(EntityManager.GetComponentData<Owner>(entities[i]).m_Owner);
+                if ((phase == AmbulanceFlags.Transporting || failedHome)
+                    && !m_Borrowed.ContainsKey(entities[i]) && a.m_TargetPatient != Entity.Null && (failedHome ? m_HomeChecked : m_Redirected).Add(entities[i]))
                 {
-                    var car = EntityManager.GetComponentData<Car>(entities[i]);
-                    if ((car.m_Flags & CarFlags.Emergency) != 0)
+                    var patient = a.m_TargetPatient;
+                    var wcode = m_Units.TryGetCode(entities[i], out var c) ? c : null;
+                    var (injured, age) = WardSystem.PatientKind(EntityManager, patient);
+                    var dest = EntityManager.GetComponentData<Target>(entities[i]).m_Target;
+                    var from = EntityManager.GetComponentData<Game.Objects.Transform>(entities[i]).m_Position;
+                    var to = Entity.Null; string why = null, need = null; // need: specialist ward this patient goes to
+                    // Helicopters and doctor cars ignore cities. A special ward may be in another city, if none closer to the call's city has it.
+                    var station = EntityManager.HasComponent<Game.Vehicles.Helicopter>(entities[i]) || NefDispatchSystem.IsNef(EntityManager, entities[i])
+                        ? Entity.Null : EntityManager.GetComponentData<Owner>(entities[i]).m_Owner;
+                    var callCity = m_CallCity[entities[i]];
+                    int rank = Cities.HospitalRank(EntityManager, callCity, station, dest);
+                    bool severe = wcode != null && wcode.Level >= AmpdsLevel.Delta;
+                    bool wantsUni = severe && !WardSystem.IsUniversity(EntityManager, dest); // a university hospital with the same ward goes first
+                    foreach (var ward in WardSystem.WardsFor(wcode, injured, age))
                     {
-                        car.m_Flags &= ~CarFlags.Emergency;
-                        EntityManager.SetComponentData(entities[i], car);
-                        if (!EntityManager.HasComponent<EffectsUpdated>(entities[i])) EntityManager.AddComponent<EffectsUpdated>(entities[i]);
+                        bool fits = WardSystem.WardFree(EntityManager, dest, ward) && !WardSystem.Refuses(EntityManager, dest, wcode, injured, age);
+                        if (fits && rank == 0 && !wantsUni) { to = dest; need = ward; break; }
+                        to = WardSystem.FindWardHospital(EntityManager, ward, wcode, injured, age, from, callCity, station);
+                        int found = to == Entity.Null ? int.MaxValue : Cities.HospitalRank(EntityManager, callCity, station, to);
+                        if (fits && (found > rank || found == rank && !(wantsUni && WardSystem.IsUniversity(EntityManager, to)))) to = dest; // nearest by road stays
+                        if (to != Entity.Null) { why = need = ward; break; }
+                    }
+                    if (to == Entity.Null && WardSystem.Refuses(EntityManager, dest, wcode, injured, age))
+                    {
+                        to = WardSystem.FindWardHospital(EntityManager, null, wcode, injured, age, from, callCity, station); // none: stays with the original
+                        why = "room (ambulance share used up)";
+                    }
+                    if (to == Entity.Null && rank > 0)
+                    {
+                        to = WardSystem.FindWardHospital(EntityManager, null, wcode, injured, age, from, callCity, station);
+                        int better = to == Entity.Null ? rank : Cities.HospitalRank(EntityManager, callCity, station, to);
+                        why = better == 0 ? "a hospital in the city of the call" : "a hospital its own city allows";
+                        if (better >= rank) to = Entity.Null; // the nearest by road stays
+                    }
+                    // Every fitting hospital is full or closed: the nearest fitting one all the same, never one without a ward for this patient.
+                    if (to == Entity.Null && !WardSystem.Suits(EntityManager, dest, wcode, patient))
+                    {
+                        to = HospitalSelectionSystem.FindNearestHospital(EntityManager, patient, from, callCity, station, wcode);
+                        why = "a hospital that treats this (all of them are full)";
+                        if (to != Entity.Null && !WardSystem.Suits(EntityManager, to, wcode, patient)) to = Entity.Null; // the city has none
+                    }
+                    // Too many ambulances on their way there already: the next one that has room. None: stays.
+                    var goal = to != Entity.Null ? to : dest;
+                    var self = entities[i];
+                    bool Busy(Entity h) => OnTheWay(h, self, entities, ambulances) >= HospitalSelectionSystem.RoadLimit(EntityManager, h);
+                    if (station != Entity.Null && Busy(goal)) // no station: helicopter or doctor car
+                    {
+                        var other = WardSystem.FindWardHospital(EntityManager, need, wcode, injured, age, from, callCity, station, Busy);
+                        if (other != Entity.Null && Cities.HospitalRank(EntityManager, callCity, station, other) <= Cities.HospitalRank(EntityManager, callCity, station, goal))
+                        { to = other; why = "a shorter queue"; }
+                    }
+                    if (to != Entity.Null && to != dest)
+                    {
+                        m_Borrowed[entities[i]] = EntityManager.GetComponentData<Owner>(entities[i]).m_Owner;
+                        SetOwner(entities[i], to);
+                        a.m_State |= AmbulanceFlags.Returning;
+                        ambulances[i] = a; changed = true;
+                        Retarget(entities[i], to);
+                        Log.Info($"wards: ambulance={entities[i].Index} code {wcode} needs {why}, to hospital={to.Index} instead of {dest.Index}");
+                        dest = to;
+                    }
+                    // Given on the way: nobody dies in a vehicle, so it counts from the first death roll in the hospital.
+                    if (severe && WardSystem.IsUniversity(EntityManager, dest) && EntityManager.TryGetComponent(patient, out Game.Citizens.Citizen citizen))
+                    {
+                        citizen.m_Health = (byte)System.Math.Min(100, citizen.m_Health + WardSystem.UniversityHealth);
+                        EntityManager.SetComponentData(patient, citizen);
+                    }
+                    int receiving = WardSystem.ReceivingWard(EntityManager, dest, wcode, injured, age);
+                    if (receiving >= 0)
+                    {
+                        if (!EntityManager.HasComponent<ByAmbulance>(patient)) EntityManager.AddComponent<ByAmbulance>(patient);
+                        EntityManager.SetComponentData(patient, new ByAmbulance { m_Hospital = dest, m_Ward = receiving });
                     }
                 }
+                if ((a.m_State & AmbulanceFlags.Transporting) == 0) { m_Redirected.Remove(entities[i]); m_HomeChecked.Remove(entities[i]); }
                 // Hospital pathfind failed: vanilla brings the patient to the ambulance's own building (the depot,
                 // which loops). Attempt 1: search again with the full-hospital filter suspended. Attempt 2: borrow the
                 // nearest suitable hospital as owner, so vanilla's return-to-owner trip (with SpecialParking into the
@@ -156,7 +257,7 @@ namespace RealisticEMS
                     else if (attempt == 2)
                     {
                         var from = EntityManager.GetComponentData<Game.Objects.Transform>(ent).m_Position;
-                        var hospital = HospitalSelectionSystem.FindNearestHospital(EntityManager, a.m_TargetPatient, from);
+                        var hospital = HospitalSelectionSystem.FindNearestHospital(EntityManager, a.m_TargetPatient, from, m_CallCity[ent], EntityManager.GetComponentData<Owner>(ent).m_Owner, m_Units.TryGetCode(ent, out var callCode) ? callCode : null);
                         if (hospital != Entity.Null)
                         {
                             m_Borrowed[ent] = EntityManager.GetComponentData<Owner>(ent).m_Owner;
@@ -187,7 +288,8 @@ namespace RealisticEMS
                     else if ((a.m_State & AmbulanceFlags.Transporting) != 0) m_LastCall.Remove(e);
                 }
             }
-            if (changed) m_Query.CopyFromComponentDataArray(ambulances);
+            // By entity, not CopyFromComponentDataArray: Lights adds a component, which reorders the query and gave ambulances each other's state.
+            if (changed) for (int i = 0; i < ambulances.Length; i++) EntityManager.SetComponentData(entities[i], ambulances[i]);
             if (log)
             {
                 foreach (var kv in m_LastState) if (!seen.ContainsKey(kv.Key)) LogVanished(kv.Key, kv.Value);
@@ -198,9 +300,10 @@ namespace RealisticEMS
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_Attempts.Clear(); m_Borrowed.Clear(); m_LastCall.Clear(); m_LastState.Clear();
+            m_Attempts.Clear(); m_Borrowed.Clear(); m_Redirected.Clear(); m_HomeChecked.Clear(); m_CallCity.Clear(); m_LastCall.Clear(); m_LastState.Clear();
         }
 
+        private readonly Dictionary<Entity, Entity> m_CallCity = new Dictionary<Entity, Entity>(); // transporting ambulance -> city of its call
         private readonly Dictionary<Entity, (Entity patient, Entity target)> m_LastCall = new Dictionary<Entity, (Entity, Entity)>(); // last call while Dispatched
 
         private static string OwnerKind(EntityManager em, Entity owner) =>

@@ -19,8 +19,16 @@ namespace RealisticEMS
     /// </summary>
     public partial class HospitalSelectionSystem : GameSystemBase
     {
+        /// <summary>
+        /// The step before, of and after every 16th: vanilla refreshes hospitals (every 256 steps, offset 16), police (128) and
+        /// fire stations (112) only on such steps. Before: orders over the limit are dropped before vanilla takes them.
+        /// After: corrections made later in the same step are seen.
+        /// </summary>
+        public static bool AroundStationTick(uint frame) => ((frame + 1) & 15) < 3;
+
         private const HospitalFlags CureFlags = HospitalFlags.CanCureDisease | HospitalFlags.CanCureInjury;
         private EntityQuery m_Query;
+        private Game.Simulation.SimulationSystem m_Simulation;
         private bool m_LastAnyRoom = true;
         private int m_SuspendFrames;
         private readonly System.Collections.Generic.Dictionary<Entity, HospitalFlags> m_Cleared = new System.Collections.Generic.Dictionary<Entity, HospitalFlags>();
@@ -55,13 +63,18 @@ namespace RealisticEMS
         /// <summary>Single rule for "may this building receive a patient". Depots (0 beds) never get HasRoomForPatients.</summary>
         public static bool CanAcceptPatients(in Hospital hospital) => (hospital.m_Flags & HospitalFlags.HasRoomForPatients) != 0;
 
+        /// <summary>Ambulances that may be on the way to a hospital at once, by its emergency beds (<see cref="WardSystem.EmergencyBeds"/>): more queue up on the street in front of it.</summary>
+        // ponytail: 1 per 2 emergency beds, at least 2; make it a setting if players want to tune it
+        public static int RoadLimit(int emergencyBeds) => math.max(2, (int)math.round(emergencyBeds / 2f));
+        public static int RoadLimit(EntityManager em, Entity hospital) => RoadLimit(WardSystem.EmergencyBeds(em, hospital));
+
         /// <summary>
         /// Last-resort target when the vanilla hospital pathfind finds nothing (e.g. patient health outside every
         /// hospital's range): nearest building with beds that treats this kind of problem, free beds preferred.
         /// Ignores health range on purpose; HospitalAISystem only evicts on disease/injury mismatch.
         /// </summary>
         // ponytail: straight-line distance, O(hospitals). Fine for city-scale counts.
-        public static Entity FindNearestHospital(EntityManager em, Entity patient, float3 from)
+        public static Entity FindNearestHospital(EntityManager em, Entity patient, float3 from, Entity callCity = default, Entity station = default, AmpdsCode code = null)
         {
             var flags = em.HasComponent<HealthProblem>(patient) ? em.GetComponentData<HealthProblem>(patient).m_Flags : HealthProblemFlags.Sick;
             using var query = em.CreateEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.ReadOnly<PrefabRef>(),
@@ -80,6 +93,8 @@ namespace RealisticEMS
                 if ((flags & HealthProblemFlags.Injured) != 0 && !data.m_TreatInjuries) continue;
                 float score = math.distance(from, em.GetComponentData<Game.Objects.Transform>(h).m_Position);
                 if (!CanAcceptPatients(em.GetComponentData<Hospital>(h))) score += 100000f; // full: only if nothing else
+                if (!WardSystem.Suits(em, h, code, patient)) score += 100000000f; // no ward for this patient: last resort
+                score += 1000000f * Cities.HospitalRank(em, callCity, station, h);
                 if (score < bestScore) { bestScore = score; best = h; }
             }
             return best;
@@ -88,6 +103,10 @@ namespace RealisticEMS
         protected override void OnCreate()
         {
             base.OnCreate();
+            m_Simulation = World.GetOrCreateSystemManaged<Game.Simulation.SimulationSystem>();
+            const SystemUpdatePhase Phase = SystemUpdatePhase.GameSimulation;
+            foreach (var vanilla in new GameSystemBase[] { World.GetOrCreateSystemManaged<Game.Simulation.HospitalAISystem>(), World.GetOrCreateSystemManaged<Game.Simulation.PoliceStationAISystem>(), World.GetOrCreateSystemManaged<Game.Simulation.FireStationAISystem>() })
+                if (vanilla.GetUpdateInterval(Phase) % 16 != 0 || vanilla.GetUpdateOffset(Phase) % 16 != 0) Log.Error($"{vanilla.GetType().Name} runs at other steps now: AroundStationTick is wrong");
             m_Query = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             RequireForUpdate(m_Query);
         }
@@ -96,9 +115,10 @@ namespace RealisticEMS
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
+            bool suspended = m_SuspendFrames-- > 0;
+            if (!AroundStationTick(m_Simulation.frameIndex)) return;
             HideHelicopters();
-            if (m_SuspendFrames-- > 0) return;
-            Hide();
+            if (!suspended) Hide();
         }
 
         /// <summary>
@@ -129,7 +149,6 @@ namespace RealisticEMS
         {
             if (m_SuspendFrames > 0) return;
             bool outsideOff = !Mod.Setting.OutsideHospitals;
-            if (!Mod.Setting.RejectFullHospitals && !outsideOff) return;
             // ponytail: HasRoomForPatients is refreshed by HospitalAISystem every 256 frames, so a hospital that fills
             // between ticks still accepts until then. Count Patient buffers against combined HospitalData if that matters.
             var hospitals = m_Query.ToComponentDataArray<Hospital>(Allocator.Temp);
@@ -152,9 +171,10 @@ namespace RealisticEMS
             {
                 var h = hospitals[i];
                 bool hide = hideFull && !CanAcceptPatients(h) || outsideOff && IsOutside(EntityManager, entities[i]);
-                if (!hide || (h.m_Flags & CureFlags) == 0) continue;
-                m_Cleared[entities[i]] = h.m_Flags & CureFlags;
-                h.m_Flags &= ~CureFlags;
+                var drop = (hide ? CureFlags : 0) | WardSystem.Drop(EntityManager, entities[i]); // wards: patients its plan cannot take, or closed by hand
+                if ((h.m_Flags & drop) == 0) continue;
+                m_Cleared[entities[i]] = (m_Cleared.TryGetValue(entities[i], out var was) ? was : 0) | h.m_Flags & drop;
+                h.m_Flags &= ~drop;
                 hospitals[i] = h;
                 changed = true;
             }
@@ -170,6 +190,7 @@ namespace RealisticEMS
     /// </summary>
     public partial class HospitalRevealSystem : GameSystemBase
     {
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => 16; // same as HealthProblemSystem, whose offset it inherits
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Reveal();
@@ -177,9 +198,103 @@ namespace RealisticEMS
 
     public partial class HospitalRehideSystem : GameSystemBase
     {
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => 16; // same as HealthProblemSystem, whose offset it inherits
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick() => World.GetExistingSystemManaged<HospitalSelectionSystem>().Hide();
+    }
+
+    /// <summary>
+    /// Sick or lightly injured people who go to a hospital on their own. The vanilla search knows CanCure* flags but not the
+    /// patient's age, so where a ward plan refuses this patient (WardSystem.Suits) the trip gets a fitting hospital
+    /// as its target before TripNeededSystem searches. The ambulance share does not count for them.
+    /// </summary>
+    public partial class WalkInSystem : GameSystemBase
+    {
+        private const uint RetryFrames = 8192;
+        private EntityQuery m_Trips, m_Hospitals;
+        private readonly System.Collections.Generic.Dictionary<Entity, uint> m_Sent = new System.Collections.Generic.Dictionary<Entity, uint>();
+
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => 16; // same as TripNeededSystem, whose offset it inherits
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            m_Trips = GetEntityQuery(ComponentType.ReadWrite<TripNeeded>(), ComponentType.ReadOnly<HealthProblem>(), ComponentType.ReadOnly<Citizen>(), ComponentType.ReadOnly<CurrentBuilding>(),
+                ComponentType.Exclude<Game.Pathfind.PathInformation>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_Hospitals = GetEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            RequireForUpdate(m_Trips);
+            RequireForUpdate(GetEntityQuery(ComponentType.ReadOnly<HospitalWards>())); // without a ward plan vanilla is right
+        }
+
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            m_Sent.Clear(); // people of the old city
+        }
+
+        private Guard m_Guard;
+        protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+        private void Tick()
+        {
+            if (!Mod.Setting.WardPlanning) return;
+            const HealthProblemFlags notWalking = HealthProblemFlags.Dead | HealthProblemFlags.RequireTransport | HealthProblemFlags.InDanger | HealthProblemFlags.Trapped | HealthProblemFlags.NoHealthcare;
+            uint now = World.GetExistingSystemManaged<Game.Simulation.SimulationSystem>().frameIndex;
+            using var people = m_Trips.ToEntityArray(Allocator.Temp);
+            foreach (var e in people)
+            {
+                if ((EntityManager.GetComponentData<HealthProblem>(e).m_Flags & notWalking) != 0) continue;
+                var trips = EntityManager.GetBuffer<TripNeeded>(e);
+                for (int i = 0; i < trips.Length; i++)
+                {
+                    var trip = trips[i];
+                    if (trip.m_Purpose != Purpose.Hospital || trip.m_TargetAgent != Entity.Null) continue;
+                    // Back again so soon: no way to the hospital we chose. Vanilla picks one that can be reached.
+                    if (m_Sent.TryGetValue(e, out var sent) && now - sent < RetryFrames) break;
+                    var to = Fitting(e);
+                    if (to == Entity.Null) break;
+                    trip.m_TargetAgent = to;
+                    trips[i] = trip;
+                    if (m_Sent.Count > 4096) m_Sent.Clear();
+                    m_Sent[e] = now;
+                    break;
+                }
+            }
+        }
+
+        /// <summary>Nearest hospital that treats this patient. Null when vanilla cannot pick a wrong one, or when none fits.</summary>
+        // ponytail: straight-line distance like FindNearestHospital
+        private Entity Fitting(Entity patient)
+        {
+            var building = EntityManager.GetComponentData<CurrentBuilding>(patient).m_CurrentBuilding;
+            if (!EntityManager.HasComponent<Game.Objects.Transform>(building)) return Entity.Null;
+            var from = EntityManager.GetComponentData<Game.Objects.Transform>(building).m_Position;
+            var district = EntityManager.HasComponent<Game.Areas.CurrentDistrict>(building) ? EntityManager.GetComponentData<Game.Areas.CurrentDistrict>(building).m_District : Entity.Null;
+            var districts = GetBufferLookup<Game.Areas.ServiceDistrict>(true);
+            var (injured, age) = WardSystem.PatientKind(EntityManager, patient);
+            var kind = injured ? HospitalFlags.CanCureInjury : HospitalFlags.CanCureDisease;
+            int health = EntityManager.GetComponentData<Citizen>(patient).m_Health;
+            using var hospitals = m_Hospitals.ToEntityArray(Allocator.Temp);
+            Entity best = Entity.Null;
+            float bestScore = float.MaxValue;
+            bool wrong = false;
+            foreach (var h in hospitals)
+            {
+                // the same conditions as the vanilla search; full and closed hospitals have their flags cleared (Hide)
+                var hospital = EntityManager.GetComponentData<Hospital>(h);
+                if ((hospital.m_Flags & kind) == 0 || health < hospital.m_MinHealth || health > hospital.m_MaxHealth) continue;
+                if (!Game.Areas.AreaUtils.CheckServiceDistrict(district, h, districts)) continue;
+                if (WardSystem.TryPlan(EntityManager, h, out var plan) && !WardSystem.Suits(plan.m_Plan.ToString(), null, injured, age)) { wrong = true; continue; }
+                float score = math.distance(from, EntityManager.GetComponentData<Game.Objects.Transform>(h).m_Position);
+                if (!HospitalSelectionSystem.CanAcceptPatients(hospital))
+                {
+                    if (WardSystem.BedLimit(EntityManager, h) <= 0) continue; // ambulance depot
+                    score += 100000f; // full: only if nothing else
+                }
+                if (score < bestScore) { bestScore = score; best = h; }
+            }
+            return wrong ? best : Entity.Null;
+        }
     }
 
     /// <summary>
@@ -219,7 +334,7 @@ namespace RealisticEMS
                 if (HospitalSelectionSystem.IsOutside(EntityManager, entities[i]) || !EntityManager.HasComponent<PrefabRef>(entities[i])) continue;
                 var prefab = EntityManager.GetComponentData<PrefabRef>(entities[i]).m_Prefab;
                 if (!EntityManager.HasComponent<HospitalData>(prefab)) continue;
-                caps[i] = EntityManager.GetComponentData<HospitalData>(prefab).m_PatientCapacity;
+                caps[i] = BedCapacitySystem.Vanilla(EntityManager, prefab);
                 maxCap = math.max(maxCap, caps[i]);
             }
             bool changed = false;

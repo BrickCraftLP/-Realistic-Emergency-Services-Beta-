@@ -5,7 +5,7 @@ import { M3, Switch } from "./station-section";
 import { duration } from "./patrol-section";
 
 // Panel while a patrol route is drawn on the map (PatrolRouteToolSystem / PatrolToolUISystem, PatrolRouteUI.cs).
-interface ToolState { active: boolean; phase: "station" | "start" | "draw"; station: string; message: string; name: string; color: string; points: number; stops: number; lengthM: number; lapMin: number; stopMode: boolean; selected: number; selectedMin: number; selectedRoad: string; selectedCrime: number; hotspots: boolean; hot: { name: string; kind: number; crime: number; trend: number; lastMin: number; day: number; night: number }[]; counts: number[]; }
+interface ToolState { shape: number; canUndo: boolean; canRedo: boolean; noWay: string[]; active: boolean; phase: "station" | "start" | "draw"; station: string; message: string; name: string; color: string; points: number; stops: number; lengthM: number; lapMin: number; stopMode: boolean; selected: number; selectedMin: number; selectedRoad: string; selectedCrime: number; hotspots: boolean; hot: { name: string; kind: number; crime: number; trend: number; lastMin: number; day: number; night: number }[]; counts: number[]; }
 const state$ = bindValue<ToolState | null>("patrolTool", "state", null);
 
 export const PatrolTool = () => {
@@ -58,9 +58,16 @@ export const PatrolTool = () => {
                     <div>{t("Wegpunkt ziehen: verschieben · Linie ziehen: Wegpunkt einfügen", "Drag a waypoint: move it · Drag the line: insert a waypoint",
                         "Glisser un point : le déplacer · Glisser la ligne : insérer un point", "Arrastrar un punto: moverlo · Arrastrar la línea: insertar un punto")}</div>
                     <div>{t("Karte zeigt die Kriminalität: rote Gebiete brauchen Streife", "The map shows crime: red areas need patrols")}</div>
-                    <div>{t("Rechtsklick: letzten Wegpunkt entfernen · Esc: fertig", "Right click: remove last waypoint · Esc: done")}</div>
+                    <div>{t("Rechtsklick: Wegpunkt unter der Maus entfernen, sonst den letzten · Esc: fertig", "Right click: remove the waypoint under the cursor, else the last · Esc: done")}</div>
+                    <div>{t("Strg+Z: rückgängig · Strg+Y: wiederholen", "Ctrl+Z: undo · Ctrl+Y: redo")}</div>
                 </>}
             </div>
+            {s.phase === "draw" && <div style={{ display: "flex", margin: "10rem -3rem 0" }}>
+                {[t("Rundkurs", "Loop"), t("Hin und zurück", "There and back"), t("Endet an der Wache", "Ends at station")].map((label, i) =>
+                    <button key={i} aria-pressed={s.shape === i} onClick={() => trigger("patrolTool", "shape", i)} style={{ ...btn(s.shape === i), margin: "0 3rem", height: "32rem", fontSize: "13rem" }}>{label}</button>)}
+            </div>}
+            {s.phase === "draw" && s.noWay.length > 0 && <div role="alert" style={{ fontSize: "13rem", color: "#ffb4ab", marginTop: "6rem" }}>
+                {`${t("Kein befahrbarer Weg zwischen Wegpunkten", "No drivable way between waypoints")}: ${s.noWay.join(", ")}`}</div>}
             {s.phase === "draw" && s.selected >= 0 && <div style={{ ...card, backgroundColor: "#4a4322" }}>
                 <div style={{ fontSize: "14rem", fontWeight: 700 }}>
                     {t(`Wegpunkt ${s.selected + 1}`, `Waypoint ${s.selected + 1}`, `Point ${s.selected + 1}`, `Punto ${s.selected + 1}`)}{s.selectedRoad && ` · ${s.selectedRoad}`}</div>
@@ -108,7 +115,8 @@ export const PatrolTool = () => {
             </div>}
             </>}
             <div style={{ display: "flex", margin: mini ? "10rem -4rem 0" : "0 -4rem" }}>
-                <button style={btn(false)} disabled={s.points === 0} onClick={() => trigger("patrolTool", "undo")}>{t("Rückgängig", "Undo")}</button>
+                <button style={{ ...btn(false), opacity: s.canUndo ? 1 : 0.4 }} disabled={!s.canUndo} onClick={() => trigger("patrolTool", "undo")}>{t("Rückgängig", "Undo")}</button>
+                <button style={{ ...btn(false), opacity: s.canRedo ? 1 : 0.4 }} disabled={!s.canRedo} onClick={() => trigger("patrolTool", "redo")}>{t("Wiederholen", "Redo")}</button>
                 {s.phase === "draw" && <button style={btn(false)} onClick={() => trigger("patrolTool", "cancel")}>{t("Abbrechen", "Cancel")}</button>}
                 <button style={btn(true)} onClick={() => trigger("patrolTool", "done")}>{t("Fertig", "Done")}</button>
             </div>

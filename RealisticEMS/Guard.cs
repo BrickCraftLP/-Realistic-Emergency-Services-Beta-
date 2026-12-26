@@ -38,12 +38,12 @@ namespace RealisticEMS
         private static int s_Frame = -1, s_Frames, s_Hitches, s_ModHitches, s_Gc;
         private static double s_Longest;
         private static string s_Worst = "";
-        private long m_Total, m_Max;
+        private long m_Total, m_Max, m_Bytes;
 
         private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
         /// <summary>First module of a new frame: books the frame before it.</summary>
-        // ponytail: includes time a module waits for the game's own jobs.
+        // ponytail: includes time a module waits for the game's own jobs, and memory other threads take meanwhile.
         private static void Frame()
         {
             int frame = UnityEngine.Time.frameCount;
@@ -64,7 +64,13 @@ namespace RealisticEMS
             for (int i = 0; i < s_All.Count && i < 6; i++) top.Add($"{s_All[i].m_Name} {Ms(s_All[i].m_Total) / s_Frames:0.00}/{Ms(s_All[i].m_Max):0}");
             int gc = GC.CollectionCount(0);
             Log.Info($"frame times: avg {Ms(now - s_Since) / s_Frames:0.0} ms, longest {s_Longest:0} ms, over {HitchMs} ms: {s_Hitches} of {s_Frames}; this mod avg {Ms(s_ModTotal) / s_Frames:0.00} ms, over 10 ms: {s_ModHitches}; gc {gc - s_Gc}; avg/max ms: {string.Join(", ", top)}");
-            foreach (var g in s_All) g.m_Total = g.m_Max = 0;
+            s_All.Sort((a, b) => b.m_Bytes.CompareTo(a.m_Bytes));
+            long bytes = 0;
+            foreach (var g in s_All) bytes += g.m_Bytes;
+            top.Clear();
+            for (int i = 0; i < s_All.Count && i < 6; i++) top.Add($"{s_All[i].m_Name} {s_All[i].m_Bytes / 1048576.0:0.0}");
+            Log.Info($"memory: this mod {bytes / 1048576.0:0.0} MB per minute, heap {GC.GetTotalMemory(false) / 1048576} MB; MB: {string.Join(", ", top)}");
+            foreach (var g in s_All) g.m_Total = g.m_Max = g.m_Bytes = 0;
             s_Gc = gc; s_Since = now; s_ModTotal = 0; s_Frames = s_Hitches = s_ModHitches = 0; s_Longest = 0;
         }
 
@@ -72,10 +78,10 @@ namespace RealisticEMS
         {
             if (m_Wait > 0) { m_Wait--; return; }
             Frame();
-            long t0 = Stopwatch.GetTimestamp();
+            long t0 = Stopwatch.GetTimestamp(), heap = GC.GetTotalMemory(false);
             try { m_Tick(); }
             catch (Exception e) { Fail(e); return; }
-            finally { long d = Stopwatch.GetTimestamp() - t0; m_Total += d; m_Max = Math.Max(m_Max, d); s_FrameMod += d; if (d > s_WorstTicks) { s_WorstTicks = d; s_Worst = m_Name; } }
+            finally { long d = Stopwatch.GetTimestamp() - t0; m_Total += d; m_Max = Math.Max(m_Max, d); m_Bytes += Math.Max(0, GC.GetTotalMemory(false) - heap); s_FrameMod += d; if (d > s_WorstTicks) { s_WorstTicks = d; s_Worst = m_Name; } }
             if (m_Fails > 0) { Log.Info($"{m_Name} recovered after {m_Fails} failed attempt(s)", m_File, 0); m_Fails = 0; }
         }
 

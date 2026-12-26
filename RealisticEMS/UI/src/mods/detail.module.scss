@@ -1,0 +1,42 @@
+// M3 dark scheme on the vanilla info panel. cohtml: no gap / grid, so spacing is margins.
+$surface: #1d2024; $high: #282a2f; $on: #e2e2e9; $variant: #c4c6d0; $primary: #aac7ff; $on-primary: #0a305f; $container: #284777; $on-container: #d6e3ff; $error: #ffb4ab;
+$ease: cubic-bezier(0.23, 1, 0.32, 1);
+
+.window { display: flex; flex-direction: column; padding: 8rem 10rem 10rem; color: $on; font-size: 13rem; line-height: 18rem; }
+.hero { padding: 14rem 16rem; border-radius: 28rem; background-color: $container; color: $on-container; .support { color: $on-container; } }
+.row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
+.grow { flex: 1; min-width: 0; }
+.headline { flex: 1; min-width: 0; margin-right: 8rem; font-size: 18rem; line-height: 24rem; font-weight: 700; }
+.display { font-size: 36rem; line-height: 44rem; font-weight: 700; }
+.support { margin-top: 2rem; color: $variant; font-size: 12rem; line-height: 16rem; }
+.step { margin-top: 10rem; .track { margin-top: 4rem; } }
+.code { flex: none; padding: 4rem 12rem; border-radius: 14rem; font-weight: 700; }
+.lvE { background-color: #d32f2f; color: #ffffff; }
+.lvD { background-color: #e8590c; color: #ffffff; }
+.lvC { background-color: #f2b705; color: #201a00; }
+.lvB { background-color: #3ba55d; color: #ffffff; }
+.lvA { background-color: #3b82c4; color: #ffffff; }
+.lvO { background-color: #8e9099; color: #ffffff; }
+.open, .closed { flex: none; padding: 4rem 12rem; border-radius: 14rem; font-weight: 700; }
+.open { background-color: $primary; color: $on-primary; }
+.closed { background-color: $error; color: #690005; }
+.track { width: 100%; height: 10rem; margin-top: 8rem; border-radius: 5rem; overflow: hidden; background-color: rgba(226, 226, 233, 0.18); }
+.fill, .fillHot { height: 10rem; border-radius: 5rem; transition: width 240ms $ease; }
+.fill { background-color: $primary; }
+.fillHot { background-color: $error; }
+.tiles { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; margin-top: 8rem; }
+.tile { width: 49%; margin-bottom: 6rem; padding: 10rem 12rem; border-radius: 16rem; background-color: $high;
+    b { display: block; font-size: 16rem; line-height: 22rem; font-weight: 700; }
+    span { display: block; color: $variant; font-size: 11rem; line-height: 16rem; } }
+.head { margin: 8rem 4rem 6rem; color: $primary; font-size: 12rem; line-height: 16rem; font-weight: 700; }
+.unit, .unitSelf { display: flex; flex-direction: column; width: 100%; margin: 0 0 4rem; padding: 10rem 14rem 12rem; border: none; border-radius: 20rem; background-color: $high; color: $on; text-align: left; cursor: pointer; transition: transform 140ms $ease, background-color 140ms ease; }
+.unit:hover, .unitSelf:hover { background-color: #33353a; }
+.unit:active, .unitSelf:active { transform: scale(0.97); }
+.unitSelf { border-width: 2rem; border-style: solid; border-color: $primary; }
+.title { flex: 1; min-width: 0; margin-right: 8rem; font-size: 14rem; font-weight: 700; }
+.meta { flex: none; margin-left: 8rem; color: $variant; font-size: 12rem; }
+.button { display: flex; align-items: center; justify-content: center; width: 100%; height: 48rem; margin: 2rem 0 6rem; border: none; border-radius: 24rem; background-color: $primary; color: $on-primary; font-size: 14rem; font-weight: 700; cursor: pointer; transition: transform 140ms $ease, border-radius 140ms $ease; }
+.button:hover { border-radius: 16rem; }
+.button:active { transform: scale(0.97); }
+.list { margin-top: 4rem; padding: 6rem 14rem; border-radius: 20rem; background-color: $surface; }
+.ward { padding: 6rem 0 8rem; .track { margin-top: 4rem; height: 6rem; } .fill, .fillHot { height: 6rem; } b { margin-left: 8rem; } }

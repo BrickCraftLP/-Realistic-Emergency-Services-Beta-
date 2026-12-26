@@ -139,14 +139,11 @@ namespace RealisticEMS
         private readonly List<PatrolWaypoint> m_RouteWps = new List<PatrolWaypoint>();
         private string m_App = "home"; // app open in the panel; the police snapshot is only built while POL shows
         private readonly StatLog m_Ems = new StatLog(), m_Pol = new StatLog();
-        private readonly Dictionary<Entity, (Entity site, uint since, bool arrived)> m_PolDispatch = new Dictionary<Entity, (Entity, uint, bool)>(); // car -> current call
-        private readonly HashSet<Entity> m_PolCounted = new HashSet<Entity>(); // call sites already counted
-        // Police call number P<yy><counter>, like the R-numbers of CallInfo. ponytail: not saved, restarts after loading.
-        private readonly Dictionary<Entity, (string no, string addr)> m_PolCallInfo = new Dictionary<Entity, (string, string)>();
-        private int m_PolYear = -1, m_PolCounter;
+        private CallTracker m_PolCalls;
 
         private void CreatePolice()
         {
+            m_PolCalls = new CallTracker(this, m_Pol, 'P');
             m_PoliceStations = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<PrefabRef>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_RouteStations = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<PatrolRoute>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             AddBinding(m_PolState = new RawValueBinding(Group, "polState", WritePolice));
@@ -154,21 +151,13 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<string>(Group, "setApp", app => { m_App = app; PushApp(); }));
         }
 
-        private void ClearPolice()
-        {
-            m_Pol.Clear(); m_PolDispatch.Clear(); m_PolCounted.Clear(); m_PolCallInfo.Clear(); m_PolYear = -1; m_PolCounter = 0;
-        }
-
-        private struct PolCallRef
-        {
-            public Entity Key; public bool Ems, Changed, Lights; public int Prio, Cars, ClearLeft; public string Code, Level, Reason, Phase;
-        }
+        private void ClearPolice() => m_PolCalls.Clear();
 
         /// <summary>
         /// The call a police car serves: an ambulance call it supports (ResponderDispatchSystem, keyed by patient)
         /// or a vanilla emergency (PoliceEmergencyRequest site with an AccidentSite: crime scene or traffic accident). Key Null = patrol / none.
         /// </summary>
-        private PolCallRef PolCall(Entity car, PoliceCar p)
+        private CallRef PolCall(Entity car, PoliceCar p)
         {
             var em = EntityManager;
             var patient = m_Responders.PatientOf(car);
@@ -180,7 +169,7 @@ namespace RealisticEMS
                 var (sfx, min) = AssistSuffix(code);
                 if (code != null && code.P0) min = 0;
                 prio = math.min(prio, min);
-                var c = new PolCallRef { Key = patient, Ems = true, Prio = prio, Code = $"PD-P{prio}-{sfx}", Level = PoliceCallType.Level(prio),
+                var c = new CallRef { Key = patient, Assist = true, Prio = prio, Code = $"PD-P{prio}-{sfx}", Level = PoliceCallType.Level(prio),
                     Reason = Mod.T("Assistenz: ", "Assist: ") + (code?.Reason ?? Mod.T("Rettungsdienst", "ambulance")), Cars = math.max(1, code?.Police ?? 1), Lights = prio <= 3, ClearLeft = -1 };
                 c.Phase = ResponderDispatchSystem.HeldAt.ContainsKey(car) ? Mod.T("Vor Ort, unterstützt den Rettungsdienst", "On scene, assisting the ambulance") : Mod.T("Anfahrt", "En route");
                 return c;
@@ -198,7 +187,7 @@ namespace RealisticEMS
                 : (a.m_Flags & AccidentSiteFlags.Secured) != 0 ? Mod.T("Lage gesichert", "Scene secured")
                 : (a.m_Flags & AccidentSiteFlags.CrimeScene) != 0 ? ((a.m_Flags & AccidentSiteFlags.CrimeFinished) != 0 ? Mod.T("Täter flüchtig", "Offender gone") : Mod.T("Tat im Gange", "Crime in progress"))
                 : Mod.T("Anfahrt", "En route");
-            return new PolCallRef { Key = site, Prio = pr, Code = type.Code(pr), Level = PoliceCallType.Level(pr), Reason = type.Reason, Cars = 1,
+            return new CallRef { Key = site, Prio = pr, Code = type.Code(pr), Level = PoliceCallType.Level(pr), Reason = type.Reason, Cars = 1,
                 Lights = pr <= 3, Changed = ours && (call.m_Flags & PoliceCall.Changed) != 0, ClearLeft = left, Phase = phase };
         }
 
@@ -219,19 +208,6 @@ namespace RealisticEMS
                 case 32: return (Mod.T("UNKL", "UNK"), 4);      // unknown problem
                 default: return code != null && code.Aed > 0 ? ("FR", 4) : (Mod.T("RD", "AMB"), 4); // first responder with the AED, else plain assist
             }
-        }
-
-        private (string no, string addr) PolCallInfo(PolCallRef c)
-        {
-            if (c.Key == Entity.Null) return ("", "");
-            if (c.Ems) { var amb = CallInfo(c.Key); return (amb.no.Length > 0 ? "P" + amb.no.Substring(1) : "", amb.addr); } // the ambulance call's number, P instead of R
-            if (m_PolCallInfo.TryGetValue(c.Key, out var ci)) return ci;
-            int year = m_Time.GetCurrentDateTime().Year;
-            if (year != m_PolYear) { m_PolYear = year; m_PolCounter = 0; }
-            m_PolCounter = m_PolCounter % 1000 + 1;
-            ci = ($"P{year % 100:00}{m_PolCounter:0000}", BuildingUtils.GetAddress(EntityManager, c.Key, out var road, out var number) ? $"{Name(road)} {number}" : Name(c.Key));
-            m_PolCallInfo[c.Key] = ci;
-            return ci;
         }
 
         private static int LevelIndex(string level) => level.Length == 0 ? 4 : math.max(0, "EDCBAO".IndexOf(level[0]));
@@ -265,30 +241,8 @@ namespace RealisticEMS
             return rows;
         }
 
-        /// <summary>Counts each new police call once and measures the game time from alarm to on scene, per car.</summary>
-        private void PolTrack(uint now)
-        {
-            var em = EntityManager;
-            var seen = new HashSet<Entity>();
-            foreach (var (e, p, _, status) in PolCars())
-            {
-                if (status == "frei" || status == "ausser Dienst") continue;
-                var c = PolCall(e, p);
-                if (c.Key == Entity.Null) continue;
-                seen.Add(e);
-                if (m_PolCounted.Add(c.Key)) { m_Pol.NewCall(); m_Pol.Coded(LevelIndex(c.Level), c.Reason); PolCallInfo(c); }
-                if (Mod.Setting.KeepCallHistory && !c.Ems) { var ci = PolCallInfo(c); LogLive(c.Key, 'P', ci.no, ci.addr, c.Code, c.Level, c.Reason, m_Units.TryGetCallsign(e, out var cs) ? cs : $"#{e.Index}"); }
-                bool onScene = status == "am Einsatzort";
-                // first seen already on scene (e.g. just loaded): no response time, the alarm time is unknown
-                if (!m_PolDispatch.TryGetValue(e, out var d) || d.site != c.Key) d = (c.Key, now, onScene);
-                if (!d.arrived && onScene) { m_Pol.Arrived((int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute), Hilfsfrist); d.arrived = true; }
-                m_PolDispatch[e] = d;
-            }
-            foreach (var gone in m_PolDispatch.Keys.Where(e => !seen.Contains(e)).ToList()) m_PolDispatch.Remove(gone);
-            var live = new HashSet<Entity>(m_PolDispatch.Values.Select(d => d.site)); // finished calls drop their number
-            m_PolCounted.IntersectWith(live);
-            foreach (var gone in m_PolCallInfo.Keys.Where(k => !live.Contains(k)).ToList()) { LogClosed(gone, 'P'); m_PolCallInfo.Remove(gone); }
-        }
+        private void PolTrack(uint now) =>
+            m_PolCalls.Track(now, PolCars().Where(r => Out(r.status)).Select(r => (r.e, r.status, PolCall(r.e, r.p))));
 
         private void PolSample()
         {
@@ -319,7 +273,7 @@ namespace RealisticEMS
             foreach (var (e, p, owner, status) in cars.OrderBy(c => m_Units.CallsignOf(c.e)))
             {
                 var c = status == "frei" || status == "ausser Dienst" ? default : PolCall(e, p);
-                var info = PolCallInfo(c);
+                var info = m_PolCalls.Info(c);
                 w.TypeBegin("pol.Vehicle");
                 Prop(w, "callsign", m_Units.CallsignOf(e)); Prop(w, "status", status); Prop(w, "station", Name(owner));
                 Prop(w, "code", c.Code ?? ""); Prop(w, "level", c.Level ?? ""); Prop(w, "reason", c.Reason ?? ""); Prop(w, "destination", "");
@@ -359,14 +313,16 @@ namespace RealisticEMS
         {
             var em = EntityManager;
             uint now = m_Sim.frameIndex;
+            var time = World.GetOrCreateSystemManaged<TimeSystem>().GetCurrentDateTime();
+            float hour = time.Hour + time.Minute / 60f;
             var rows = new List<(Entity station, PatrolRoute r)>();
             using (var stations = m_RouteStations.ToEntityArray(Allocator.Temp))
                 foreach (var s in stations) foreach (var r in PatrolRoutes.All(em, s)) rows.Add((s, r));
             w.PropertyName("routes"); w.ArrayBegin((uint)rows.Count);
             foreach (var (s, r) in rows)
             {
-                PatrolRoutes.TryGet(em, s, r.m_Id, out _, m_RouteWps);
-                var path = PatrolLeg.Path(em, m_RouteWps);
+                PatrolRoutes.TryGetDriving(em, s, r.m_Id, out _, m_RouteWps);
+                var path = PatrolLeg.Path(em, m_RouteWps, false, r.m_Shape == PatrolRoutes.OneWay);
                 var key = (s, r.m_Id);
                 PatrolRouteSystem.Running.TryGetValue(key, out var running);
                 PatrolRouteSystem.Warnings.TryGetValue(key, out var warn);
@@ -377,7 +333,7 @@ namespace RealisticEMS
                         foreach (var p in new[] { c.m_Bezier.a, c.m_Bezier.b, c.m_Bezier.c, c.m_Bezier.d }) { geo.Add((int)p.x); geo.Add((int)p.z); }
                 w.TypeBegin("pol.Route");
                 Prop(w, "name", r.m_Name.ToString()); Prop(w, "color", PatrolRouteSection.Hex(r.m_Color)); Prop(w, "station", Name(s));
-                Prop(w, "enabled", r.m_Enabled != 0); Prop(w, "mode", (int)r.m_Mode); Prop(w, "cars", (int)r.m_Cars); Prop(w, "running", running);
+                Prop(w, "enabled", r.m_Enabled != 0); Prop(w, "mode", (int)r.m_Mode); Prop(w, "cars", PatrolRoutes.CarsAt(r, hour)); Prop(w, "running", running);
                 Prop(w, "from", (int)r.m_From); Prop(w, "to", (int)r.m_To); Prop(w, "interval", (int)r.m_Interval);
                 Prop(w, "laps", r.m_Laps); Prop(w, "missed", r.m_Missed); Prop(w, "interrupts", r.m_Interrupts);
                 Prop(w, "coverage", PatrolRouteSystem.Coverage(path.edges, now)); Prop(w, "crime", trend != null && trend.Count > 0 ? trend[trend.Count - 1] : -1);

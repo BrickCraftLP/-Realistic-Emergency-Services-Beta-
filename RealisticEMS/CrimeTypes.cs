@@ -124,8 +124,7 @@ namespace RealisticEMS
             var code = Ampds.PickIn(weapon ? 27 : 4, health, victim.Index * 31 + victim.Version);
             if (code == null) return;
             Ampds.Forced[victim] = code;
-            var e = em.CreateEntity(ComponentType.ReadWrite<Game.Common.Event>(), ComponentType.ReadWrite<Game.Events.AddHealthProblem>());
-            em.SetComponentData(e, new Game.Events.AddHealthProblem { m_Event = Entity.Null, m_Target = victim, m_Flags = HealthProblemFlags.Injured | HealthProblemFlags.RequireTransport });
+            VehicleOps.RaiseHealthProblem(em, victim, HealthProblemFlags.Injured | HealthProblemFlags.RequireTransport);
             Log.Info($"crime site={site.Index} {kind}: victim={victim.Index} hurt, ambulance call {code}");
         }
 

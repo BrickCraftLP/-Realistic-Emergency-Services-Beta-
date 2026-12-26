@@ -13,6 +13,8 @@ namespace RealisticEMS
     [SettingsUIKeyboardAction(TeachSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(RotateSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ForgetSpotAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(UndoRouteAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(RedoRouteAction, ActionType.Button, Usages.kDefaultUsage, Usages.kToolUsage)]
     [SettingsUITabOrder(Dispatch, Scene, Driving, General, Logs)]
     [SettingsUIGroupOrder(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, About, Sharing, Logging)]
     [SettingsUIShowGroupName(Hospitals, Depots, Calls, Volunteer, Police, Care, Doctor, Parking, WayAhead, Lanes, Corridor, Siren, About, Sharing, Logging)]
@@ -34,9 +36,13 @@ namespace RealisticEMS
         [SettingsUISection(Dispatch, Hospitals)]
         public bool RejectFullHospitals { get; set; }
 
+        /// <summary>Ward plans and skill tree (Wards.cs). Off by default while in beta; the setup and "what's new" screens offer it.</summary>
         [SettingsUISection(Dispatch, Hospitals)]
-        [SettingsUISlider(min = 5, max = 100, step = 5, unit = "percentage")]
-        public int BedCapacityPercent { get; set; }
+        public bool WardPlanning { get; set; }
+
+        [SettingsUISection(Dispatch, Hospitals)]
+        [SettingsUISlider(min = 25, max = 200, step = 25, unit = "percentage")]
+        public int HospitalBedPercent { get; set; }
 
         /// <summary>Hospitals stop sending ambulances while at least one depot exists.</summary>
         [SettingsUISection(Dispatch, Depots)]
@@ -84,6 +90,27 @@ namespace RealisticEMS
         [SettingsUISection(Dispatch, Calls)]
         public bool CloseStreetAtFire { get; set; }
 
+        /// <summary>Response minutes a call waits for an ambulance of its own city before any other may come, per level (Cities.WaitMinutes).</summary>
+        [SettingsUISection(Dispatch, Calls)]
+        [SettingsUISlider(min = 0, max = 20, step = 1)]
+        public int CityWaitEcho { get; set; }
+
+        [SettingsUISection(Dispatch, Calls)]
+        [SettingsUISlider(min = 0, max = 20, step = 1)]
+        public int CityWaitDelta { get; set; }
+
+        [SettingsUISection(Dispatch, Calls)]
+        [SettingsUISlider(min = 0, max = 20, step = 1)]
+        public int CityWaitCharlie { get; set; }
+
+        [SettingsUISection(Dispatch, Calls)]
+        [SettingsUISlider(min = 0, max = 20, step = 1)]
+        public int CityWaitBravo { get; set; }
+
+        [SettingsUISection(Dispatch, Calls)]
+        [SettingsUISlider(min = 0, max = 20, step = 1)]
+        public int CityWaitAlpha { get; set; }
+
         /// <summary>Fire stations ignore their district assignment: the closest station responds (UnitNamingSystem.ClearFireDistricts).</summary>
         [SettingsUISection(Dispatch, Calls)]
         public bool FireIgnoreDistricts { get; set; }
@@ -97,18 +124,6 @@ namespace RealisticEMS
         [SettingsUISection(Dispatch, Calls)]
         public bool FireHelisWildfireOnly { get; set; }
 
-
-        /// <summary>Fire cover planner: max. straight-line distance (m) a station covers (FirePlanSystem).</summary>
-        [SettingsUISection(Dispatch, Calls)]
-        [SettingsUISlider(min = 500, max = 5000, step = 250)]
-        [SettingsUIHidden] // TODO FirePlanSystem.cs missing: show again with the button below
-        public int FirePlanRadius { get; set; }
-
-        /// <summary>Button: pauses the game and shows where fire stations and engines are needed (FirePlanSystem).</summary>
-        [SettingsUISection(Dispatch, Calls)]
-        [SettingsUIButton]
-        [SettingsUIHidden] // TODO FirePlanSystem.cs missing: restore `set => FirePlanSystem.Requested = true;` and drop this line
-        public bool PlanFireCoverage { set { } }
 
         /// <summary>Game minutes a volunteer fire station needs before its vehicles leave (StationFleetSystem.Turnout), +-30%.</summary>
         [SettingsUISection(Dispatch, Volunteer)]
@@ -282,6 +297,19 @@ namespace RealisticEMS
         [SettingsUIKeyboardBinding(BindingKeyboard.Delete, ForgetSpotAction, ctrl: true)]
         public ProxyBinding ForgetSpotBinding { get; set; }
 
+        // Patrol route drawing tool (PatrolRouteToolSystem).
+        public const string UndoRouteAction = "UndoRoute", RedoRouteAction = "RedoRoute";
+
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUIKeyboardBinding(BindingKeyboard.Z, UndoRouteAction, ctrl: true)]
+        public ProxyBinding UndoRouteBinding { get; set; }
+
+        [SettingsUISection(Dispatch, Police)]
+        [SettingsUIHideByCondition(typeof(Setting), nameof(PoliceOff))]
+        [SettingsUIKeyboardBinding(BindingKeyboard.Y, RedoRouteAction, ctrl: true)]
+        public ProxyBinding RedoRouteBinding { get; set; }
+
         // ---- Emergency driving ----
 
         [SettingsUISection(Driving, WayAhead)]
@@ -295,32 +323,23 @@ namespace RealisticEMS
         [SettingsUISlider(min = 1, max = 5, step = 1)]
         public int ClearRedLightMaxCars { get; set; }
 
-        [SettingsUISection(Driving, Lanes)]
-        public bool EmergencyLaneChange { get; set; }
-
         [SettingsUISection(Driving, Corridor)]
         public bool EmergencyCorridor { get; set; }
 
         [SettingsUISection(Driving, Corridor)]
-        public bool OncomingOvertake { get; set; }
+        public bool CorridorV2 { get; set; }
 
         /// <summary>Pass a queue on the dedicated tram track beside the lane; trams stop (Driving/TramTrack.cs).</summary>
         [SettingsUISection(Driving, Corridor)]
         public bool TramTrackOvertake { get; set; }
 
+        /// <summary>Corridor v2: buses pass a queue on the dedicated tram track beside their lane, taxis never (Driving/BusTrack.cs).</summary>
+        [SettingsUISection(Driving, Corridor)]
+        public bool BusTramTrack { get; set; }
+
         /// <summary>Cars stopped for an emergency vehicle pull into a free parking space beside them (Driving/ParkAside.cs).</summary>
         [SettingsUISection(Driving, Corridor)]
         public bool CarsPullIntoParking { get; set; }
-
-        /// <summary>Live jam re-routing at the next junction (Driving/JamReroute.cs).</summary>
-        [SettingsUIHidden]
-        [SettingsUISection(Driving, WayAhead)]
-        public bool JamReroute { get; set; }
-
-        [SettingsUIHidden]
-        [SettingsUISection(Driving, WayAhead)]
-        [SettingsUISlider(min = 150, max = 400, step = 25, unit = "percentage")]
-        public int JamRerouteFactor { get; set; }
 
         /// <summary>Siren only in a jam/corridor, on the oncoming lane and at a red light; lights stay on (Driving/Siren.cs).</summary>
         [SettingsUISection(Driving, Siren)]
@@ -351,7 +370,6 @@ namespace RealisticEMS
         public string LastSeenVersion { get; set; }
 
         // ---- General ----
-
 
         /// <summary>Read-only; shown as text in Options.</summary>
         /// <summary>Text language of the mod; Game follows the game language. Also picked on the setup screen (intro.tsx).</summary>
@@ -432,6 +450,7 @@ namespace RealisticEMS
         public override void SetDefaults()
         {
             RejectFullHospitals = true;
+            WardPlanning = false;
             OutsideEms = false;
             OutsideHospitals = false;
             AvailableOnlyAtDepot = true;
@@ -464,8 +483,8 @@ namespace RealisticEMS
             PatrolCarHourCost = 40;
             CloseStreetAtFire = true;
             FireSetupMinutes = 5;
+            CityWaitEcho = 0; CityWaitDelta = 1; CityWaitCharlie = 3; CityWaitBravo = 6; CityWaitAlpha = 10;
             FireHelisWildfireOnly = true;
-            FirePlanRadius = 1500;
             OnSceneMinutes = 60;
             ResponseWellbeing = true;
             ArrestSurvival = true;
@@ -473,13 +492,11 @@ namespace RealisticEMS
             ParkOnSidewalk = true;
             ParkAtCrossing = true;
             PushBlockers = true;
-            EmergencyLaneChange = true;
             EmergencyCorridor = true;
-            OncomingOvertake = true;
+            CorridorV2 = false;
             TramTrackOvertake = true;
+            BusTramTrack = true;
             CarsPullIntoParking = true;
-            JamReroute = false; // disabled: not working yet
-            JamRerouteFactor = 200;
             ClearRedLight = true;
             ClearRedLightMaxCars = 2;
             SirenOnlyWhenNeeded = false;
@@ -492,7 +509,7 @@ namespace RealisticEMS
             VolunteerTurnoutMinutes = 5;
             VolunteerUpkeepPercent = 25;
             VolunteerSiren = true;
-            BedCapacityPercent = 10;
+            HospitalBedPercent = 100;
         }
     }
 
@@ -524,6 +541,18 @@ namespace RealisticEMS
                 { "Assets.NAME[" + AmbulanceStationPrefabSystem.UpgradeName + "]", T("Fahrzeughalle", "Vehicle Garage") },
                 { "Assets.DESCRIPTION[" + AmbulanceStationPrefabSystem.UpgradeName + "]", T(
                     "Platz für 3 weitere RTW (4 insgesamt).", "Room for 3 more ambulances (4 in total).") },
+                { "Policy.TITLE[" + FirstresponderSystem.Name + "]", "Firstresponder App" },
+                { "Policy.DESCRIPTION[" + FirstresponderSystem.Name + "]", T(
+                    "Freiwillige (17 bis 65 Jahre), die in diesem Distrikt wohnen, werden bei einem Notfall im Umkreis von 300 m Luftlinie alarmiert und beginnen bei Herzstillstand nach rund 4 Minuten mit der Reanimation.",
+                    "Volunteers aged 17 to 65 who live in this district are alerted to emergencies within 300 m as the crow flies and start CPR on a cardiac arrest after about 4 minutes.") },
+                { "Assets.NAME[" + ServiceAreaPrefabSystem.CityName + "]", T("Stadt", "City") },
+                { "Assets.DESCRIPTION[" + ServiceAreaPrefabSystem.CityName + "]", T(
+                    "Zeichne eine Stadt um mehrere Bezirke. RTW bleiben in ihrer Stadt, außer eine Spezialklinik wird gebraucht oder die Städte teilen. Patienten kommen möglichst in ein Spital in der Stadt des Einsatzes. Klicke auf den Namen, um das einzustellen. Darf Bezirke und Parks überdecken, aber keine andere Stadt.",
+                    "Draw a city around several districts. Ambulances stay in their city unless a special clinic is needed or the cities share. Patients go to a hospital in the city of the call if possible. Click its name to set this up. It may cross districts and parks, but not another city.") },
+                { "Assets.NAME[" + ServiceAreaPrefabSystem.EmsName + "]", T("Einsatzgebiet", "Emergency Service Area") },
+                { "Assets.DESCRIPTION[" + ServiceAreaPrefabSystem.EmsName + "]", T(
+                    "Zeichne das Gebiet, zu dem Rettungs-, Polizei- und Feuerwachen gehören. Es darf Bezirke, Parks und Städte überdecken, aber kein anderes Einsatzgebiet.",
+                    "Draw the area that ambulances, police and fire stations belong to. It may cross districts, parks and cities, but not another emergency service area.") },
                 { "Assets.NAME[" + PatrolLinePrefabSystem.Name + "]", T("Streifenroute", "Patrol Route") },
                 { "Assets.DESCRIPTION[" + PatrolLinePrefabSystem.Name + "]", T(
                     "Zeichne eine Streifenroute wie eine Buslinie: Polizeiwache anklicken, dann Strassen als Wegpunkte. Ein Klick auf den ersten Wegpunkt schliesst die Route. Fahrzeuge, Zeiten und Fahrplan stellst du im Panel der Wache ein.",
@@ -581,6 +610,10 @@ namespace RealisticEMS
             Opt(nameof(Setting.PoliceOfficerCost), "Kosten pro Beamten und Tag", "Cost per officer and day",
                 "Lohnkosten pro Beamten und Spieltag. 6 Beamte pro Streifenwagen bei 24-h-Schichten, 8 bei 12-h-Schichten.",
                 "Wage per officer and game day. 6 officers per patrol car with 24 h shifts, 8 with 12 h shifts.");
+            Opt(nameof(Setting.UndoRouteBinding), "Route zeichnen: rückgängig", "Route drawing: undo",
+                "Nimmt beim Zeichnen einer Streifenroute die letzte Änderung zurück.", "Takes back the last change while drawing a patrol route.");
+            Opt(nameof(Setting.RedoRouteBinding), "Route zeichnen: wiederholen", "Route drawing: redo",
+                "Stellt die zurückgenommene Änderung wieder her.", "Restores the change that was taken back.");
             Opt(nameof(Setting.PatrolRoutes), "Streifenrouten", "Patrol routes",
                 "Polizeiwachen bekommen Streifenrouten wie ÖV-Linien: im Gebäudemenü 'Neue Route', dann Strassen auf der Karte anklicken. Je Route Fahrzeuge, Betriebszeiten, Dauerstreife oder Fahrplan (alle X Stunden) und Kontrollpunkte. Nur Routenwagen fahren Streife: alle anderen Wagen warten auf der Wache auf Einsätze.",
                 "Police stations get patrol routes like transit lines: 'New route' in the building panel, then click roads on the map. Per route: cars, operating hours, continuous patrol or timetable (every X hours) and check stops. Only route cars patrol: every other car waits at its station for calls.");
@@ -645,9 +678,12 @@ namespace RealisticEMS
             Opt(nameof(Setting.TimeOfDayCalls), "Einsätze nach Tageszeit", "Calls by time of day",
                 "Einsätze folgen Uhrzeit und Wochentag: mehr Verkehrsunfälle im Berufsverkehr, mehr Kranke am Morgen und Abend. Die Kurven pro Einsatzart lassen sich in der Leitstelle unter Einstellungen › Einsatzzeiten ändern. Über 100% entstehen zusätzliche Einsätze.",
                 "Calls follow the clock and the weekday: more traffic accidents in rush hour, more sick people in the morning and evening. Edit the curve of each call type in the dispatch panel under Settings › Call times. Above 100% extra calls are created.");
-            Opt(nameof(Setting.BedCapacityPercent), "Bettenkapazität der Spitäler", "Hospital bed capacity",
-                "Anteil der Vanilla-Betten (Spital 500, Klinik 100). Bei 25% hat ein Spital 125 Betten und ist bei einer Welle schnell voll. Wirkt sofort.",
-                "Share of the vanilla beds (hospital 500, clinic 100). At 25% a hospital has 125 beds and fills up quickly during a wave. Applies immediately.");
+            Opt(nameof(Setting.WardPlanning), "Stationsplanung und Skill-Baum (Beta)", "Ward planning and skill tree (beta)",
+                "Zeichne die Stationen jedes Spitals Stockwerk für Stockwerk und schalte Spezialstationen mit Forschungspunkten aus abgeschlossenen Einsätzen frei. Bau und Betrieb der Stationen kosten Geld. Aus: Spitäler haben nur eine Bettenzahl. Gezeichnete Pläne bleiben erhalten.",
+                "Draw each hospital's wards floor by floor and unlock specialist wards with research points from completed calls. Building and running wards costs money. Off: hospitals only have a number of beds. Drawn plans are kept.");
+            Opt(nameof(Setting.HospitalBedPercent), "Bettenkapazität der Spitäler", "Hospital bed capacity",
+                "100% ist ausgewogen: etwa 60 Betten für ein Spital und 20 für eine Klinik (im Basisspiel 500 und 100). Wirkt sofort.",
+                "100% is balanced: about 60 beds for a hospital and 20 for a clinic (the base game has 500 and 100). Applies immediately.");
             Opt(nameof(Setting.EnableNef), "Notarzt (NEF) aus Spitälern (experimentell)", "Emergency doctor cars from hospitals (experimental)",
                 "Spitäler schicken Notarzt-Einsatzfahrzeuge bei Codes mit NEF, oder wenn der RTW vor Ort nachfordert. Der NEF begleitet je nach Lage den RTW ins Spital oder ist nach dessen Abfahrt frei.",
                 "Hospitals send emergency doctor cars for codes that need a doctor, or when the ambulance on scene requests one. Depending on the case, the doctor escorts the ambulance to hospital or is free once it leaves.");
@@ -661,8 +697,12 @@ namespace RealisticEMS
                 "Brennende Gebäude bekommen je nach Gebäudetyp und Strasse mehr Löschfahrzeuge und Polizei. Brennt es nach 20 Spielminuten noch, wird nachalarmiert.",
                 "Burning buildings get more engines and police depending on building type and street. Still burning after 20 game minutes: next alarm.");
             Opt(nameof(Setting.CloseStreetAtFire), "Strasse bei Brand sperren", "Close street at fires",
-                "Die Polizei sperrt die Strasse des brennenden Gebäudes an beiden Enden. Durchgangsverkehr und Busse fahren eine Umleitung, Einsatzfahrzeuge und Anwohner kommen weiter durch.",
-                "Police close the burning building's street at both ends. Through traffic and buses take a detour; emergency vehicles and residents still get through.");
+                "Die Polizei sperrt die Strasse des brennenden Gebäudes an beiden Enden. Durchgangsverkehr fährt eine Umleitung, Einsatzfahrzeuge und Anwohner kommen weiter durch. Busse lassen nicht erreichbare Haltestellen aus; ohne erreichbare Haltestelle warten sie vor der Sperre.",
+                "Police close the burning building's street at both ends. Through traffic takes a detour; emergency vehicles and residents still get through. Buses skip stops they cannot reach; with no stop left they wait before the closure.");
+            foreach (var (name, level) in new[] { (nameof(Setting.CityWaitEcho), "Echo"), (nameof(Setting.CityWaitDelta), "Delta"), (nameof(Setting.CityWaitCharlie), "Charlie"), (nameof(Setting.CityWaitBravo), "Bravo"), (nameof(Setting.CityWaitAlpha), "Alpha") })
+                Opt(name, "Warten auf eigenen RTW: " + level + " (Minuten)", "Wait for own ambulance: " + level + " (minutes)",
+                    "So lange wartet ein Einsatz auf einen RTW der eigenen Stadt. Danach kommt der nächste freie RTW, auch wenn die Städte nicht teilen. Alpha gilt auch für Omega.",
+                    "How long a call waits for an ambulance of its own city. After that the nearest free ambulance comes, even if the cities do not share. Alpha also applies to Omega.");
             Opt(nameof(Setting.FireIgnoreDistricts), "Nächste Wache rückt aus", "Closest station responds",
                 "Feuerwachen ignorieren ihre Bezirkszuweisung, es fährt immer die nächste Wache. Achtung: bestehende Bezirkszuweisungen von Feuerwachen werden dabei gelöscht.",
                 "Fire stations ignore their district assignment, the closest station always responds. Note: existing district assignments of fire stations are removed.");
@@ -672,12 +712,6 @@ namespace RealisticEMS
             Opt(nameof(Setting.FireHelisWildfireOnly), "Löschhubschrauber nur bei Waldbrand", "Fire helicopters only for wildfires",
                 "Löschhubschrauber bleiben in der Basis, solange kein Wald- oder Flächenbrand brennt.",
                 "Fire helicopters stay at base while no wildfire is burning.");
-            Opt(nameof(Setting.FirePlanRadius), "Brandschutzplanung: Einsatzradius (m)", "Fire cover plan: station radius (m)",
-                "Wie weit (Luftlinie) eine Feuerwache Einsätze abdecken soll. Brände weiter weg zählen als nicht abgedeckt.",
-                "How far (straight line) one fire station should cover calls. Fires further away count as not covered.");
-            Opt(nameof(Setting.PlanFireCoverage), "Brandschutz planen", "Plan fire cover",
-                "Pausiert das Spiel und zeigt auf einer Karte, wo neue Feuerwachen nötig sind und wie viele Löschfahrzeuge jede Wache braucht. Grundlage sind die Brände seit dem Laden des Spielstands: zuerst muss es also ein paar Mal gebrannt haben.",
-                "Pauses the game and shows on a map where new fire stations are needed and how many fire engines each station needs. Based on the fires since the save was loaded, so a few fires must have happened first.");
             Opt(nameof(Setting.EnableHelicopter), "Rettungshelikopter (experimentell)", "Rescue helicopter (experimental)",
                 "Nur für kritische Patienten (Delta/Echo): der Helikopter fliegt zusätzlich zum NEF als Reserve mit und wartet am Landeplatz, bis über den Transport entschieden ist. Ist er schneller als der NEF (ländlich), fliegt er allein. Er landet auf Sportplätzen und freien Parks ohne Bäume; die Polizei fährt den Notarzt zum Patienten. Bei einem Unfall mit gesperrter Strasse landet er direkt auf der Strasse hinter der Unfallstelle. Geflogen wird ein kritischer Patient, wenn kein geeignetes Spital schnell per Strasse erreichbar ist, oder jeder Patient, wenn der Notarzt vor Ort war und die Fahrt über 10 km lang ist. Der RTW ist erst nach Rückkehr zur Wache wieder frei. Kliniken auf Inseln verlegen kritische Patienten per Helikopter.",
                 "Critical patients only (Delta/Echo): the helicopter flies alongside the doctor car as backup and waits at its landing site until the transport is decided. If it is faster than the doctor car (rural areas), it goes alone. It lands on sports fields and open parks without trees; police drive the doctor to the patient. At a crash with a closed road it lands on the road behind the crash. A critical patient is flown when no suitable hospital is quick to reach by road, and any patient when a doctor was on scene and the drive is over 10 km. The ambulance is free again only back at its base. Clinics on islands fly out critical patients.");
@@ -706,15 +740,12 @@ namespace RealisticEMS
                 "Dreht das ausgewählte Fahrzeug auf seinem beigebrachten Platz um 15°.", "Turns the selected vehicle on its taught spot by 15°.");
             Opt(nameof(Setting.ForgetSpotBinding), "Beigebrachten Parkplatz vergessen", "Forget taught spot",
                 "Löscht den Platz, auf dem das ausgewählte Fahrzeug steht.", "Deletes the taught spot the selected vehicle stands on.");
-            foreach (var (a, de, en) in new[] { (Setting.TeachSpotAction, "Parkplatz beibringen", "Teach parking spot"), (Setting.RotateSpotAction, "Parkplatz drehen", "Rotate parking spot"), (Setting.ForgetSpotAction, "Parkplatz vergessen", "Forget parking spot") })
+            foreach (var (a, de, en) in new[] { (Setting.TeachSpotAction, "Parkplatz beibringen", "Teach parking spot"), (Setting.RotateSpotAction, "Parkplatz drehen", "Rotate parking spot"), (Setting.ForgetSpotAction, "Parkplatz vergessen", "Forget parking spot"), (Setting.UndoRouteAction, "Route: rückgängig", "Route: undo"), (Setting.RedoRouteAction, "Route: wiederholen", "Route: redo") })
                 d[m_Setting.GetBindingKeyLocaleID(a)] = T(de, en);
             d[m_Setting.GetBindingMapLocaleID()] = T("Realistic Emergency Services", "Realistic Emergency Services");
             Opt(nameof(Setting.PushBlockers), "Einsatzfahrzeug drängt Vordermann", "Emergency vehicles push vehicles ahead",
                 "Fahrzeuge vor einem Einsatzfahrzeug mit Blaulicht werden sofort weitergeschoben (Vanilla macht das erst nach 5 s). Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "Vehicles in front of an emergency vehicle with lights are pushed on immediately (vanilla waits 5 s). Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
-            Opt(nameof(Setting.EmergencyLaneChange), "Einsatzfahrzeug wechselt auf freie Spur", "Emergency vehicles switch to a free lane",
-                "Steht ein Einsatzfahrzeug im Stau und ist eine Spur in gleicher Richtung ~40 m frei, überholt es dort und wechselt vor der Kreuzung zurück. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
-                "If an emergency vehicle is stuck in traffic and a lane in the same direction is clear for ~40 m, it overtakes there and changes back before the intersection. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
             Opt(nameof(Setting.ClearRedLight), "Wartende vor Einsatzfahrzeugen dürfen bei Rot fahren", "Cars ahead of emergency vehicles may run red lights",
                 "Stehen vor einem Einsatzfahrzeug mit Blaulicht nur wenige Autos an einer roten Ampel, bekommen sie kurz Grün und machen den Weg frei. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "If only a few cars wait at a red light in front of an emergency vehicle with lights, they briefly get green and clear the way. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
@@ -724,21 +755,18 @@ namespace RealisticEMS
             Opt(nameof(Setting.EmergencyCorridor), "Rettungsgasse", "Emergency corridor",
                 "Autobahn (1 bis 4 Spuren): Sobald der Verkehr stockt, bilden die Autos die Rettungsgasse, auch ohne Einsatzfahrzeug. Alle anderen Straßen: sobald der Verkehr stockt und ein Einsatzfahrzeug auf der Route kommt, nach denselben Regeln. Bei einer Spur je Richtung fahren beide Richtungen an ihren rechten Rand, das Einsatzfahrzeug fährt auf der Mittellinie, und der Gegenverkehr hält, während es vorbeifährt. Für die Feuerwehr fahren auf diesen Straßen alle Spuren beider Richtungen an den rechten Rand, und sie fährt über die Mittellinie. Jede Spur rückt als Ganzes zur Seite, Lkw und Anhänger inklusive, damit die Reihen gerade bleiben: die linke Spur nach links, alle anderen nach rechts, auf der Autobahn bis auf den Pannenstreifen. Bei nur einer Spur fahren alle nach rechts. Die Autos lenken noch im Rollen hinüber, stehende gleiten sanft. Die Gasse ist breit genug für die Feuerwehr. Vor Ausfahrten und an Auffahrten bleibt der Pannenstreifen frei und niemand hält an, damit die Rampen frei bleiben. Das Einsatzfahrzeug fährt mit etwa 50 km/h durch die Gasse (etwa 30 km/h, solange sie sich noch bildet) ohne die Spur zu wechseln, bis zum Ende der Gasse, und biegt von dort in jede Richtung ab, während der übrige Verkehr der Kreuzung wartet. Mehrere Einsatzfahrzeuge hintereinander fahren gemeinsam durch: Die Autos warten, bis das letzte vorbei ist. Kreisverkehre bleiben Vanilla. Danach lenken die Autos sanft zurück und fahren weiter. Sehr schmale Straßen (Spuren unter 2,7 m): Die Autos davor fahren an den rechten Rand und halten, der Gegenverkehr ebenso, und es überholt über die Mittellinie. Ist die Straße dafür zu eng, biegt die Kolonne an der nächsten Kreuzung anders ab. Im Linksverkehr gespiegelt. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "Highways (1 to 4 lanes): as soon as traffic slows down, cars form the corridor, even with no emergency vehicle around. All other roads: as soon as traffic slows and an emergency vehicle is coming along the route, by the same rules. With one lane each way both directions pull to their right edge, the emergency vehicle drives on the centre line, and oncoming traffic stops while it passes. For fire engines on these roads all lanes of both directions pull to the right edge and the fire engine drives over the centre line. Every lane moves aside as a whole, trucks and trailers included, so the rows stay straight: the left lane moves left, all others move right, on highways onto the shoulders. With a single lane everyone moves right. Cars steer over while still rolling, standing ones glide smoothly. The corridor is wide enough for fire engines. Near exits and entries the shoulder stays clear and nobody stops, so the ramps stay free. The emergency vehicle drives through at about 50 km/h (about 30 km/h while the corridor is still forming) without changing lanes, to the end of the corridor, and turns from there in any direction while the other junction traffic waits. Several emergency vehicles in a row pass together: cars wait until the last one has passed. Roundabouts stay vanilla. Afterwards cars steer back smoothly and drive on. Very narrow roads (lanes under 2.7 m): cars ahead pull to the right edge and stop, oncoming traffic too, and it passes over the centre line. If the road is too narrow, the queue turns off at the next junction instead. Mirrored in left-hand traffic. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
-            Opt(nameof(Setting.OncomingOvertake),"Auf der Gegenfahrbahn überholen", "Overtake on the oncoming lane",
-                "Auf Straßen mit einer Spur pro Richtung weichen Lkw, Busse und Wohnmobile nicht aus. Steht so ein Fahrzeug in der Kolonne, wird die Gegenfahrbahn gesperrt: Autos, die in sie einfahren wollen, warten an der Kreuzung (ohne Umleitung). Ist sie leer, überholt das Einsatzfahrzeug die ganze Kolonne darauf. Danach fahren alle weiter. Fährt langsamer Verkehr davor und ist die Gegenfahrbahn frei, überholt es ebenso. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
-                "On roads with one lane per direction, trucks, buses and campers do not move aside. If such a vehicle is in the queue, the oncoming lane is closed: cars about to enter it wait at the junction (no rerouting). Once it is empty, the emergency vehicle overtakes the whole queue on it. Afterwards everyone drives on. Slower traffic moving ahead is overtaken the same way when the oncoming lane is free. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
+            Opt(nameof(Setting.CorridorV2), "Rettungsgasse V2 (Beta)", "Emergency corridor V2 (beta)",
+                "Neue Rettungsgasse, noch im Test. Deutlich besser, vor allem in der Stadt.",
+                "The new emergency corridor, still in testing. A big improvement, especially in city scenarios.");
             Opt(nameof(Setting.TramTrackOvertake), "Auf Tramgleisen fahren", "Drive on tram tracks",
                 "Auf Straßen mit eigenem Tramgleis neben der Spur überholen Einsatzfahrzeuge langsamen Verkehr darauf, nur in ihrer eigenen Richtung. Trams hinter ihnen halten mit Warnblinker an. Steht eine Tram davor und ist die Spur daneben frei, hält auch sie und das Einsatzfahrzeug fährt um sie herum. Sonst fährt die Tram weiter und das Fahrzeug folgt ihr. Liegt im selben Straßenabschnitt eine Tramhaltestelle voraus, bleiben sie vom Gleis weg. Gleise, die sich eine Spur mit Autos teilen, sind nicht betroffen. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "On roads with a separate tram track beside the lane, emergency vehicles pass slow traffic on it, in their own direction only. Trams behind them stop with hazard lights on. If a tram is ahead and the lane beside it is free, it stops too and the emergency vehicle swerves around it. Otherwise the tram drives on and the vehicle follows. With a tram stop ahead on the same road segment they stay off the track. Tracks that share a lane with cars are not affected. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
+            Opt(nameof(Setting.BusTramTrack), "Busse auf Tramgleisen", "Buses on tram tracks",
+                "Nur mit der neuen Rettungsgasse (V2): Busse, die im Stau stehen, überholen die Kolonne auf dem eigenen Tramgleis neben ihrer Spur und ordnen sich vor der Kreuzung wieder ein. Nur wenn keine Tram und kein Einsatzfahrzeug in der Nähe ist und der Bus im selben Straßenabschnitt nicht hält. An roten Ampeln halten sie. Taxis dürfen das nicht.",
+                "Only with the new emergency corridor (V2): buses stuck in traffic pass the queue on the separate tram track beside their lane and pull back in at the junction. Only when no tram and no emergency vehicle is near and the bus does not stop on the same road segment. They stop at red lights. Taxis may not do this.");
             Opt(nameof(Setting.CarsPullIntoParking), "Autos weichen in Parkplätze aus", "Cars pull into parking spaces",
                 "Autos, die für ein Einsatzfahrzeug mit Blaulicht anhalten, fahren in einen freien Parkplatz neben sich, wenn es dort einen gibt, und fahren danach weiter. Auch im fließenden Verkehr: Autos bis ~60 m vor dem Einsatzfahrzeug mit freiem Parkplatz halten dort an, alle anderen fahren weiter. Bei Schräg- und Querparkplätzen stellen sie sich längs in den straßenseitigen Teil. Bushaltestellen und Bäume bleiben frei. Ohne freien Parkplatz bleibt es beim Ausweichen an den Rand. Lkw, Busse und Anhänger bleiben auf der Spur.",
                 "Cars that stop for an emergency vehicle with lights pull into a free parking space beside them, if there is one, and drive on afterwards. In moving traffic too: cars up to ~60 m ahead of the emergency vehicle that have a free space stop there, all others drive on. In angled and perpendicular parking they stand lengthwise in the road-side part. Bus stops and trees are kept clear. Without a free space they just move to the kerb as before. Trucks, buses and trailers stay in their lane.");
-            Opt(nameof(Setting.JamReroute), "Stau live umfahren", "Drive around jams live",
-                "Einsatzfahrzeuge messen, wie schnell der Verkehr auf ihrer Route vorne gerade wirklich fährt. Ist es deutlich langsamer als frei, biegen sie an der nächsten Kreuzung mit echter Wahl auf die freieste Straße ab und planen von dort neu. Mehrere Fahrzeuge verteilen sich auf verschiedene Umwege. Höchstens einmal pro Minute je Fahrzeug. Aus, wenn Live Traffic Routing installiert ist (das macht es dann). Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
-                "Emergency vehicles measure how fast traffic on their route ahead is really moving right now. If it is much slower than free flow, they turn off at the next junction with a real choice onto the freest road and re-plan from there. Several vehicles spread over different detours. At most once a minute per vehicle. Off when Live Traffic Routing is installed (it does this then). Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");
-            Opt(nameof(Setting.JamRerouteFactor), "Umfahren ab Verzögerung", "Reroute from delay",
-                "Umgeleitet wird, wenn die Route vorne so viel länger dauert als frei (200 % = doppelt so lange) und mindestens 20 s verloren gehen.",
-                "Reroute when the route ahead takes this much longer than free flow (200% = twice as long) and at least 20 s are lost.");
             Opt(nameof(Setting.SirenOnlyWhenNeeded), "Sirene nur bei Bedarf", "Siren only when needed",
                 "Einsatzfahrzeuge fahren mit Blaulicht, aber ohne Sirene. Die Sirene ertönt nur, wenn sie gebraucht wird: im Stau oder in der Rettungsgasse, beim Überholen auf der Gegenfahrbahn und vor einer roten Ampel. Danach läuft sie noch ~3 s weiter. Das Fahrverhalten ändert sich nicht. Gilt für alle Einsatzfahrzeuge mit Blaulicht: RTW, NEF, Polizei und Feuerwehr.",
                 "Emergency vehicles drive with lights but without the siren. The siren only sounds when it is needed: in a traffic jam or emergency corridor, while overtaking on the oncoming lane, and in front of a red light. It keeps sounding for ~3 s afterwards. Driving behaviour does not change. Applies to every emergency vehicle with lights: ambulance, emergency doctor, police and fire brigade.");

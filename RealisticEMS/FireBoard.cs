@@ -21,17 +21,15 @@ namespace RealisticEMS
 
         private RawValueBinding m_FireState;
         private readonly StatLog m_FireLog = new StatLog();
-        private readonly Dictionary<Entity, (Entity site, uint since, bool arrived)> m_FireDispatch = new Dictionary<Entity, (Entity, uint, bool)>(); // engine -> current call
-        private readonly HashSet<Entity> m_FireCounted = new HashSet<Entity>(); // call sites already counted
-        private readonly Dictionary<Entity, (string no, string addr)> m_FireCallInfo = new Dictionary<Entity, (string, string)>();
-        private int m_FireYear = -1, m_FireCounter;
+        private CallTracker m_FireTracker;
 
-        private void CreateFire() => AddBinding(m_FireState = new RawValueBinding(Group, "fireState", WriteFire));
-
-        private void ClearFire()
+        private void CreateFire()
         {
-            m_FireLog.Clear(); m_FireDispatch.Clear(); m_FireCounted.Clear(); m_FireCallInfo.Clear(); m_FireYear = -1; m_FireCounter = 0;
+            m_FireTracker = new CallTracker(this, m_FireLog, 'F');
+            AddBinding(m_FireState = new RawValueBinding(Group, "fireState", WriteFire));
         }
+
+        private void ClearFire() => m_FireTracker.Clear();
 
         /// <summary>Police / fire snapshots are only built for their own app and for the home screen's widgets.</summary>
         private bool Shows(string app) => m_App == app || (m_App == "home" && m_Open.value);
@@ -46,11 +44,6 @@ namespace RealisticEMS
             int turn = m_HomePush++ & 3;
             if (all || turn == 1) m_PolState.Update();
             if (all || turn == 3) m_FireState.Update();
-        }
-
-        private struct FireCallRef
-        {
-            public Entity Key; public bool Assist, Changed; public int ClearLeft; public string Code, Level, Reason, Phase;
         }
 
         private static string FireReason(FireAlarmSystem.Level l)
@@ -69,7 +62,7 @@ namespace RealisticEMS
         /// The call a fire engine serves: a building fire with a FireAlarmSystem scene (level letters like the UI's bars: Public E .. Small A),
         /// a burning building without one (alarms off), or an ambulance call it stands by at (ResponderDispatchSystem, keyed by patient). Key Null = none.
         /// </summary>
-        private FireCallRef FireCall(Entity engine)
+        private CallRef FireCall(Entity engine)
         {
             var em = EntityManager;
             if (em.TryGetComponent(engine, out Target t) && t.m_Target != Entity.Null)
@@ -90,31 +83,18 @@ namespace RealisticEMS
                     else if (sc.EngineLeader != Entity.Null) phase = Mod.T("Löschangriff", "Attack", "Attaque", "Ataque");
                     else phase = Mod.T("Anfahrt", "En route");
                     char abbr = "SMLIP"[(int)sc.Level];
-                    return new FireCallRef { Key = t.m_Target, Code = $"FD-{abbr}{sc.Alarm}", Level = "ABCDE"[(int)sc.Level].ToString(), // Small A .. Public E
+                    return new CallRef { Key = t.m_Target, Code = $"FD-{abbr}{sc.Alarm}", Level = "ABCDE"[(int)sc.Level].ToString(), // Small A .. Public E
                         Reason = FireReason(sc.Level), Changed = sc.Alarm > 1, ClearLeft = left, Phase = phase };
                 }
                 if (em.HasComponent<OnFire>(t.m_Target))
-                    return new FireCallRef { Key = t.m_Target, Code = "FD-1", Level = "A", Reason = Mod.T("Gebäudebrand", "Building fire", "Incendie de bâtiment", "Incendio de edificio"), ClearLeft = -1,
+                    return new CallRef { Key = t.m_Target, Code = "FD-1", Level = "A", Reason = Mod.T("Gebäudebrand", "Building fire", "Incendie de bâtiment", "Incendio de edificio"), ClearLeft = -1,
                         Phase = Mod.T("Anfahrt", "En route") };
             }
             var patient = m_Responders.PatientOf(engine);
             if (patient == Entity.Null) return default;
-            return new FireCallRef { Key = patient, Assist = true, Code = "FD-RD", Level = "A", ClearLeft = -1,
+            return new CallRef { Key = patient, Assist = true, Code = "FD-RD", Level = "A", ClearLeft = -1,
                 Reason = Mod.T("Assistenz: ", "Assist: ") + (ResponderDispatchSystem.CodeByPatient.TryGetValue(patient, out var code) && code != null ? code.Reason : Mod.T("Rettungsdienst", "ambulance")),
                 Phase = ResponderDispatchSystem.HeldAt.ContainsKey(engine) ? Mod.T("Vor Ort, sichert die Einsatzstelle", "On scene, securing the site") : Mod.T("Anfahrt", "En route") };
-        }
-
-        private (string no, string addr) FireCallInfo(FireCallRef c)
-        {
-            if (c.Key == Entity.Null) return ("", "");
-            if (c.Assist) { var amb = CallInfo(c.Key); return (amb.no.Length > 0 ? "F" + amb.no.Substring(1) : "", amb.addr); } // the ambulance call's number, F instead of R
-            if (m_FireCallInfo.TryGetValue(c.Key, out var ci)) return ci;
-            int year = m_Time.GetCurrentDateTime().Year;
-            if (year != m_FireYear) { m_FireYear = year; m_FireCounter = 0; }
-            m_FireCounter = m_FireCounter % 1000 + 1;
-            ci = ($"F{year % 100:00}{m_FireCounter:0000}", BuildingUtils.GetAddress(EntityManager, c.Key, out var road, out var number) ? $"{Name(road)} {number}" : Name(c.Key));
-            m_FireCallInfo[c.Key] = ci;
-            return ci;
         }
 
         private List<(Entity e, Entity owner, string status)> FireEngines()
@@ -125,29 +105,8 @@ namespace RealisticEMS
             return rows;
         }
 
-        /// <summary>Counts each new fire call once and measures the game time from alarm to on scene, per engine.</summary>
-        private void FireTrack(uint now)
-        {
-            var seen = new HashSet<Entity>();
-            foreach (var (e, _, status) in FireEngines())
-            {
-                if (status == "frei" || status == "ausser Dienst") continue;
-                var c = FireCall(e);
-                if (c.Key == Entity.Null) continue;
-                seen.Add(e);
-                if (m_FireCounted.Add(c.Key)) { m_FireLog.NewCall(); m_FireLog.Coded(LevelIndex(c.Level), c.Reason); FireCallInfo(c); }
-                if (Mod.Setting.KeepCallHistory && !c.Assist) { var ci = FireCallInfo(c); LogLive(c.Key, 'F', ci.no, ci.addr, c.Code, c.Level, c.Reason, m_Units.TryGetCallsign(e, out var cs) ? cs : $"#{e.Index}"); }
-                bool onScene = status == "am Einsatzort";
-                // first seen already on scene (e.g. just loaded): no response time, the alarm time is unknown
-                if (!m_FireDispatch.TryGetValue(e, out var d) || d.site != c.Key) d = (c.Key, now, onScene);
-                if (!d.arrived && onScene) { m_FireLog.Arrived((int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute), Hilfsfrist); d.arrived = true; }
-                m_FireDispatch[e] = d;
-            }
-            foreach (var gone in m_FireDispatch.Keys.Where(e => !seen.Contains(e)).ToList()) m_FireDispatch.Remove(gone);
-            var live = new HashSet<Entity>(m_FireDispatch.Values.Select(d => d.site)); // finished calls drop their number
-            m_FireCounted.IntersectWith(live);
-            foreach (var gone in m_FireCallInfo.Keys.Where(k => !live.Contains(k)).ToList()) { LogClosed(gone, 'F'); m_FireCallInfo.Remove(gone); }
-        }
+        private void FireTrack(uint now) =>
+            m_FireTracker.Track(now, FireEngines().Where(r => Out(r.status)).Select(r => (r.e, r.status, FireCall(r.e))));
 
         private void FireSample()
         {
@@ -162,7 +121,7 @@ namespace RealisticEMS
             // Own type names (fire.*), see WritePolice; ems.Station and ems.Stats are shared and keep identical properties.
             var rows = FireEngines();
             var perStation = rows.GroupBy(r => r.owner).ToList();
-            var calls = rows.ToDictionary(r => r.e, r => r.status == "frei" || r.status == "ausser Dienst" ? default : FireCall(r.e));
+            var calls = rows.ToDictionary(r => r.e, r => Out(r.status) ? FireCall(r.e) : default);
             var perCall = calls.Values.Where(c => c.Key != Entity.Null).GroupBy(c => c.Key).ToDictionary(g => g.Key, g => g.Count());
             int down = perStation.Count(g => !g.Any(r => Available(r.status)));
 
@@ -177,7 +136,7 @@ namespace RealisticEMS
             foreach (var (e, owner, status) in rows.OrderBy(r => m_Units.CallsignOf(r.e)))
             {
                 var c = calls[e];
-                var info = FireCallInfo(c);
+                var info = m_FireTracker.Info(c);
                 int n = c.Key == Entity.Null ? 0 : perCall[c.Key];
                 w.TypeBegin("fire.Vehicle");
                 Prop(w, "callsign", m_Units.CallsignOf(e)); Prop(w, "status", status); Prop(w, "station", Name(owner));

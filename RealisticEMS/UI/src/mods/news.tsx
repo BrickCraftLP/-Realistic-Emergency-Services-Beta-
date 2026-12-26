@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { store } from "./store";
 import { bindValue, trigger, useValue } from "cs2/api";
 import { pick, useLang } from "./i18n";
+import { useWardsOn } from "./wards-link";
 import "./intro.scss";
 import "./news.scss";
 
@@ -14,8 +15,172 @@ const newsBug$ = bindValue<boolean>("realisticEMS", "newsBug", false);
 type Section = { kind: "new" | "fixed" | "removed"; items: string[] };
 type Entry = { v: string; en: Section[]; de: Section[]; fr?: Section[]; es?: Section[] };
 
-// Newest first. Keep only the latest here; older ones live on the GitHub releases page. When adding a version, also bump Mod.Version (Mod.cs).
+// Newest first. Only the latest is shown; back to 1 with the next version.
+// Keep only the latest here; older ones live on the GitHub releases page. When adding a version, also bump Mod.Version (Mod.cs).
 const LOG: Entry[] = ([
+    {
+        v: "26.0.9b",
+        en: [
+            { kind: "new", items: [
+                "Emergency corridor: choose V1 or the new V2 (beta) under Settings › Driving. V2 is a big improvement, especially in cities.",
+                "Corridor V2: on roads with several lanes, vehicles with lights on keep to the left lane and cars change to the right. In dense traffic the normal corridor forms.",
+                "Corridor V2: a free bus lane is used instead of opening a corridor.",
+                "Corridor V2: faster past queues, up to 140 km/h on highways. If everyone wants the same exit, the vehicle drives past the queue and cuts in late.",
+                "Corridor V2: roundabouts keep flowing. Cars only enter when their exit has room.",
+                "New City tool, next to the district tool: ambulances stay in their city unless a special clinic is needed or the cities share. Patients go to a hospital in the city of the call if possible. Click a city's name for statistics, sharing, reserve, partners and color.",
+                "Cities can share hospitals with each other, and every city has its own color.",
+                "Ambulance: new color schemes for each station.",
+                "Ambulance: the crew finds out on scene how bad it really is. Treatment time follows that, and the call shows whether the response target was met.",
+                "Police: patrol routes have their own number of cars at night, a patrol style and a color, and can be duplicated. Drawing shows a preview, with undo and redo.",
+                "Closed streets: buses skip closed stops, trams turn around before the closure where the track allows it.",
+                "Dashboard: new widgets for wards, hospital intake and research points.",
+                "Hospitals: ward planning and skill tree (beta). Off by default; turn it on here, in the setup or under Settings › Dispatch.",
+                "Hospitals: draw wards floor by floor on the new Wards page. The drawn beds are the hospital's capacity.",
+                "Hospitals: skill tree. Completed calls earn research points that unlock specialist wards.",
+                "Hospitals: ambulances take burns, births, children and severe cases to a hospital with the matching ward.",
+                "Hospitals: every ward has an ambulance share. When it is used up, ambulances go elsewhere; walk-ins still get in.",
+                "Hospitals: the emergency units decide who a hospital treats. An accident unit takes injured, a medical unit sick, A&E everyone. Shared beds are split by unit tiles.",
+                "Hospitals: new Children's emergency for sick children; injured children also need an accident unit. Children preset in easy mode.",
+                "Hospitals: every ward has its own look, with corridors, doors and a lift between the rooms.",
+                "Hospital types fill the whole building when you apply one.",
+                "Children's hospitals only take children and teens, trauma hospitals none. \"Take children\" can be switched off per hospital. Walk-ins follow the same rules.",
+                "Hospital beds: new balanced numbers, about 60 for a hospital and 20 for a clinic. Your old bed setting is reset to 100 %. If hospitals run full, raise it under Settings › Dispatch.",
+            ] },
+            { kind: "fixed", items: [
+                "Ambulances get stuck at their own station far less often. They queue at the exit instead of stopping there.",
+                "Ambulances still driving to a call are no longer sent home after 60 game minutes.",
+                "Parking: units stand straight on the sidewalk and drive to their spot instead of jumping. Tram tracks and hospital entrances stay clear.",
+                "Trams no longer disappear while waiting behind a unit at its call.",
+                "No more ambulance calls from inside hospitals, ambulance stations and fire stations.",
+                "Performance: the emergency corridor uses far less memory, with fewer stutters.",
+                "Ambulances on the way to a call always drive with blue lights.",
+                "Ambulances with a patient on board show \"Transporting\" instead of \"Returning\".",
+            ] },
+            { kind: "removed", items: [
+                "The options for lane changes and for overtaking on the oncoming lane. Both are now always on.",
+            ] },
+        ],
+        de: [
+            { kind: "new", items: [
+                "Rettungsgasse: Wähle unter Einstellungen › Fahrverhalten zwischen V1 und der neuen V2 (Beta). V2 ist deutlich besser, vor allem in der Stadt.",
+                "Rettungsgasse V2: Auf Straßen mit mehreren Spuren bleiben Fahrzeuge mit Blaulicht links und die Autos wechseln nach rechts. Bei dichtem Verkehr bildet sich die normale Gasse.",
+                "Rettungsgasse V2: Eine freie Busspur wird genutzt, statt eine Gasse zu bilden.",
+                "Rettungsgasse V2: schneller an Staus vorbei, bis 140 km/h auf Autobahnen. Wollen alle zur selben Ausfahrt, fährt das Fahrzeug an der Schlange vorbei und ordnet sich spät ein.",
+                "Rettungsgasse V2: Kreisverkehre bleiben in Bewegung. Autos fahren nur ein, wenn an ihrer Ausfahrt Platz ist.",
+                "Neues Stadt-Werkzeug neben dem Bezirks-Werkzeug: RTW bleiben in ihrer Stadt, außer eine Spezialklinik wird gebraucht oder die Städte teilen. Patienten kommen möglichst in ein Spital in der Stadt des Einsatzes. Klick auf den Namen für Statistik, Teilen, Reserve, Partner und Farbe.",
+                "Städte können Krankenhäuser miteinander teilen, und jede Stadt hat ihre eigene Farbe.",
+                "Rettung: neue Farbschemata für jede Wache.",
+                "Rettung: Erst vor Ort zeigt sich, wie ernst es wirklich ist. Danach richtet sich die Versorgungszeit, und der Einsatz zeigt, ob die Hilfsfrist eingehalten wurde.",
+                "Polizei: Streifenrouten haben eine eigene Wagenzahl für die Nacht, einen Fahrstil und eine Farbe und lassen sich duplizieren. Beim Zeichnen gibt es eine Vorschau, Rückgängig und Wiederholen.",
+                "Gesperrte Straßen: Busse lassen gesperrte Haltestellen aus, Trams wenden vor der Sperre, wo es die Gleise erlauben.",
+                "Dashboard: neue Widgets für Stationen, Krankenhausaufnahme und Forschungspunkte.",
+                "Krankenhäuser: Stationsplanung und Skill-Baum (Beta). Standardmäßig aus; einschalten kannst du sie hier, im Setup oder unter Einstellungen › Disposition.",
+                "Krankenhäuser: Zeichne auf der neuen Seite Stationen jedes Stockwerk. Die gezeichneten Betten sind die Kapazität.",
+                "Krankenhäuser: Skill-Baum. Abgeschlossene Einsätze bringen Forschungspunkte, die Spezialstationen freischalten.",
+                "Krankenhäuser: RTW bringen Verbrennungen, Geburten, Kinder und schwere Fälle in ein Haus mit passender Station.",
+                "Krankenhäuser: Jede Station hat einen Rettungsdienst-Anteil. Ist er belegt, fahren RTW woanders hin; Selbstkommer werden weiter aufgenommen.",
+                "Krankenhäuser: Die Notaufnahme-Einheiten bestimmen, wen ein Haus behandelt. Unfall-Einheit nimmt Verletzte, internistische Einheit Kranke, ZNA alle. Gemeinsame Betten werden nach Kacheln aufgeteilt.",
+                "Krankenhäuser: Neue Kindernotaufnahme für kranke Kinder; verletzte Kinder brauchen zusätzlich eine Unfall-Einheit. Kinder-Vorlage im einfachen Modus.",
+                "Krankenhäuser: Jede Station sieht anders aus, mit Fluren, Türen und Aufzug zwischen den Räumen.",
+                "Krankenhaustypen füllen beim Anwenden das ganze Gebäude.",
+                "Kinderkrankenhäuser nehmen nur Kinder und Jugendliche, Traumakliniken keine. „Kinder aufnehmen“ lässt sich je Krankenhaus abschalten. Selbstkommer folgen denselben Regeln.",
+                "Krankenhausbetten: neue ausgewogene Zahlen, etwa 60 pro Krankenhaus und 20 pro Klinik. Deine alte Einstellung wird auf 100 % zurückgesetzt. Sind die Häuser voll, erhöhe sie unter Einstellungen › Disposition.",
+            ] },
+            { kind: "fixed", items: [
+                "RTW bleiben viel seltener an der eigenen Wache stecken. Sie reihen sich an der Ausfahrt ein, statt dort stehen zu bleiben.",
+                "RTW, die noch zum Einsatz fahren, werden nicht mehr nach 60 Spielminuten heimgeschickt.",
+                "Parken: Einheiten stehen gerade auf dem Gehsteig und fahren zu ihrem Platz, statt zu springen. Tramgleise und Krankenhauseinfahrten bleiben frei.",
+                "Trams verschwinden nicht mehr, während sie hinter einer Einheit im Einsatz warten.",
+                "Keine Rettungseinsätze mehr in Krankenhäusern, Rettungs- und Feuerwachen.",
+                "Leistung: Die Rettungsgasse braucht viel weniger Speicher und ruckelt weniger.",
+                "RTW auf dem Weg zum Einsatz fahren immer mit Blaulicht.",
+                "RTW mit Patient an Bord zeigen „Transport“ statt „Rückfahrt“.",
+            ] },
+            { kind: "removed", items: [
+                "Die Optionen für Spurwechsel und für das Überholen auf der Gegenspur. Beides ist jetzt immer an.",
+            ] },
+        ],
+        fr: [
+            { kind: "new", items: [
+                "Couloir de secours : choisissez V1 ou la nouvelle V2 (bêta) dans Réglages › Conduite. La V2 est bien meilleure, surtout en ville.",
+                "Couloir V2 : sur les routes à plusieurs voies, les véhicules avec gyrophares restent à gauche et les voitures passent à droite. Si la circulation est dense, le couloir normal se forme.",
+                "Couloir V2 : une voie de bus libre est utilisée au lieu d'ouvrir un couloir.",
+                "Couloir V2 : plus rapide le long des files, jusqu'à 140 km/h sur autoroute. Si tout le monde prend la même sortie, le véhicule longe la file et se rabat tard.",
+                "Couloir V2 : les ronds-points restent fluides. Les voitures n'entrent que si leur sortie est dégagée.",
+                "Nouvel outil Ville, à côté de l'outil district : les ambulances restent dans leur ville, sauf si une clinique spécialisée est nécessaire ou si les villes partagent. Les patients vont si possible dans un hôpital de la ville de l'appel. Cliquez sur le nom pour les statistiques, le partage, la réserve, les partenaires et la couleur.",
+                "Les villes peuvent partager leurs hôpitaux, et chaque ville a sa propre couleur.",
+                "Ambulance : nouvelles couleurs au choix pour chaque station.",
+                "Ambulance : l'équipage découvre sur place la gravité réelle. La durée des soins en dépend, et l'appel indique si le délai d'intervention a été tenu.",
+                "Police : les patrouilles ont leur propre nombre de voitures la nuit, un style et une couleur, et peuvent être dupliquées. Le tracé affiche un aperçu, avec annuler et rétablir.",
+                "Rues fermées : les bus sautent les arrêts fermés, les trams font demi-tour avant la fermeture si les voies le permettent.",
+                "Tableau de bord : nouveaux widgets pour les services, l'admission des hôpitaux et les points de recherche.",
+                "Hôpitaux : planification des services et arbre de compétences (bêta). Désactivés par défaut ; activez-les ici, dans la configuration ou dans Réglages › Régulation.",
+                "Hôpitaux : dessinez les services étage par étage sur la nouvelle page. Les lits dessinés sont la capacité.",
+                "Hôpitaux : arbre de compétences. Les interventions terminées rapportent des points de recherche qui débloquent des services spécialisés.",
+                "Hôpitaux : les ambulances emmènent brûlés, accouchements, enfants et cas graves vers un hôpital doté du service adapté.",
+                "Hôpitaux : chaque service a une part ambulances. Une fois pleine, les ambulances vont ailleurs ; les patients venus seuls sont toujours admis.",
+                "Hôpitaux : les unités d'urgence décident qui l'hôpital soigne. L'unité accidents prend les blessés, l'unité médicale les malades, les urgences tout le monde. Les lits partagés sont répartis selon les cases.",
+                "Hôpitaux : nouvelles urgences pédiatriques pour les enfants malades ; les enfants blessés ont aussi besoin d'une unité accidents. Modèle Enfants en mode simple.",
+                "Hôpitaux : chaque service a son propre aspect, avec couloirs, portes et ascenseur entre les salles.",
+                "Les types d'hôpital remplissent tout le bâtiment.",
+                "Les hôpitaux pour enfants n'acceptent que les enfants et adolescents, les centres de traumatologie aucun. L'accueil des enfants peut être désactivé par hôpital. Les patients venus seuls suivent les mêmes règles.",
+                "Lits d'hôpital : nouveaux chiffres équilibrés, environ 60 par hôpital et 20 par clinique. Votre ancien réglage repasse à 100 %. Si les hôpitaux sont pleins, augmentez-le dans Réglages › Régulation.",
+            ] },
+            { kind: "fixed", items: [
+                "Les ambulances restent bien moins souvent bloquées à leur propre station. Elles font la queue à la sortie au lieu de s'y arrêter.",
+                "Les ambulances encore en route ne sont plus renvoyées après 60 minutes de jeu.",
+                "Stationnement : les unités se garent droit sur le trottoir et y roulent au lieu de sauter. Les voies de tram et les entrées d'hôpital restent libres.",
+                "Les trams ne disparaissent plus en attendant derrière une unité en intervention.",
+                "Plus d'appels d'ambulance depuis l'intérieur des hôpitaux, des stations d'ambulances et des casernes.",
+                "Performances : le couloir de secours utilise bien moins de mémoire, avec moins de saccades.",
+                "Les ambulances en route vers une intervention roulent toujours avec les gyrophares.",
+                "Les ambulances avec un patient à bord affichent le transport au lieu du retour.",
+            ] },
+            { kind: "removed", items: [
+                "Les options de changement de voie et de dépassement sur la voie opposée. Les deux sont désormais toujours actives.",
+            ] },
+        ],
+        es: [
+            { kind: "new", items: [
+                "Corredor de emergencia: elige V1 o la nueva V2 (beta) en Ajustes › Conducción. La V2 mejora mucho, sobre todo en la ciudad.",
+                "Corredor V2: en calles de varios carriles, los vehículos con luces van por la izquierda y los coches se pasan a la derecha. Con tráfico denso se forma el corredor normal.",
+                "Corredor V2: si hay un carril bus libre, se usa en lugar de abrir un corredor.",
+                "Corredor V2: más rápido junto a las colas, hasta 140 km/h en autopista. Si todos quieren la misma salida, el vehículo adelanta la cola y se incorpora al final.",
+                "Corredor V2: las rotondas siguen fluyendo. Los coches solo entran si su salida tiene sitio.",
+                "Nueva herramienta Ciudad, junto a la de distritos: las ambulancias se quedan en su ciudad salvo que se necesite una clínica especial o las ciudades compartan. Los pacientes van, si es posible, a un hospital de la ciudad del aviso. Haz clic en el nombre para ver estadísticas, compartir, reserva, socios y color.",
+                "Las ciudades pueden compartir hospitales, y cada ciudad tiene su propio color.",
+                "Ambulancia: nuevos esquemas de color para cada base.",
+                "Ambulancia: la gravedad real se conoce en el lugar. El tiempo de atención depende de ella, y el aviso muestra si se cumplió el tiempo de respuesta.",
+                "Policía: las rutas de patrulla tienen su propio número de coches de noche, un estilo y un color, y se pueden duplicar. Al dibujar hay vista previa, deshacer y rehacer.",
+                "Calles cortadas: los autobuses se saltan las paradas cerradas y los tranvías dan la vuelta antes del corte donde las vías lo permiten.",
+                "Panel: nuevos widgets para unidades, admisión de hospitales y puntos de investigación.",
+                "Hospitales: planificación de unidades y árbol de habilidades (beta). Desactivados por defecto; actívalos aquí, en la configuración inicial o en Ajustes › Despacho.",
+                "Hospitales: dibuja las unidades planta a planta en la nueva página. Las camas dibujadas son la capacidad.",
+                "Hospitales: árbol de habilidades. Los avisos completados dan puntos de investigación que desbloquean unidades especializadas.",
+                "Hospitales: las ambulancias llevan quemados, partos, niños y casos graves a un hospital con la unidad adecuada.",
+                "Hospitales: cada unidad tiene una parte para ambulancias. Cuando se llena, las ambulancias van a otro sitio; quien llega por su cuenta sigue entrando.",
+                "Hospitales: las unidades de urgencias deciden a quién trata el hospital. La unidad de accidentes atiende heridos, la médica enfermos, urgencias a todos. Las camas compartidas se reparten por casillas.",
+                "Hospitales: nuevas urgencias pediátricas para niños enfermos; los niños heridos necesitan además una unidad de accidentes. Plantilla Niños en modo fácil.",
+                "Hospitales: cada unidad tiene su propio aspecto, con pasillos, puertas y ascensor entre las salas.",
+                "Los tipos de hospital llenan todo el edificio.",
+                "Los hospitales infantiles solo atienden a niños y adolescentes, los de trauma a ninguno. Admitir niños se puede desactivar en cada hospital. Quien llega por su cuenta sigue las mismas reglas.",
+                "Camas de hospital: nuevas cifras equilibradas, unas 60 por hospital y 20 por clínica. Tu ajuste anterior vuelve al 100 %. Si los hospitales se llenan, súbelo en Ajustes › Despacho.",
+            ] },
+            { kind: "fixed", items: [
+                "Las ambulancias se quedan atascadas en su propia base mucho menos. Hacen cola en la salida en vez de pararse allí.",
+                "Las ambulancias que aún van de camino ya no vuelven a la base tras 60 minutos de juego.",
+                "Aparcamiento: las unidades quedan rectas en la acera y conducen hasta su sitio en vez de saltar. Las vías del tranvía y las entradas de los hospitales quedan libres.",
+                "Los tranvías ya no desaparecen mientras esperan detrás de una unidad en un aviso.",
+                "Ya no hay avisos de ambulancia desde dentro de hospitales, bases de ambulancias y parques de bomberos.",
+                "Rendimiento: el corredor de emergencia usa mucha menos memoria y hay menos tirones.",
+                "Las ambulancias de camino a un aviso siempre llevan las luces encendidas.",
+                "Las ambulancias con un paciente a bordo muestran el traslado en lugar del regreso.",
+            ] },
+            { kind: "removed", items: [
+                "Las opciones de cambio de carril y de adelantar por el carril contrario. Ahora ambas están siempre activas.",
+            ] },
+        ],
+    },
     {
         v: "26.0.7-1b",
         en: [
@@ -493,6 +658,11 @@ const TXT = {
         close: "Close",
         asset: "Recommended: the 2021 Volkswagen Caddy Maxi, made for this mod.",
         getAsset: "Get it",
+        wards: "Try hospital wards (beta)",
+        wardsSub: "Draw wards floor by floor, unlock specialists and pay for what you build. You can turn it off at any time; your plans are kept.",
+        wardsAdd: "Turn on",
+        wardsOn: "On. Open the Ambulance app › Wards.",
+        wardsOff: "Turn off",
     },
     de: {
         logTitle: "Was ist neu",
@@ -514,6 +684,11 @@ const TXT = {
         close: "Schließen",
         asset: "Empfohlen: der VW Caddy Maxi 2021, gemacht für diesen Mod.",
         getAsset: "Holen",
+        wards: "Krankenhausstationen ausprobieren (Beta)",
+        wardsSub: "Zeichne Stationen je Stockwerk, schalte Spezialisten frei und bezahle, was du baust. Du kannst sie jederzeit abschalten; deine Pläne bleiben erhalten.",
+        wardsAdd: "Einschalten",
+        wardsOn: "Eingeschaltet. Öffne die Rettungsdienst-App › Stationen.",
+        wardsOff: "Ausschalten",
     },
     fr: {
         logTitle: "Nouveautés",
@@ -535,6 +710,11 @@ const TXT = {
         close: "Fermer",
         asset: "Recommandé : le Volkswagen Caddy Maxi 2021, fait pour ce mod.",
         getAsset: "Obtenir",
+        wards: "Essayer les services hospitaliers (bêta)",
+        wardsSub: "Dessinez les services étage par étage, débloquez des spécialités et payez ce que vous construisez. Désactivable à tout moment ; vos plans sont conservés.",
+        wardsAdd: "Activer",
+        wardsOn: "Activé. Ouvrez l'app Ambulance › Services.",
+        wardsOff: "Désactiver",
     },
     es: {
         logTitle: "Novedades",
@@ -556,6 +736,11 @@ const TXT = {
         close: "Cerrar",
         asset: "Recomendado: el Volkswagen Caddy Maxi 2021, hecho para este mod.",
         getAsset: "Obtener",
+        wards: "Prueba las unidades de hospital (beta)",
+        wardsSub: "Dibuja las unidades planta a planta, desbloquea especialidades y paga lo que construyas. Puedes desactivarlo cuando quieras; tus planos se conservan.",
+        wardsAdd: "Activar",
+        wardsOn: "Activado. Abre la app Ambulancia › Unidades.",
+        wardsOff: "Desactivar",
     },
     ru: {
         logTitle: "Что нового",
@@ -577,6 +762,11 @@ const TXT = {
         close: "Закрыть",
         asset: "Рекомендуем: Volkswagen Caddy Maxi 2021, сделан для этого мода.",
         getAsset: "Скачать",
+        wards: "Попробуйте отделения больниц (бета)",
+        wardsSub: "Рисуйте отделения по этажам, открывайте специализации и платите за построенное. Можно выключить в любой момент, планы сохранятся.",
+        wardsAdd: "Включить",
+        wardsOn: "Включено. Откройте приложение «Скорая» › Отделения.",
+        wardsOff: "Выключить",
     },
 };
 
@@ -611,6 +801,7 @@ export const EmsNews = () => {
     const open = useValue(news$);
     const bug = useValue(newsBug$);
     const lang = useLang();
+    const wardsOn = useWardsOn();
     const [page, setPage] = useState(0);
     let dark = false; // follows the main panel's dark-mode toggle
     try { dark = store.getItem("realisticEMS.dark") === "1"; } catch { /* ignore */ }
@@ -629,6 +820,10 @@ export const EmsNews = () => {
                 </div>
                 {page === 0 ? (
                     <div className="nbody">
+                        <div className={"feat" + (wardsOn ? " on" : "")}>
+                            <div className="ftext"><b>{T.wards}</b><span>{wardsOn ? T.wardsOn : T.wardsSub}</span></div>
+                            <button className={"chip" + (wardsOn ? "" : " fill")} onClick={() => trigger("realisticEMS", "setSetting", "WardPlanning", wardsOn ? 0 : 1)}>{wardsOn ? T.wardsOff : T.wardsAdd}</button>
+                        </div>
                         {LOG.map((e, n) => (
                             <div className="entry" key={e.v}>
                                 <div className="ver"><span>{e.v}</span>{n === 0 && <span className="tagnew">{T.latest}</span>}</div>

@@ -9,13 +9,16 @@ import { bindValue, useValue } from "cs2/api";
 import { Scrollable } from "cs2/ui";
 import styles from "./home.module.scss";
 import { tr, useLang } from "./i18n";
+import { SK_X, closedWhy, nextSkill, rp, useEco, wardLoads } from "./economy";
+import { BY, wardAb, wardName } from "./wards";
+import { useWardsOn } from "./wards-link";
 
 export type Svc = "amb" | "fire" | "pol";
 export interface Row { lv: string; color: string; reason: string; unit: string; }
 /** Numbers of one service, from its snapshot (ems-panel.tsx svcData). */
 export interface SvcData {
     free: number; total: number; open: number; resp: number | null; today: number; trend: number[]; respTrend: number[];
-    rows: Row[]; onCall: number; returning: number; beds: [number, number]; hospitals: { name: string; pct: number }[];
+    rows: Row[]; onCall: number; returning: number; beds: [number, number]; hospitals: { name: string; pct: number; key: string; accepts: boolean }[];
     inTime?: number | null; peak?: number; sev?: { l: string; c: string; p: number }[]; alerts?: { hi: boolean; title: string; text: string }[]; // app dashboard widgets
 }
 
@@ -90,9 +93,17 @@ const HOME_TYPES: Record<string, TDef> = {
         desc: ["Bis zu 3 Widgets, die nacheinander durchlaufen", "Up to 3 widgets that scroll through one after another", "Jusqu'à 3 widgets qui défilent l'un après l'autre", "Hasta 3 widgets que se desplazan uno tras otro"] },
     trendw: { n: ["Reaktionstrend", "Response trend", "Tendance des délais", "Tendencia de respuesta"], svc: 1, d: [2, 1], sizes: [[2, 1], [3, 1], [4, 1], [2, 2]],
         desc: ["Durchschnittliche Reaktionszeit der letzten Stunden", "Average response time over the last hours", "Délai moyen sur les dernières heures", "Tiempo de respuesta medio de las últimas horas"] },
+    wards: { n: ["Stationen", "Wards", "Services", "Unidades"], d: [2, 1], sizes: [[1, 1], [2, 1], [2, 2], [3, 2], [2, 3]],
+        desc: ["RTW-Betten je Station in allen Krankenhäusern", "Ambulance beds per ward across all hospitals", "Lits ambulance par service, tous hôpitaux", "Camas de ambulancia por unidad en todos los hospitales"] },
+    intake: { n: ["Aufnahme", "Hospital intake", "Admissions", "Admisiones"], d: [2, 1], sizes: [[1, 1], [2, 1], [2, 2], [3, 2], [2, 3]],
+        desc: ["Welche Krankenhäuser gerade Rettungswagen aufnehmen", "Which hospitals take ambulances right now", "Quels hôpitaux acceptent les ambulances", "Qué hospitales aceptan ambulancias ahora"] },
+    research: { n: ["Forschungspunkte", "Research points", "Points de recherche", "Puntos de investigación"], d: [1, 1], sizes: [[1, 1], [2, 1], [2, 2]],
+        desc: ["Forschungspunkte und der nächste Skill", "Research points and the next skill", "Points de recherche et prochaine compétence", "Puntos de investigación y la próxima habilidad"] },
     clock: { n: ["Uhr", "Clock", "Horloge", "Reloj"], d: [2, 1], sizes: [[1, 1], [2, 1], [3, 1], [4, 1], [2, 2]],
         desc: ["Uhrzeit; beim Bearbeiten antippen, um den Stil zu ändern", "The time; tap it while editing to restyle", "L'heure ; touchez-la en mode édition pour changer le style", "La hora; púlsala al editar para cambiar el estilo"] },
 };
+/** need Setting.WardPlanning: not offered while it is off */
+const WARD_T = ["wards", "intake", "research"];
 const STK_MAX = 3, STK0 = ["beds", "resp", "units"];
 let SEQ = 0;
 const mk = (t: string, r: R, extra: Partial<It> = {}): It => ({ id: `${t}${Date.now().toString(36)}${SEQ++}`, t, ...r, ...extra });
@@ -113,6 +124,9 @@ const APP_TYPES: Record<string, TDef> = {
     calls: { ...HOME_TYPES.calls, d: [6, 2], sizes: zs([6, 2], [8, 2], [6, 3], [8, 3], [6, 4]) },
     today: { ...HOME_TYPES.today, d: [3, 2], sizes: zs([3, 2], [4, 2], [6, 2], [3, 3], [4, 3], [5, 3], [6, 3]) },
     hosp: { ...HOME_TYPES.hosp, d: [3, 4], sizes: zs([3, 3], [4, 3], [5, 3], [3, 4], [4, 4], [5, 4], [3, 5]) },
+    wards: { ...HOME_TYPES.wards, d: [4, 3], sizes: zs([4, 2], [3, 3], [4, 3], [5, 3], [3, 4], [4, 4], [5, 4], [3, 5]) },
+    intake: { ...HOME_TYPES.intake, d: [4, 3], sizes: zs([4, 2], [3, 3], [4, 3], [5, 3], [3, 4], [4, 4], [3, 5]) },
+    research: { ...HOME_TYPES.research, d: [3, 3], sizes: zs([3, 3], [4, 3], [3, 4], [4, 4]) },
     alerts: { n: ["Hinweise", "Alerts", "Alertes", "Alertas"], svc: 1, d: [3, 4], sizes: zs([3, 3], [4, 3], [5, 3], [6, 3], [3, 4], [4, 4], [3, 5]),
         desc: ["Was gerade Aufmerksamkeit braucht", "What needs your attention right now", "Ce qui demande votre attention", "Lo que requiere tu atención"] },
 };
@@ -122,12 +136,12 @@ const VARIANTS: Record<string, T4[]> = { aresp: METER_V, afree: METER_V, abeds: 
 // ponytail: the active widget set and grid are module state, switched by HomeGrid (one grid on screen at a time)
 let TYPES = HOME_TYPES;
 const APP_LAYOUT: [string, number, number, number, number][] = [["aresp", 0, 0, 3, 3], ["afree", 0, 3, 3, 3], ["abeds", 0, 6, 3, 2], ["map", 3, 0, 6, 5], ["keys", 3, 5, 5, 2],
-    ["today", 8, 6, 3, 2], ["sev", 9, 0, 3, 4], ["hosp", 12, 0, 3, 4], ["calls", 9, 4, 6, 2]];
-const DEFAULT = (svc?: Svc): It[] => { const v: Svc = svc ?? "amb";
-    if (svc) return APP_LAYOUT.filter(([t]) => svc === "amb" || (t !== "abeds" && t !== "hosp")).map(([t, x, y, w, h]) => mk(t, { x, y, w, h }, APP_TYPES[t].svc ? { s: v } : {}));
+    ["today", 8, 6, 3, 2], ["sev", 9, 0, 3, 4], ["hosp", 12, 0, 3, 4], ["calls", 9, 4, 6, 2], ["wards", 11, 6, 4, 2]];
+const DEFAULT = (svc?: Svc, wardsOn = false): It[] => { const v: Svc = svc ?? "amb";
+    if (svc) return APP_LAYOUT.filter(([t]) => (svc === "amb" || (t !== "abeds" && t !== "hosp")) && (t !== "wards" || (svc === "amb" && wardsOn))).map(([t, x, y, w, h]) => mk(t, { x, y, w, h }, APP_TYPES[t].svc ? { s: v } : {}));
     return [mk("map", { x: 0, y: 0, w: 2, h: 2 }), mk("live", { x: 2, y: 0, w: 2, h: 1 }, { s: v }), mk("calls", { x: 2, y: 1, w: 2, h: 1 }, { s: v }),
         svc && svc !== "amb" ? mk("units", { x: 0, y: 2, w: 1, h: 1 }, { s: v }) : mk("beds", { x: 0, y: 2, w: 1, h: 1 }), mk("resp", { x: 1, y: 2, w: 1, h: 1 }, { s: v }),
-        ...(svc ? [mk("today", { x: 2, y: 2, w: 2, h: 1 }, { s: v })] : [])]; };
+        ...(svc ? [mk("today", { x: 2, y: 2, w: 2, h: 1 }, { s: v })] : wardsOn ? [mk("wards", { x: 2, y: 2, w: 2, h: 1 })] : [])]; };
 const sizesOf = (t: string): Z[] => TYPES[t].sizes;
 const hit = (a: R, b: R) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const area = (r: R) => r.w * r.h;
@@ -281,7 +295,31 @@ const Meter3 = ({ c, p, title, sub }: { c: Ctx; p: number | null; title: string;
         <svg viewBox="0 0 160 160" style={{ width: `${r}rem`, height: `${r}rem` }}><circle cx={80} cy={80} r={64} fill="none" stroke={mix(c.P.ink, c.P.card, 0.12)} strokeWidth={16} />
             {(p ?? 0) > 0 && <path d={arc(80, 80, 64, (p ?? 0) / 100)} fill="none" stroke={col} strokeWidth={16} strokeLinecap="round" />}</svg>
         <b style={{ fontSize: `${Math.max(16, r * 0.19)}rem` }}>{p == null ? "–" : `${p}%`}</b></div></div></div>; };
+// ---- ward planning widgets (Wards.cs, AMB data): components because they subscribe to the ward binding ----
+const WardOff = ({ t }: { t: Tx }) => <div className={styles.wEmpty}>{t("Stationsplanung ist aus", "Ward planning is off", "La planification des services est désactivée", "La planificación de unidades está desactivada")}</div>;
+const WardBeds = ({ c: { w, h, t } }: { c: Ctx }) => { useEco(); const on = useWardsOn(), lang = useLang(), l = wardLoads().filter(x => BY[x.id]), wide = w >= 330;
+    if (!on) return <WardOff t={t} />;
+    return <div className={styles.pad}><div className={`${styles.wt} ${styles.wtList}`}>{t("RTW-Betten je Station", "Ambulance beds by ward", "Lits ambulance par service", "Camas de ambulancia por unidad")}</div>
+        {l.length === 0 ? <div className={styles.wEmpty}>{t("Noch keine Stationen geplant", "No wards planned yet", "Aucun service planifié", "Aún no hay unidades planificadas")}</div>
+            : l.slice(0, Math.max(2, Math.floor((h - 66) / 26))).map(x => { const p = x.limit ? pct(x.used, x.limit) : 100;
+                return <div key={x.id} className={styles.hrow}><span style={{ width: wide ? "150rem" : "52rem" }}>{wide ? wardName(BY[x.id], lang) : wardAb(BY[x.id], lang)}</span><Meter p={p} c={loadColor(p)} /><em style={{ width: "58rem" }}>{`${x.used}/${x.limit}`}</em></div>; })}</div>; };
+const Intake = ({ c: { d, h, t } }: { c: Ctx }) => { useEco(); const on = useWardsOn(), x = d.amb;
+    if (!on) return <WardOff t={t} />;
+    if (!x) return <Empty t={t} />;
+    const l = x.hospitals.map(o => ({ ...o, why: closedWhy(o.key) || (o.accepts ? 0 : 2) })).sort((a, b) => +!!b.why - +!!a.why), open = l.filter(o => !o.why).length; // closed ones first
+    return <div className={styles.pad}><div className={`${styles.wt} ${styles.wtList}`}>{`${t("Aufnehmende Krankenhäuser", "Hospitals admitting", "Hôpitaux qui admettent", "Hospitales que admiten")}: ${open}/${l.length}`}</div>
+        {l.length === 0 ? <div className={styles.wEmpty}>–</div> : l.slice(0, Math.max(2, Math.floor((h - 66) / 26))).map(o => <div key={o.key} className={styles.hrow}><span style={{ flex: 1, width: "auto", minWidth: 0 }}>{o.name}</span>
+            <em style={{ width: "auto", whiteSpace: "nowrap", color: o.why ? "#e8473e" : "#4fae6a" }}>{o.why === 1 ? t("Gesperrt", "Closed by you", "Fermé par vous", "Cerrado por ti") : o.why ? t("Überlastet", "Overcrowded", "Saturé", "Saturado") : t("Nimmt auf", "Admitting", "Admet", "Admite")}</em></div>)}</div>; };
+const Research = ({ c: { t, P } }: { c: Ctx }) => { useEco(); const on = useWardsOn(), n = nextSkill(), pts = rp();
+    if (!on) return <WardOff t={t} />;
+    const name = n && t(n.de, n.en, SK_X[n.id]?.[0], SK_X[n.id]?.[1]);
+    return <div className={styles.pad}><Head svc="amb" label={t("Forschungspunkte", "Research points", "Points de recherche", "Puntos de investigación")} P={P} /><Big v={pts} u={n ? `/ ${n.cost}` : undefined} />
+        <Meter p={n ? pct(pts, n.cost) : 100} c={SV_C.amb} /><div className={styles.sub}>{!n ? t("Alles freigeschaltet", "Everything unlocked", "Tout est débloqué", "Todo desbloqueado")
+            : `${pts >= n.cost ? t("Freischaltbar", "Ready to unlock", "À débloquer", "Listo para desbloquear") : t("Als Nächstes", "Next", "Ensuite", "Siguiente")}: ${name}`}</div></div>; };
 const RENDER: Record<string, (c: Ctx) => ReactNode> = {
+    wards: c => <WardBeds c={c} />,
+    intake: c => <Intake c={c} />,
+    research: c => <Research c={c} />,
     beds: ({ d, w, h, t, P }) => { const x = d.amb; if (!x) return <Empty t={t} />; const p = pct(x.beds[0], x.beds[1]), r = Math.max(40, Math.min(150, h - 66, w - 44));
         return <div className={styles.pad}><div className={styles.wt}>{t("Betten belegt", "Beds used", "Lits occupés", "Camas ocupadas")}</div>
             <div className={styles.ring}><div className={styles.ringBox} style={{ width: `${r}rem`, height: `${r}rem` }}><svg viewBox="0 0 160 160" width={r} height={r} style={{ width: `${r}rem`, height: `${r}rem` }}>
@@ -380,8 +418,9 @@ export interface HomeProps {
 export const HomeGrid = ({ d, map, polOff, dark, go, edit, setEdit, resetSeq, addOpen, setAddOpen, app, height = 732 }: HomeProps) => {
     GH = height; GW = app ? 1380 : 1240; COLS = app ? 15 : 4; ROWS = app ? 8 : 3; GAP = app ? 12 : 14; TYPES = app ? APP_TYPES : HOME_TYPES;
     const KEY = app ? `${LAYOUT_KEY}.${app}` : LAYOUT_KEY;
+    const wardsOn = useWardsOn(), offered = (k: string) => (wardsOn && (!app || app === "amb")) || !WARD_T.includes(k);
     const lang = useLang(), t: Tx = (de, en, fr, es) => tr(lang, de, en, fr, es), tt = (x: T4) => t(...x), P = PAL[dark ? "d" : "l"];
-    const [items, setItems] = useState<It[]>(() => { const l = load<It[]>(KEY); return valid(l) ? l : DEFAULT(app); });
+    const [items, setItems] = useState<It[]>(() => { const l = load<It[]>(KEY); return valid(l) ? l : DEFAULT(app, wardsOn); });
     const [live, setLive] = useState<Live | null>(null), [press, setPress] = useState<string | null>(null), [tray, setTray] = useState<Tray | null>(null);
     const [slot, setSlot] = useState<HTMLElement | null>(null);
     const probe = useRef<HTMLDivElement>(null), held = useRef(false), itemsRef = useRef(items);
@@ -390,7 +429,7 @@ export const HomeGrid = ({ d, map, polOff, dark, go, edit, setEdit, resetSeq, ad
     const svcs: Svc[] = polOff ? ["amb", "fire"] : ["amb", "fire", "pol"];
     const cur = tray?.id ? items.find(i => i.id === tray.id) : undefined;
     useEffect(() => { const f = requestAnimationFrame(() => setSlot(document.getElementById(TRAY_ID))); return () => cancelAnimationFrame(f); }, [edit, addOpen]); // the pill (and its tray) only exists around edit mode
-    useEffect(() => { if (resetSeq > 0) commit(DEFAULT(app)); }, [resetSeq]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => { if (resetSeq > 0) commit(DEFAULT(app, wardsOn)); }, [resetSeq]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => { if (!addOpen) setTray(null); }, [addOpen]);
     useEffect(() => { if (!edit) setAddOpen(false); }, [edit]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => { if (tray?.id && !cur) setAddOpen(false); }, [tray, cur]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -465,7 +504,7 @@ export const HomeGrid = ({ d, map, polOff, dark, go, edit, setEdit, resetSeq, ad
     let panel: ReactNode = null;
     if (edit && addOpen) {
         if (!tray) {
-            const missing = Object.keys(TYPES).filter(k => !items.some(i => i.t === k));
+            const missing = Object.keys(TYPES).filter(k => offered(k) && !items.some(i => i.t === k));
             panel = <Scrollable key="cat" className={styles.tCat} vertical>{missing.length
                 ? <div className={styles.tGrid}>{missing.map(k => <div key={k} className={styles.wp} onClick={() => openDet(k)}><Preview base={base} t={k} z={TYPES[k].d} bw={150} bh={96} parts={k === "stack" ? STK0 : undefined} /><b>{tt(TYPES[k].n)}</b></div>)}</div>
                 : <div className={styles.tNone}>{t("Alle Widgets sind platziert", "All widgets are placed", "Tous les widgets sont placés", "Todos los widgets están colocados")}</div>}</Scrollable>;
@@ -478,7 +517,7 @@ export const HomeGrid = ({ d, map, polOff, dark, go, edit, setEdit, resetSeq, ad
             const setClk = (k: "h12" | "sec" | "date" | "f") => { const o = { ...tray.clk, [k]: k === "f" ? ((tray.clk.f ?? 0) + 1) % FACES.length : tray.clk[k] ? 0 : 1 }; if (cur) upd(cur.id, { clk: o }); setTray({ ...tray, clk: o }); };
             const setParts = (np: string[], c: number, fresh = -1) => { if (cur) upd(cur.id, { parts: np }); setTray({ ...tray, parts: np, cur: c, fresh }); };
             const addNew = () => { const r = spotFor(items, z[0], z[1]); if (!r) return; commit([...items, mk(tray.t, r, T0.svc ? { s: tray.s, ...(tray.t === "stack" ? { parts: p } : {}) } : tray.t === "clock" ? { clk: tray.clk } : {})]); setAddOpen(false); };
-            const free = Object.keys(TYPES).filter(k => k !== "map" && k !== "stack" && !p.includes(k)), n = p.length + 1;
+            const free = Object.keys(TYPES).filter(k => k !== "map" && k !== "stack" && offered(k) && !p.includes(k)), n = p.length + 1;
             const icb = (e: RMouse, f: () => void) => { e.stopPropagation(); f(); };
             panel = <div key={`d${tray.t}`} className={`${styles.tPane} ${styles.tPaneFull}`}><div className={styles.tDet}>
                 <div className={styles.tHead}>

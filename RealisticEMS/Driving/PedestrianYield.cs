@@ -8,8 +8,11 @@ using Game.Simulation;
 using Game.Tools;
 using Game.Vehicles;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Mathematics;
 using CarLaneFlags = Game.Vehicles.CarLaneFlags;
 using Transform = Game.Objects.Transform;
@@ -23,8 +26,9 @@ namespace RealisticEMS
     /// </summary>
     public partial class EmergencyLaneSystem
     {
-        /// <summary>Crossing pedestrian lane -> the car lane of the vehicle it crosses. Rebuilt every frame.</summary>
-        public static readonly Dictionary<Entity, Entity> HeldCrossings = new Dictionary<Entity, Entity>();
+        /// <summary>Crossing pedestrian lane -> the car lane of the vehicle it crosses, and the simulation frame it was last needed.</summary>
+        public static readonly Dictionary<Entity, (Entity carLane, uint frame)> HeldCrossings = new Dictionary<Entity, (Entity, uint)>();
+        internal const uint CrossingFrames = 8; // each vehicle refreshes its crossings on its turn (SetTurn)
 
         // ponytail: current lane + 4 navigation lanes (~one junction ahead); more if pedestrians still step out late.
         private const int CrossingLookahead = 4;
@@ -33,18 +37,19 @@ namespace RealisticEMS
         {
             var em = EntityManager;
             if (blocker.m_Blocker != Entity.Null && em.HasComponent<Creature>(blocker.m_Blocker)) lane.m_LaneFlags |= CarLaneFlags.PushBlockers;
+            if (!m_Turn) return;
+            // Standing behind a vehicle: nobody is in danger, and a boarding bus ahead waits for the passengers held here.
+            if (blocker.m_Blocker != Entity.Null && !em.HasComponent<Creature>(blocker.m_Blocker) && Speed(e) < 0.5f && m_LkCar.HasComponent(Tractor(blocker.m_Blocker))) return;
             AddCrossings(lane.m_Lane);
-            if (!em.HasBuffer<CarNavigationLane>(e)) return;
-            var nav = em.GetBuffer<CarNavigationLane>(e, true);
+            if (!m_LkNav.TryGetBuffer(e, out var nav)) return;
             for (int k = 0; k < nav.Length && k < CrossingLookahead; k++) AddCrossings(nav[k].m_Lane);
         }
 
         private void AddCrossings(Entity carLane)
         {
-            var em = EntityManager;
-            if (carLane == Entity.Null || !em.HasBuffer<LaneOverlap>(carLane) || !em.HasComponent<Curve>(carLane)) return;
-            foreach (var o in em.GetBuffer<LaneOverlap>(carLane, true))
-                if (em.HasComponent<PedestrianLane>(o.m_Other)) HeldCrossings[o.m_Other] = carLane;
+            if (carLane == Entity.Null || !m_LkOverlap.TryGetBuffer(carLane, out var overlaps) || !m_LkCurve.HasComponent(carLane)) return;
+            for (int i = 0; i < overlaps.Length; i++)
+                if (m_LkPedestrian.HasComponent(overlaps[i].m_Other)) HeldCrossings[overlaps[i].m_Other] = (carLane, m_Simulation.frameIndex);
         }
     }
 
@@ -66,10 +71,57 @@ namespace RealisticEMS
             m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Humans = GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(),
                 ComponentType.ReadOnly<Transform>(), ComponentType.ReadOnly<UpdateFrame>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            // Not in the query: registered here, so the job also waits for whoever writes them the first time it runs.
+            GetComponentTypeHandle<PathOwner>(true); GetBufferTypeHandle<PathElement>(true);
         }
 
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
+
+        private struct Crossing { public Bezier4x2 Car, Walk; public bool HasWalk; }
+
+        /// <summary>
+        /// A job behind vanilla's navigation job: on the main thread this waited for that job and then copied and visited
+        /// thousands of pedestrians every step (11 ms per frame in a big city).
+        /// </summary>
+        [BurstCompile]
+        private struct HoldJob : IJobChunk
+        {
+            [ReadOnly] public NativeParallelHashMap<Entity, Crossing> Held;
+            [ReadOnly] public ComponentTypeHandle<HumanCurrentLane> Lanes;
+            [ReadOnly] public ComponentTypeHandle<Transform> Transforms;
+            [ReadOnly] public ComponentTypeHandle<PathOwner> Owners;
+            [ReadOnly] public BufferTypeHandle<PathElement> Paths;
+            public ComponentTypeHandle<HumanNavigation> Navigation;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                var lanes = chunk.GetNativeArray(ref Lanes);
+                var transforms = chunk.GetNativeArray(ref Transforms);
+                var navigation = chunk.GetNativeArray(ref Navigation);
+                var owners = chunk.GetNativeArray(ref Owners); // empty when the chunk has none
+                var paths = chunk.GetBufferAccessor(ref Paths);
+                for (int i = 0; i < lanes.Length; i++)
+                {
+                    float2 at = transforms[i].m_Position.xz;
+                    if (!Held.TryGetValue(lanes[i].m_Lane, out var c))
+                    {
+                        if (owners.Length == 0 || paths.Length == 0) continue;
+                        var path = paths[i];
+                        int next = owners[i].m_ElementIndex;
+                        if (next >= path.Length || !Held.TryGetValue(path[next].m_Target, out c) || !c.HasWalk) continue;
+                        if (MathUtils.Distance(c.Walk, at, out _) > Near) continue;
+                    }
+                    if (MathUtils.Distance(c.Car, at, out _) < InPath) continue;
+                    var nav = navigation[i];
+                    if (nav.m_MaxSpeed == 0f) continue;
+                    nav.m_MaxSpeed = 0f;
+                    navigation[i] = nav;
+                }
+            }
+        }
+
+        private readonly List<Entity> m_Old = new List<Entity>();
 
         // Only the 1/16 of all humans vanilla navigates and moves in this step: a speed written to any other is
         // recomputed by HumanNavigationSystem before HumanMoveSystem reads it.
@@ -78,38 +130,27 @@ namespace RealisticEMS
             var held = EmergencyLaneSystem.HeldCrossings;
             if (held.Count == 0) return;
             var em = EntityManager;
-            m_Humans.ResetFilter();
-            m_Humans.SetSharedComponentFilter(new UpdateFrame(m_Simulation.frameIndex % 16));
-            using var humans = m_Humans.ToEntityArray(Allocator.Temp);
-            using var lanes = m_Humans.ToComponentDataArray<HumanCurrentLane>(Allocator.Temp);
-            using var transforms = m_Humans.ToComponentDataArray<Transform>(Allocator.Temp);
-            for (int i = 0; i < humans.Length; i++)
+            uint now = m_Simulation.frameIndex;
+            var map = new NativeParallelHashMap<Entity, Crossing>(held.Count, Allocator.TempJob);
+            m_Old.Clear();
+            foreach (var kv in held)
             {
-                var h = humans[i];
-                var crossing = lanes[i].m_Lane;
-                if (!held.TryGetValue(crossing, out var carLane))
-                {
-                    crossing = NextLane(h);
-                    if (!held.TryGetValue(crossing, out carLane) || !em.HasComponent<Curve>(crossing)) continue;
-                    if (MathUtils.Distance(em.GetComponentData<Curve>(crossing).m_Bezier.xz, transforms[i].m_Position.xz, out _) > Near) continue;
-                }
-                if (!em.HasComponent<Curve>(carLane)) continue;
-                if (MathUtils.Distance(em.GetComponentData<Curve>(carLane).m_Bezier.xz, transforms[i].m_Position.xz, out _) < InPath) continue;
-                var nav = em.GetComponentData<HumanNavigation>(h);
-                if (nav.m_MaxSpeed == 0f) continue;
-                nav.m_MaxSpeed = 0f;
-                em.SetComponentData(h, nav);
+                if (now - kv.Value.frame > EmergencyLaneSystem.CrossingFrames) { m_Old.Add(kv.Key); continue; }
+                if (!em.HasComponent<Curve>(kv.Value.carLane)) continue;
+                var c = new Crossing { Car = em.GetComponentData<Curve>(kv.Value.carLane).m_Bezier.xz, HasWalk = em.HasComponent<Curve>(kv.Key) };
+                if (c.HasWalk) c.Walk = em.GetComponentData<Curve>(kv.Key).m_Bezier.xz;
+                map.TryAdd(kv.Key, c);
             }
-            held.Clear(); // EmergencyLaneSystem refills it next frame
-        }
-
-        private Entity NextLane(Entity h)
-        {
-            var em = EntityManager;
-            if (!em.HasComponent<PathOwner>(h) || !em.HasBuffer<PathElement>(h)) return Entity.Null;
-            int i = em.GetComponentData<PathOwner>(h).m_ElementIndex;
-            var path = em.GetBuffer<PathElement>(h, true);
-            return i < path.Length ? path[i].m_Target : Entity.Null;
+            foreach (var k in m_Old) held.Remove(k);
+            if (map.IsEmpty) { map.Dispose(); return; }
+            m_Humans.ResetFilter();
+            m_Humans.SetSharedComponentFilter(new UpdateFrame(now % 16));
+            Dependency = new HoldJob
+            {
+                Held = map, Lanes = GetComponentTypeHandle<HumanCurrentLane>(true), Transforms = GetComponentTypeHandle<Transform>(true),
+                Owners = GetComponentTypeHandle<PathOwner>(true), Paths = GetBufferTypeHandle<PathElement>(true), Navigation = GetComponentTypeHandle<HumanNavigation>(false),
+            }.ScheduleParallel(m_Humans, Dependency);
+            map.Dispose(Dependency);
         }
 
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)

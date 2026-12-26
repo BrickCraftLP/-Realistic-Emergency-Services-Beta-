@@ -1,0 +1,206 @@
+// Wards page of the tablet. Reuses the tokens of .shell in ems-panel.module.scss (--ink, --card, --surface, --primary ...) and its
+// seg / chip / switch / card / bar classes; only what is new lives here. No gap, grid, inset, margin:auto, var() in border shorthand (cohtml).
+$ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+$ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1);
+$press: 0.16s $ease-out;
+$motion: 0.2s cubic-bezier(0.2, 0, 0, 1);
+
+@keyframes w-enter { from { opacity: 0; transform: translateY(6rem); } to { opacity: 1; transform: translateY(0); } }
+
+.wrap { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+.top { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; margin-bottom: 8rem; }
+.hospRow { flex: 1; display: flex; flex-direction: row; flex-wrap: wrap; margin-right: 16rem; }
+.cols { flex: 1; min-height: 0; display: flex; flex-direction: row; align-items: stretch; }
+.left { flex: none; width: 340rem; margin-right: 14rem; }
+.center { flex: none; margin-right: 14rem; }
+.right { flex: 1; min-width: 300rem; }
+.cols .card { margin-bottom: 12rem; padding: 12rem 14rem; }
+
+.hint { margin: 0 0 8rem; font-size: 13rem; line-height: 18rem; color: var(--ink-2); }
+.group { margin: 14rem 0 4rem; font-size: 12rem; line-height: 16rem; font-weight: 600; letter-spacing: 0.5rem; text-transform: uppercase; color: var(--ink-2); }
+.line { margin-bottom: 6rem; font-size: 14rem; line-height: 20rem; color: var(--ink); }
+.sub { display: block; font-size: 12rem; line-height: 16rem; font-weight: 400; color: var(--ink-2); }
+.sw { flex: none; display: flex; align-items: center; justify-content: center; width: 18rem; height: 18rem; margin-right: 10rem; border-radius: 5rem; border-width: 2rem; border-style: solid; border-color: var(--ink); }
+
+// ward chip: M3 filter chip, 8 radius, selected = secondary-container
+.wchip, .wchipOn {
+    display: flex; flex-direction: row; align-items: center; width: 100%; min-height: 40rem; margin-bottom: 6rem; padding: 4rem 12rem 4rem 8rem; text-align: left;
+    border-width: 1rem; border-style: solid; border-color: var(--ink-3); border-radius: 8rem; background-color: transparent; color: var(--ink);
+    font-size: 14rem; line-height: 18rem; font-weight: 500; cursor: pointer; outline: none; user-select: none;
+    transition: background-color $motion, transform $press;
+    &:hover { background-color: rgba(var(--shade), 0.08); }
+    &:active { transform: scale(0.97); }
+}
+.wchipOn { background-color: var(--secondary-container); border-color: var(--secondary-container); color: var(--on-secondary-container); &:hover { background-color: var(--hover); } }
+// locked ward: tonal surface, no outline, muted colour swatch and a lock; nothing reacts to the mouse
+.locked { opacity: 0.62; cursor: default; border-color: transparent; background-color: var(--surface-hi); color: var(--ink-2); &:hover { background-color: var(--surface-hi); } &:active { transform: none; }
+    .sw { opacity: 0.55; } }
+.lock { flex: none; width: 18rem; height: 18rem; margin-left: 8rem; fill: var(--ink-3); }
+.tick { width: 14rem; height: 14rem; fill: #ffffff; }
+.wtxt { flex: 1; min-width: 0; }
+
+// stage: floor rail + canvas
+.stage { position: relative; padding: 8rem; border-radius: 12rem; background-color: var(--surface); }
+.canvasBox { position: relative; margin-left: 0; overflow: hidden; border-radius: 8rem; }
+.canvas { display: block; }
+.canvasOver { position: absolute; left: 0; top: 0; pointer-events: none; }
+.labels { position: absolute; width: 100%; height: 100%; pointer-events: none; }
+.floorRail { position: absolute; left: 14rem; top: 14rem; z-index: 5; display: flex; flex-direction: column; }
+.floorBtn, .floorOn {
+    width: 40rem; height: 40rem; margin-bottom: 6rem; padding: 0; border: none; border-radius: 20rem; background-color: var(--surface-hi); color: var(--ink);
+    font-size: 14rem; font-weight: 600; cursor: pointer; outline: none; transition: background-color $motion, transform $press, border-radius 0.3s $ease-emph;
+    &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); }
+}
+.floorOn { background-color: var(--secondary-container); color: var(--on-secondary-container); border-radius: 12rem; &:hover { background-color: var(--secondary-container); } }
+
+// DOM overlays on the canvas (canvas text is unreliable in cohtml)
+.room { position: absolute; width: 84rem; height: 22rem; margin-left: -42rem; margin-top: -11rem; border-radius: 11rem; text-align: center; font-size: 12rem; line-height: 22rem; font-weight: 700; letter-spacing: 0.3rem;
+    background-color: var(--card); color: var(--ink); pointer-events: none; animation: w-enter 0.2s $ease-out both; }
+.floorTag, .floorTagOn { position: absolute; width: 100rem; text-align: right; font-size: 13rem; line-height: 16rem; font-weight: 600; color: var(--ink-2); opacity: 0.7; pointer-events: none; }
+.floorTagOn { color: var(--ink); opacity: 1; }
+.banner { position: absolute; left: 140rem; top: 20rem; width: 320rem; height: 32rem; border-radius: 4rem; text-align: center; font-size: 15rem; line-height: 32rem; font-weight: 700; letter-spacing: 1rem;
+    background-color: #e8473e; color: #ffffff; pointer-events: none; animation: w-enter 0.2s $ease-out both; }
+.toast { position: absolute; left: 16rem; bottom: 16rem; padding: 10rem 14rem; border-radius: 4rem; font-size: 13rem; background-color: #2e3036; color: #f0f0f7; pointer-events: none; animation: w-enter 0.2s $ease-out both; }
+
+// right column
+.chips { display: flex; flex-direction: row; flex-wrap: wrap; }
+.pillOk, .pillNo { display: block; height: 28rem; margin: 6rem 8rem 0 0; padding: 0 12rem; border-radius: 8rem; font-size: 13rem; line-height: 28rem; font-weight: 500; }
+.pillOk { background-color: #c8ecc9; color: #14531c; }
+.pillNo { background-color: #ffd9d4; color: #8c1d18; }
+.stateOpen, .stateClosed { display: block; height: 28rem; padding: 0 12rem; border-radius: 14rem; font-size: 13rem; line-height: 28rem; font-weight: 600; transition: background-color $motion; }
+.stateOpen { background-color: var(--primary-container); color: var(--ink); }
+.stateClosed { background-color: #e8473e; color: #ffffff; }
+
+// ward sheet
+.wh { display: flex; flex-direction: row; align-items: center; margin-bottom: 8rem; font-size: 14rem; color: var(--ink); b { margin: 0 8rem; font-weight: 600; } }
+.wn { flex: 1; min-width: 0; }
+.step { width: 32rem; height: 32rem; margin-left: 4rem; padding: 0; border: none; border-radius: 16rem; background-color: var(--secondary-container); color: var(--on-secondary-container); cursor: pointer; outline: none;
+    display: flex; align-items: center; justify-content: center; transition: background-color $motion, transform $press; &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); } }
+.ic { width: 18rem; height: 18rem; fill: currentColor; }
+// walk-in (muted) | ambulance (ward colour); drag anywhere on the track
+
+// zoom buttons (M3 small tonal icon buttons), bottom right of the drawing
+.zoomRail { position: absolute; right: 10rem; bottom: 10rem; z-index: 6; display: flex; flex-direction: column; }
+.zoomBtn { width: 40rem; height: 40rem; margin-top: 6rem; padding: 0; border: none; border-radius: 12rem; background-color: var(--secondary-container); color: var(--on-secondary-container); cursor: pointer; outline: none;
+    display: flex; align-items: center; justify-content: center; transition: background-color $motion, transform $press; &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); } }
+
+// ---- fixed-height layout: nothing scrolls ----
+.top { align-items: center; margin-bottom: 10rem; }
+.topRight { display: flex; flex-direction: row; align-items: center; > * { margin-left: 12rem; } }
+.hospNav { display: flex; flex-direction: row; align-items: center; }
+.hospName { min-width: 200rem; margin: 0 8rem; text-align: center; font-size: 16rem; line-height: 20rem; color: var(--ink); b { display: block; font-weight: 600; } }
+.navBtn { width: 36rem; height: 36rem; padding: 0; border: none; border-radius: 18rem; background-color: var(--secondary-container); color: var(--on-secondary-container); cursor: pointer; outline: none;
+    display: flex; align-items: center; justify-content: center; transition: background-color $motion, transform $press; &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); } &:disabled { opacity: 0.38; cursor: default; } }
+.cardRow { display: flex; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 6rem; }
+.h2 { margin: 0; font-size: 16rem; line-height: 24rem; font-weight: 600; color: var(--ink); }
+.erase, .eraseOn { height: 28rem; padding: 0 12rem; border-width: 1rem; border-style: solid; border-color: var(--ink-3); border-radius: 8rem; background-color: transparent; color: var(--ink); font-size: 13rem; font-weight: 500; cursor: pointer; outline: none; transition: background-color $motion, transform $press; &:active { transform: scale(0.96); } }
+.eraseOn { background-color: var(--secondary-container); border-color: var(--secondary-container); color: var(--on-secondary-container); }
+.hint { margin: 0 0 2rem; }
+// ---- ward list: M3 one-line list items (full-pill state layer, leading swatch, trailing icon button), sentence-case section headers, outline-variant dividers
+.groupBox { padding: 4rem 0 2rem; }
+.groupBox + .groupBox { border-top-width: 1rem; border-top-style: solid; border-top-color: var(--line); }
+.group { margin: 4rem 8rem 2rem; font-size: 13rem; line-height: 18rem; font-weight: 500; letter-spacing: 0.1rem; text-transform: none; color: var(--ink-2); }
+.wrow, .wrowOn { display: flex; flex-direction: row; align-items: center; height: 24rem; margin-bottom: 1rem; padding: 0 4rem 0 8rem; border-radius: 12rem; background-color: transparent; color: var(--ink); font-size: 15rem; line-height: 20rem; font-weight: 400; letter-spacing: 0.1rem; cursor: pointer; user-select: none;
+    transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), transform 0.16s cubic-bezier(0.23, 1, 0.32, 1); &:hover { background-color: rgba(var(--shade), 0.08); } &:active { background-color: rgba(var(--shade), 0.1); transform: scale(0.985); } }
+.wrowOn { background-color: var(--secondary-container); color: var(--on-secondary-container); font-weight: 500; &:hover { background-color: var(--hover); } }
+.wrow .sw, .wrowOn .sw { width: 20rem; height: 20rem; margin-right: 12rem; border-radius: 10rem; border-width: 0; }
+.pname { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wrow.locked { cursor: default; color: rgba(var(--shade), 0.38); &:hover { background-color: transparent; } &:active { transform: none; background-color: transparent; } .sw { opacity: 0.38; } }
+.need { flex: none; display: flex; flex-direction: row; align-items: center; margin: 0 4rem 0 8rem; font-size: 12rem; font-weight: 500; letter-spacing: 0.5rem; .lock { width: 14rem; height: 14rem; margin-left: 3rem; fill: currentColor; } }
+.iBtn { flex: none; width: 24rem; height: 24rem; margin-left: 4rem; padding: 0; border: none; border-radius: 12rem; background-color: transparent; color: var(--ink-2); cursor: pointer; outline: none;
+    display: flex; align-items: center; justify-content: center; transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), transform 0.16s cubic-bezier(0.23, 1, 0.32, 1); .ic { width: 20rem; height: 20rem; fill: currentColor; }
+    &:hover { background-color: rgba(var(--shade), 0.08); color: var(--ink); } &:active { background-color: rgba(var(--shade), 0.1); transform: scale(0.92); } }
+.wrow.locked .iBtn { color: var(--ink-2); }
+// ---- info dialog: M3 basic dialog (scrim on-surface 32%, 28 radius, 24 padding, icon + headline-small, body-medium supporting text, text-button actions)
+.scrim { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background-color: rgba(0, 0, 0, 0.32); animation: wards-fade 0.2s cubic-bezier(0, 0, 0, 1) both; }
+.dialog { width: 400rem; padding: 24rem; border-radius: 28rem; background-color: var(--surface-hi); color: var(--ink); animation: wards-pop 0.3s cubic-bezier(0.05, 0.7, 0.1, 1) both; }
+.dIcon { width: 24rem; height: 24rem; margin: 0 auto 16rem; border-radius: 12rem; }
+.dTitle { margin: 0 0 16rem; text-align: center; font-size: 24rem; line-height: 32rem; font-weight: 400; color: var(--ink); }
+.dText { margin: 0 0 16rem; font-size: 14rem; line-height: 20rem; letter-spacing: 0.25rem; color: var(--ink-2); }
+.dFacts { margin-bottom: 24rem; }
+.dRow { display: flex; flex-direction: row; align-items: center; justify-content: space-between; min-height: 40rem; border-top-width: 1rem; border-top-style: solid; border-top-color: var(--line); font-size: 14rem; line-height: 20rem; color: var(--ink-2); b { margin-left: 16rem; text-align: right; font-weight: 500; color: var(--ink); } }
+.dOk, .dNo { flex: none; height: 24rem; margin-left: 16rem; padding: 0 10rem; border-radius: 8rem; font-size: 12rem; line-height: 24rem; font-weight: 500; letter-spacing: 0.5rem; }
+.dOk { background-color: var(--primary-container); color: var(--ink); }
+.dNo { background-color: rgba(var(--shade), 0.12); color: var(--ink-2); }
+.dActions { display: flex; flex-direction: row; justify-content: flex-end; }
+.dBtn { height: 40rem; padding: 0 12rem; border: none; border-radius: 20rem; background-color: transparent; color: var(--primary); font-size: 14rem; line-height: 20rem; font-weight: 500; letter-spacing: 0.1rem; cursor: pointer; outline: none; transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), transform 0.16s cubic-bezier(0.23, 1, 0.32, 1); &:hover { background-color: rgba(var(--shade), 0.08); } &:active { background-color: rgba(var(--shade), 0.1); transform: scale(0.96); } }
+@keyframes wards-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wards-pop { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+.footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 0; }
+.fText { flex: none; margin-right: 10rem; font-size: 13rem; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.fBar { flex: 1; min-width: 40rem; margin-right: 8rem; }
+.fBar > div { margin: 0; }
+.footer .pillOk, .footer .pillNo { flex: none; height: 26rem; margin: 0 0 0 6rem; line-height: 26rem; font-size: 12rem; white-space: nowrap; }
+// ward sheet: one line per ward
+.sn { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.stepS { flex: none; width: 22rem; height: 22rem; margin-left: 4rem; padding: 0; border: none; border-radius: 11rem; background-color: var(--secondary-container); color: var(--on-secondary-container); cursor: pointer; outline: none;
+    display: flex; align-items: center; justify-content: center; &:hover { background-color: var(--hover); } &:active { transform: scale(0.92); } .ic { width: 14rem; height: 14rem; } }
+
+// ---- intake card + ward sheet, M3: title-medium headers, linear progress, list items with a trailing switch, slider-style split with a handle
+.cardRow { margin-bottom: 8rem; }
+.h2 { font-weight: 500; letter-spacing: 0.15rem; }
+.sub { font-size: 13rem; font-weight: 500; letter-spacing: 0.1rem; }
+.progress { height: 6rem; margin: 2rem 0 8rem; border-radius: 3rem; overflow: hidden; background-color: var(--secondary-container); }
+.progressFill { height: 100%; border-radius: 3rem; transition: width 0.3s cubic-bezier(0.2, 0, 0, 1), background-color 0.2s cubic-bezier(0.2, 0, 0, 1); }
+.listItem { display: flex; flex-direction: row; align-items: center; justify-content: space-between; min-height: 38rem; padding: 0 4rem 0 8rem; border-radius: 8rem; font-size: 14rem; line-height: 20rem; letter-spacing: 0.25rem; color: var(--ink); cursor: pointer; user-select: none;
+    transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1); &:hover { background-color: rgba(var(--shade), 0.08); } &:active { background-color: rgba(var(--shade), 0.1); } }
+.legend { display: flex; flex-direction: row; align-items: center; font-size: 12rem; line-height: 16rem; font-weight: 500; letter-spacing: 0.5rem; color: var(--ink-2); i { display: block; width: 10rem; height: 10rem; margin: 0 5rem 0 12rem; border-radius: 5rem; } }
+.legWalk { background-color: var(--secondary-container); border-width: 1rem; border-style: solid; border-color: var(--ink-3); }
+.legAmb { background-color: var(--primary); }
+.srow { display: flex; flex-direction: row; align-items: center; height: 24rem; margin-bottom: 0; padding: 0 2rem 0 4rem; border-radius: 8rem; font-size: 13rem; line-height: 18rem; letter-spacing: 0.15rem; color: var(--ink); transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1); &:hover { background-color: rgba(var(--shade), 0.08); } }
+.dotS { flex: none; width: 12rem; height: 12rem; margin-right: 8rem; border-radius: 6rem; }
+.sbar { flex: none; width: 124rem; margin: 0 8rem; }
+.sb { flex: none; width: 30rem; text-align: right; font-weight: 500; }
+.share { display: flex; flex-direction: row; align-items: center; height: 20rem; cursor: pointer; }
+.shareWalk, .shareAmb { display: flex; flex-direction: row; align-items: center; flex-basis: 0; flex-shrink: 1; min-width: 0; height: 16rem; overflow: hidden; transition: flex-grow 0.12s cubic-bezier(0.23, 1, 0.32, 1); }
+.shareWalk { background-color: var(--secondary-container); border-radius: 8rem 2rem 2rem 8rem; color: var(--on-secondary-container); }
+.shareAmb { justify-content: flex-end; background-color: var(--primary); border-radius: 2rem 8rem 8rem 2rem; color: var(--on-primary); }
+.handle { flex: none; width: 4rem; height: 20rem; margin: 0 2rem; border-radius: 2rem; background-color: var(--primary); }
+.shareNum { padding: 0 6rem; font-size: 11rem; line-height: 16rem; font-weight: 500; letter-spacing: 0.3rem; white-space: nowrap; color: inherit; }
+.stepS { width: 24rem; height: 24rem; margin-left: 2rem; border-radius: 12rem; .ic { width: 16rem; height: 16rem; } }
+
+// ---- M3 tooltips: plain = inverse surface, 4 radius, body-small; rich = surface container, 12 radius, elevation 2, title-small headline
+.tip, .tipRich { position: absolute; z-index: 40; left: 0; top: 0; pointer-events: none; animation: wards-fade 0.14s cubic-bezier(0, 0, 0, 1) both; }
+.tip { max-width: 220rem; padding: 4rem 8rem; border-radius: 4rem; background-color: var(--ink); color: var(--bg); font-size: 12rem; line-height: 16rem; letter-spacing: 0.4rem; }
+.tipRich { width: 280rem; padding: 12rem 16rem; border-radius: 12rem; background-color: var(--surface-hi); color: var(--ink-2); font-size: 13rem; line-height: 18rem; letter-spacing: 0.25rem; box-shadow: 0 2rem 8rem rgba(var(--shade), 0.25); div { margin-top: 4rem; } }
+.tipHead { margin: 0 0 2rem !important; font-size: 14rem; line-height: 20rem; font-weight: 500; letter-spacing: 0.1rem; color: var(--ink); }
+// ---- expected demand
+.sb { width: 24rem; }
+.dShort, .dTight, .dSpare { flex: none; display: block; min-width: 38rem; height: 20rem; margin-left: 4rem; padding: 0 6rem; border-radius: 10rem; text-align: center; font-size: 11rem; line-height: 20rem; font-weight: 500; letter-spacing: 0.3rem; white-space: nowrap; }
+.dShort { background-color: #ffd9d4; color: #8c1d18; }
+.dTight { background-color: var(--secondary-container); color: var(--on-secondary-container); }
+.dSpare { background-color: rgba(var(--shade), 0.08); color: var(--ink-2); }
+.legDem { background-color: rgba(var(--shade), 0.14); border-radius: 5rem !important; width: 16rem !important; }
+.legend { margin: 0 0 6rem; justify-content: flex-start; span { flex: none; white-space: nowrap; } i { flex: none; } i:first-child { margin-left: 0; } }
+.unmet { margin: 6rem 0 0; padding: 6rem 10rem; border-radius: 8rem; background-color: #ffd9d4; color: #8c1d18; font-size: 12rem; line-height: 16rem; letter-spacing: 0.3rem; }
+.sbar { width: 80rem; margin: 0 4rem 0 6rem; }
+.left { width: 320rem; }
+
+// ---- money + skill tree entry
+.money { display: block; height: 32rem; padding: 0 14rem; border-radius: 16rem; background-color: var(--surface-hi); color: var(--ink); font-size: 14rem; line-height: 32rem; font-weight: 500; letter-spacing: 0.1rem; }
+.treeBtn { display: flex; flex-direction: row; align-items: center; height: 32rem; padding: 0 14rem 0 10rem; border: none; border-radius: 16rem; background-color: var(--secondary-container); color: var(--on-secondary-container); font-size: 14rem; font-weight: 500; letter-spacing: 0.1rem; cursor: pointer; outline: none;
+    transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), transform 0.16s cubic-bezier(0.23, 1, 0.32, 1); .ic { width: 18rem; height: 18rem; margin-right: 6rem; fill: currentColor; } &:hover { background-color: var(--hover); } &:active { transform: scale(0.96); } }
+.runTxt { margin-bottom: 4rem; font-size: 12rem; line-height: 16rem; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
+
+// ---- easy mode: preset chips and stepper rows
+.presets { display: flex; flex-direction: row; flex-wrap: wrap; margin: 4rem 0 2rem; }
+.preset { flex: none; height: 26rem; margin: 0 4rem 4rem 0; padding: 0 8rem; border: none; border-radius: 8rem; background-color: var(--secondary-container); color: var(--on-secondary-container); font-size: 12rem; font-weight: 500; letter-spacing: 0; cursor: pointer; outline: none;
+    transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), transform 0.16s cubic-bezier(0.23, 1, 0.32, 1); &:hover { background-color: var(--hover); } &:active { transform: scale(0.96); } }
+.presetOn { flex: none; height: 26rem; margin: 0 4rem 4rem 0; padding: 0 8rem; border: none; border-radius: 8rem; background-color: var(--primary); color: var(--on-primary); font-size: 12rem; font-weight: 500; letter-spacing: 0; cursor: pointer; outline: none; }
+.cnt { flex: none; min-width: 26rem; text-align: center; font-size: 14rem; font-weight: 500; color: var(--ink); }
+
+// ---- "All hospitals" window (easy mode): one card per hospital with the type chips
+.bulkBtn, .allBtn { flex: none; height: 36rem; padding: 0 16rem; border: none; border-radius: 18rem; background-color: var(--primary); color: var(--on-primary); font-size: 14rem; font-weight: 500; letter-spacing: 0.1rem; cursor: pointer; outline: none;
+    transition: transform 0.16s cubic-bezier(0.23, 1, 0.32, 1); &:active { transform: scale(0.96); } &:disabled { opacity: 0.38; cursor: default; } }
+.allBtn { width: 100%; height: 30rem; margin: 0 0 4rem; background-color: var(--secondary-container); color: var(--on-secondary-container); font-size: 13rem; &:hover { background-color: var(--hover); } }
+.bulk { width: 860rem; padding: 24rem; border-radius: 28rem; background-color: var(--card); color: var(--ink); animation: wards-pop 0.3s cubic-bezier(0.05, 0.7, 0.1, 1) both; }
+.bulkHead, .bulkFoot { display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
+.bulkTitle { flex: 1; min-width: 0; margin: 0 16rem 0 0; font-size: 22rem; line-height: 28rem; font-weight: 400; color: var(--ink); }
+.bulkList { height: 400rem; margin: 16rem 0; }
+.bulkCards { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; padding-right: 12rem; }
+.bulkCard, .bulkCardOn { width: 392rem; margin-bottom: 10rem; padding: 12rem 14rem 8rem; border-width: 2rem; border-style: solid; border-color: transparent; border-radius: 12rem; background-color: var(--surface); }
+.bulkCardOn { border-color: var(--primary); }
+.bulkName { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15rem; line-height: 20rem; font-weight: 600; color: var(--ink); }
+.bulkSum { flex: 1; min-width: 0; margin-right: 16rem; font-size: 14rem; line-height: 20rem; color: var(--ink); b { display: block; font-weight: 600; } }
+.bulkSum .bulkShort { color: #e8473e; }
+.bulkFoot .bulkBtn { margin-left: 8rem; }

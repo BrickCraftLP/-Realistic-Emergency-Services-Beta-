@@ -1,2 +1,2 @@
-const de = new URLSearchParams(location.search).get("lang") === "de";
-export const useLocalization = () => ({ translate: (k: string) => (k === "RealisticEMS.Lang" ? (de ? "de" : "en") : k) });
+const q = new URLSearchParams(location.search).get("lang"), lang = q === "de" || q === "fr" || q === "es" || q === "ru" ? q : "en";
+export const useLocalization = () => ({ translate: (k: string) => (k === "RealisticEMS.Lang" ? lang : k) });

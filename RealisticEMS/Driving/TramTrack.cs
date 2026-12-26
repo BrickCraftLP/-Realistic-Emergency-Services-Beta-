@@ -79,7 +79,7 @@ namespace RealisticEMS
             var em = EntityManager;
             if (!em.HasComponent<EdgeLane>(lane.m_Lane) || lane.m_CurvePosition.z < lane.m_CurvePosition.x) return false;
             var cw = GetCw(lane.m_Lane); // cached per lane: on roads without such a track it ends here
-            if (cw == null || cw.Track == Entity.Null || cw.Lanes[0] != lane.m_Lane || !em.Exists(cw.Track)) return false;
+            if (cw == null || cw.Track == Entity.Null || cw.Lanes[0] != lane.m_Lane || !em.Exists(cw.Track) || BusOnTrack(cw.Track)) return false;
             if (RemainingDistance(lane) < MergeBackDistance + 5f) return false;
 
             float brake = speed * speed / (2f * Braking(e));
@@ -250,7 +250,7 @@ namespace RealisticEMS
                 dot = 0f;
                 if (!em.HasComponent<Curve>(c)) return float.MinValue;
                 var cb = em.GetComponentData<Curve>(c).m_Bezier;
-                MathUtils.Distance(cb, here, out float t);
+                Nearest(cb, here, out float t);
                 if (t <= 0f || t >= 1f) return float.MinValue;
                 dot = math.dot(math.normalizesafe(MathUtils.Tangent(cb, t)), dir);
                 return math.dot(MathUtils.Position(cb, t) - here, right);
@@ -286,8 +286,8 @@ namespace RealisticEMS
                     && em.GetComponentData<Lane>(sl.m_SubLane).m_EndNode.EqualsIgnoreCurvePos(target)) result.Add(sl.m_SubLane);
         }
 
-        /// <summary>No tram beside us, close ahead, or so close behind that it could not stop in time.</summary>
-        private bool TrackFree(Entity e, TrackPass p, float brake)
+        /// <summary>No tram beside us, close ahead, or so close behind that it could not stop in time and <paramref name="behind"/> metres before us.</summary>
+        private bool TrackFree(Entity e, TrackPass p, float brake, float behind = 10f)
         {
             var em = EntityManager;
             float myHalf = VehicleLength(e) * 0.5f;
@@ -303,7 +303,7 @@ namespace RealisticEMS
                     if (!em.HasComponent<Train>(o.m_LaneObject)) continue;
                     float along = Along(e, o.m_LaneObject), half = VehicleLength(o.m_LaneObject) * 0.5f, v = Speed(o.m_LaneObject);
                     if (along - half > myHalf + brake + TramLook) continue;
-                    if (along + half < -(myHalf + v * v / (2f * TramYieldSystem.Braking(em, o.m_LaneObject)) + 10f)) continue;
+                    if (along + half < -(myHalf + v * v / (2f * TramYieldSystem.Braking(em, o.m_LaneObject)) + behind)) continue;
                     return false;
                 }
                 return true;
@@ -314,7 +314,7 @@ namespace RealisticEMS
         private bool StopAhead(Entity e, Entity track)
         {
             var curve = EntityManager.GetComponentData<Curve>(track);
-            MathUtils.Distance(curve.m_Bezier, EntityManager.GetComponentData<Game.Objects.Transform>(e).m_Position, out float t);
+            Nearest(curve.m_Bezier, EntityManager.GetComponentData<Game.Objects.Transform>(e).m_Position, out float t);
             float from = t - 20f / math.max(1f, curve.m_Length);
             using var stops = m_TramStops.ToComponentDataArray<RouteLane>(Allocator.Temp);
             foreach (var s in stops)

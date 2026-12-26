@@ -15,6 +15,8 @@ Dispatch and logistics
 - Returning ambulances only take new calls once they are back at their depot.
 - Ambulances only take patients to hospitals with a free bed and the right care. If none qualifies, vanilla ranking is the fallback, so nobody is stranded.
 - Configurable hospital bed capacity.
+- Ward planning and a skill tree for hospitals (beta, off by default).
+- City tool: ambulances and patients stay in their city, unless a special clinic is needed or cities share.
 
 Calls and crews
 - Unit callsigns and AMPDS call codes (Einsatzcodes Wien) with live call status. The code decides what is sent: ambulance, emergency doctor, police or fire brigade.
@@ -23,7 +25,6 @@ Calls and crews
 - Emergency doctor cars (NEF) from hospitals (experimental).
 - Police and fire brigade are sent along for matching codes.
 - Fire alarm levels: more engines and police by building and street, next alarm if it still burns. The street is closed to through traffic.
-- Highway crashes from rear-end to pileup, with closed lanes, police and road maintenance.
 - Small Ambulance Stations, ambulances with a doctor (NAW), NEFs at fire stations.
 - Rescue helicopter (experimental).
 - Response times count: on time lifts the patient household's wellbeing, late costs it. Cardiac arrest survival drops each minute until the first ambulance arrives (slower with bystander CPR).
@@ -37,11 +38,11 @@ On scene
 
 Emergency driving (vehicles with lights on)
 - Push blocking vehicles ahead, change lanes, turn from any lane, clear red lights.
-- Emergency corridor: traffic moves to the edges and the ambulance passes between.
+- Emergency corridor: traffic moves to the edges and the ambulance passes between. Choose V1 or the new V2 (beta) under Settings › Driving.
 - Overtake slow traffic and trucks on the oncoming lane when it is free. Fire engines overtake too.
 - Stuck guard: vanilla no longer deletes an ambulance that is only briefly deadlocked.
 
-Every feature can be switched off in Options. German, English, French and Spanish.
+Every feature can be switched off in Options. German, English, French, Spanish and Russian.
 
 Bug reports: the "What's new" screen can send a report straight to the developer. Nothing is sent unless you tick "I agree to sending reports" in Options and press Send. A report contains a summary of the mod's log (file paths removed), the mod version, your note and the screenshots you picked. If other mods look involved, you are asked first whether to name them. It goes to a Google Form, without any account.
 
@@ -62,82 +63,51 @@ AI disclosure: the layout, icons and logo lettering of the preview images were d
 	<Tag Value="UIHealthcare" />
 	<Tag Value="UIPolice" />
 	<ForumLink Value="" />
-	<ModVersion Value="26.0.7-1b" />
+	<ModVersion Value="26.0.9b" />
 	<GameVersion Value="1.*" />
 	<ChangeLog>
+26.0.9b
+New
+- Emergency corridor: choose V1 or the new V2 (beta) under Settings › Driving. V2 is a big improvement, especially in cities.
+- Corridor V2: on roads with several lanes, vehicles with lights on keep to the left lane and cars change to the right. In dense traffic the normal corridor forms.
+- Corridor V2: a free bus lane is used instead of opening a corridor.
+- Corridor V2: faster past queues, up to 140 km/h on highways. If everyone wants the same exit, the vehicle drives past the queue and cuts in late.
+- Corridor V2: roundabouts keep flowing. Cars only enter when their exit has room.
+- New City tool, next to the district tool: ambulances stay in their city unless a special clinic is needed or the cities share. Patients go to a hospital in the city of the call if possible. Click a city's name for statistics, sharing, reserve, partners and color.
+- Cities can share hospitals with each other, and every city has its own color.
+- Ambulance: new color schemes for each station.
+- Ambulance: the crew finds out on scene how bad it really is. Treatment time follows that, and the call shows whether the response target was met.
+- Police: patrol routes have their own number of cars at night, a patrol style and a color, and can be duplicated. Drawing shows a preview, with undo and redo.
+- Closed streets: buses skip closed stops, trams turn around before the closure where the track allows it.
+- Dashboard: new widgets for wards, hospital intake and research points.
+- Hospitals: ward planning and skill tree (beta). Off by default; turn it on in the setup, on the What's new screen or under Settings › Dispatch.
+- Hospitals: draw wards floor by floor on the new Wards page. The drawn beds are the hospital's capacity.
+- Hospitals: skill tree. Completed calls earn research points that unlock specialist wards.
+- Hospitals: ambulances take burns, births, children and severe cases to a hospital with the matching ward.
+- Hospitals: every ward has an ambulance share. When it is used up, ambulances go elsewhere; walk-ins still get in.
+- Hospitals: the emergency units decide who a hospital treats. An accident unit takes injured, a medical unit sick, A&amp;E everyone. Shared beds are split by unit tiles.
+- Hospitals: new Children's emergency for sick children; injured children also need an accident unit. Children preset in easy mode.
+- Hospitals: every ward has its own look, with corridors, doors and a lift between the rooms.
+- Hospital types fill the whole building when you apply one.
+- Children's hospitals only take children and teens, trauma hospitals none. "Take children" can be switched off per hospital. Walk-ins follow the same rules.
+- Hospital beds: new balanced numbers, about 60 for a hospital and 20 for a clinic. Your old bed setting is reset to 100 %. If hospitals run full, raise it under Settings › Dispatch.
+
+Fixed
+- Ambulances get stuck at their own station far less often. They queue at the exit instead of stopping there.
+- Ambulances still driving to a call are no longer sent home after 60 game minutes.
+- Parking: units stand straight on the sidewalk and drive to their spot instead of jumping. Tram tracks and hospital entrances stay clear.
+- Trams no longer disappear while waiting behind a unit at its call.
+- No more ambulance calls from inside hospitals, ambulance stations and fire stations.
+- Performance: the emergency corridor uses far less memory, with fewer stutters.
+- Ambulances on the way to a call always drive with blue lights.
+- Ambulances with a patient on board show "Transporting" instead of "Returning".
+
+Removed
+- The options for lane changes and for overtaking on the oncoming lane. Both are now always on.
+
 26.0.7-1b
 Fixed
 - Police: the patrol route window now sits on the right, can be dragged by its title and collapsed, so it no longer covers the map.
-
-26.0.7b
-New
-- Ambulance: calls follow the clock. More traffic accidents in rush hour, more sick people in the morning and evening, more assaults on weekend nights.
-- Ambulance: Call times page. Draw how many calls each type gets per hour, weekdays and weekends apart; Advanced shows all 32 call codes. Above 100 % extra calls happen, extra traffic calls are real crashes.
-- Ambulance: everyone in a crashed car is a patient and gets an ambulance.
-- Ambulance, and every unit heading to a traffic accident: stuck within 100 m of the call, or facing a detour around one-way streets, it drives the last stretch against the direction.
-- Fire: engines use the emergency corridor like ambulances and police.
-- Police: draw patrol routes like a bus line, with check stops. A map overlay shows crime hotspots while you plan.
-- Police: manhunt for escaped criminals. Set the chance they are found, the search time and the cars sent.
-- Driving: pedestrians wait at crossings for vehicles with lights on. Emergency vehicles pass jams on a tram track beside the road.
-- Interface: new home screen with Ambulance, Fire and Police apps, each with its own dashboard.
-- Interface: fire response rules. Engines, ambulances and street closure per alarm level.
-- Interface: call archive. The last 500 finished calls are kept with the city and can be searched.
-- Interface: built-in wiki for every option and a guided tour.
-- Performance: the panel updates on a timer, not every frame; almost not at all while paused or while you build roads. Map markers only redraw when a vehicle moves.
-- Languages: Russian.
-
-Fixed
-- Hospital capacity counts building upgrades. Small clinics no longer show 2000 %.
-- Call numbers stay on the patient during transport and disappear when the call ends.
-- Tutorial, dark mode, theme and home layout are kept after a restart.
-
-Removed
-- 3D Pro map: too heavy for the game.
-
-26.0.6b
-New
-- Languages: French and Spanish. Option "Language": "Game" follows the game language.
-- Ambulance: response time affects wellbeing. On time lifts the patient's household, every minute late costs.
-- Ambulance: cardiac arrest survival. Chances drop 10 % per minute until the first ambulance arrives, 5 % with bystander CPR.
-
-26.0.5b
-New
-- Realistic Emergency Services: the mod has a new name. Ambulance, police and fire brigade in one system.
-- Fire: setup time at fires, 0 to 15 minutes of size-up and hose lines before the attack. High-rises get a large first alarm.
-- Fire: option "Closest station responds": stations ignore districts, the nearest one rolls.
-- Fire: option "Fire helicopters only for wildfires": they stay at base unless a forest burns.
-- Ambulance: nearest fitting hospital, chosen by drive time. Critical patients still reach a big one.
-- Interface: your own dashboard. Drag, resize and restyle widgets in edit mode, add new ones from a carousel with live previews.
-- Interface: operations page with calls, units and places in one place, cross-linked.
-- Interface: every mod option now lives inside the EMS panel. Accent colour in six palettes, light and dark.
-- Interface: callsign builder. Snap blocks together, one button names every station.
-- Traffic: cars park aside. Stopped cars pull into free spaces and drive on afterwards.
-
-Fixed
-- Ambulance: the helicopter flies along as backup for Delta/Echo calls and lands in parks or on a closed road.
-- Ambulance: locked doors wait. No care until police and fire have opened the door.
-- Ambulance: no jam at the depot. A unit held up by a car drives on after about 20 s.
-
-26.0.4b
-New
-- Volunteer fire brigade: make any fire station volunteer. Crews drive in first, the roof siren sounds, upkeep drops. Its ambulances still leave at once.
-- Help from neighbours: choose in setup whether outside ambulances and hospitals help out.
-- Bug reports from the game: add up to 3 screenshots and a note, then send. Only with your consent (Options).
-- Crash safety net: a failing module restarts on its own and tells you.
-- City theme vehicles: police, fire engines and helicopters match your city (EU/NA).
-- 2D map redrawn: smooth parks and water, roads by class like a street map.
-- Dark mode everywhere: setup and What's new follow the panel.
-
-Improved
-- Angled scene parking: 45° on narrow sidewalks, half on the kerb.
-- Scene parking keeps bus stops free and avoids trees and parked cars.
-- Police per address: one patrol serves every patient in a building.
-
-Fixed
-- Units parked aside (sidewalk, lot, road block) can be clicked again.
-- Units no longer drive on to a finished call.
-- The road block at fires holds: only vehicles with blue lights enter.
-- Units on another call no longer wait endlessly at closed streets.
 
 	</ChangeLog>
 </Publish>

@@ -28,7 +28,7 @@ namespace RealisticEMS
     /// <summary>One patrol route of a police station (buffer on the station). Stats included. Saved with the city.</summary>
     public struct PatrolRoute : IBufferElementData, ISerializable
     {
-        private const int Version = 1;
+        private const int Version = 3;
         public int m_Id;
         public FixedString64Bytes m_Name;
         public uint m_Color;           // 0xRRGGBB
@@ -40,12 +40,18 @@ namespace RealisticEMS
         public byte m_Enabled;
         public int m_Laps, m_Missed, m_Interrupts;
         public uint m_LastLap, m_LastDeparture;
+        public byte m_Shape;           // PatrolRoutes.Loop / ThereAndBack / OneWay (since version 2)
+        // since version 3
+        public byte m_NightCars;       // cars 22-06; 0 = same as m_Cars
+        public byte m_Calls;           // calls that may pull a car off: PatrolRoutes.AllCalls / UrgentCalls / NoCalls
+        public byte m_Style;           // PatrolRoutes.NormalStyle / SlowStyle / LightsStyle
 
         public void Serialize<TWriter>(TWriter w) where TWriter : IWriter
         {
             w.Write(Version); w.Write(m_Id); w.Write(m_Name.ToString()); w.Write(m_Color);
             w.Write(m_Mode); w.Write(m_Cars); w.Write(m_From); w.Write(m_To); w.Write(m_Interval); w.Write(m_StopMinutes); w.Write(m_Enabled);
-            w.Write(m_Laps); w.Write(m_Missed); w.Write(m_Interrupts); w.Write(m_LastLap); w.Write(m_LastDeparture);
+            w.Write(m_Laps); w.Write(m_Missed); w.Write(m_Interrupts); w.Write(m_LastLap); w.Write(m_LastDeparture); w.Write(m_Shape);
+            w.Write(m_NightCars); w.Write(m_Calls); w.Write(m_Style);
         }
 
         public void Deserialize<TReader>(TReader r) where TReader : IReader
@@ -53,6 +59,10 @@ namespace RealisticEMS
             r.Read(out int version); r.Read(out m_Id); r.Read(out string name); m_Name = name ?? ""; r.Read(out m_Color);
             r.Read(out m_Mode); r.Read(out m_Cars); r.Read(out m_From); r.Read(out m_To); r.Read(out m_Interval); r.Read(out m_StopMinutes); r.Read(out m_Enabled);
             r.Read(out m_Laps); r.Read(out m_Missed); r.Read(out m_Interrupts); r.Read(out m_LastLap); r.Read(out m_LastDeparture);
+            m_Shape = 0;
+            if (version >= 2) r.Read(out m_Shape);
+            m_NightCars = m_Calls = m_Style = 0;
+            if (version >= 3) { r.Read(out m_NightCars); r.Read(out m_Calls); r.Read(out m_Style); }
         }
     }
 
@@ -81,12 +91,13 @@ namespace RealisticEMS
     {
         public Entity m_Station;
         public int m_Route, m_Next, m_Done; // m_Next: waypoint it drives to; m_Done: waypoints reached in this lap
-        public byte m_OneRun;               // timetable run: home after one lap
+        public byte m_Flags;                // OneRun: timetable run, home after one lap. Away: on a call, resumes afterwards
+        public const byte OneRun = 1, Away = 2;
         public uint m_Sent, m_StopUntil;    // frame the current target was set; check stop: frame it drives on (0 = not stopped)
         public void Serialize<TWriter>(TWriter w) where TWriter : IWriter
-        { w.Write(m_Station); w.Write(m_Route); w.Write(m_Next); w.Write(m_Done); w.Write(m_OneRun); w.Write(m_Sent); w.Write(m_StopUntil); }
+        { w.Write(m_Station); w.Write(m_Route); w.Write(m_Next); w.Write(m_Done); w.Write(m_Flags); w.Write(m_Sent); w.Write(m_StopUntil); }
         public void Deserialize<TReader>(TReader r) where TReader : IReader
-        { r.Read(out m_Station); r.Read(out m_Route); r.Read(out m_Next); r.Read(out m_Done); r.Read(out m_OneRun); r.Read(out m_Sent); r.Read(out m_StopUntil); }
+        { r.Read(out m_Station); r.Read(out m_Route); r.Read(out m_Next); r.Read(out m_Done); r.Read(out m_Flags); r.Read(out m_Sent); r.Read(out m_StopUntil); }
     }
 
     /// <summary>Route reading/writing on the station, and the lane a waypoint is on. The way between waypoints: PatrolLeg.</summary>
@@ -128,6 +139,61 @@ namespace RealisticEMS
             if (wps != null && em.TryGetBuffer(station, true, out DynamicBuffer<PatrolWaypoint> all))
                 for (int i = 0; i < all.Length; i++)
                     if (all[i].m_Route == id && em.Exists(all[i].m_Edge) && !em.HasComponent<Deleted>(all[i].m_Edge)) wps.Add(all[i]);
+            return true;
+        }
+
+        public const byte Loop = 0, ThereAndBack = 1, OneWay = 2;
+        public const byte AllCalls = 0, UrgentCalls = 1, NoCalls = 2;
+        public const byte NormalStyle = 0, SlowStyle = 1, LightsStyle = 2;
+
+        public static bool Night(float hour) => Active(22, 6, hour);
+
+        /// <summary>Cars the route wants out at this hour.</summary>
+        public static int CarsAt(PatrolRoute r, float hour) => r.m_NightCars > 0 && Night(hour) ? r.m_NightCars : r.m_Cars;
+
+        /// <summary>The route of a route car. False: not a route car, or its route is gone.</summary>
+        public static bool RouteOf(EntityManager em, Entity car, out PatrolRoute route, out PatrolCar pc)
+        {
+            route = default;
+            return em.TryGetComponent(car, out pc) && TryGet(em, pc.m_Station, pc.m_Route, out route, null);
+        }
+
+        /// <summary>May this car be picked for a call? Cars without a route: always. urgent: P0/P1, Delta/Echo, fire and crash scenes.</summary>
+        public static bool AllowsCall(EntityManager em, Entity car, bool urgent) =>
+            !RouteOf(em, car, out var r, out _) || r.m_Calls == AllCalls || r.m_Calls == UrgentCalls && urgent;
+
+        /// <summary>Copy of a route with its waypoints and settings, statistics at zero. -1 if the station has no room.</summary>
+        public static int Duplicate(EntityManager em, Entity station, int id)
+        {
+            var wps = new List<PatrolWaypoint>();
+            if (!TryGet(em, station, id, out var route, wps)) return -1;
+            int copy = Add(em, station);
+            if (copy < 0) return -1;
+            string name = route.m_Name.ToString();
+            route.m_Name = (name.Length > 36 ? name.Substring(0, 36) : name) + " (2)";
+            route.m_Id = copy;
+            route.m_Laps = route.m_Missed = route.m_Interrupts = 0;
+            route.m_LastLap = route.m_LastDeparture = 0;
+            Set(em, station, route);
+            SetWaypoints(em, station, copy, wps);
+            return copy;
+        }
+
+        /// <summary>The stored waypoints turned into the list actually driven. There and back: the inner ones again in reverse,
+        /// without a side (any lane, so no U-turn onto the outbound lane) and without a stop. OneWay: unchanged, just not closed.</summary>
+        public static void Expand(List<PatrolWaypoint> wps, byte shape)
+        {
+            if (shape != ThereAndBack) return;
+            for (int i = wps.Count - 2; i >= 1; i--) { var p = wps[i]; p.m_Pos = default; p.m_Stop = 0; wps.Add(p); }
+        }
+
+        /// <summary>Index in the driven list -> index of the stored waypoint (n stored ones).</summary>
+        public static int StoredIndex(int driven, int n) => driven < n ? driven : 2 * n - 2 - driven;
+
+        public static bool TryGetDriving(EntityManager em, Entity station, int id, out PatrolRoute route, List<PatrolWaypoint> wps)
+        {
+            if (!TryGet(em, station, id, out route, wps)) return false;
+            Expand(wps, route.m_Shape);
             return true;
         }
 
@@ -250,6 +316,17 @@ namespace RealisticEMS
             Expect(Active(6, 22, 6f) && !Active(6, 22, 22f), "day window is [from, to)");
             Expect(math.abs(IntoSlot(6, 4, 11.5f) - 1.5f) < 1e-4f, "timetable slot 10:00 -> 1.5 h in at 11:30");
             Expect(math.abs(IntoSlot(22, 3, 1f) - 0f) < 1e-4f, "slot across midnight: 22, 1, 4");
+            var four = new List<PatrolWaypoint>();
+            for (int i = 0; i < 4; i++) four.Add(new PatrolWaypoint { m_Curve = i, m_Stop = 5 });
+            foreach (byte shape in new[] { Loop, OneWay }) { var same = new List<PatrolWaypoint>(four); Expand(same, shape); Expect(same.Count == 4, "loop / one way keep the list"); }
+            var back = new List<PatrolWaypoint>(four); Expand(back, ThereAndBack);
+            Expect(back.Count == 6 && back[4].m_Curve == 2 && back[5].m_Curve == 1 && back[5].m_Stop == 0, "there and back");
+            for (int i = 0; i < back.Count; i++) Expect(back[i].m_Curve == StoredIndex(i, 4), "stored index");
+            var day = new PatrolRoute { m_Cars = 2 };
+            var busy = new PatrolRoute { m_Cars = 1, m_NightCars = 3 };
+            Expect(CarsAt(day, 23f) == 2 && CarsAt(busy, 23f) == 3 && CarsAt(busy, 12f) == 1, "night cars");
+            Expect(PatrolRouteSystem.CostPerDay(new PatrolRoute(), 40, 10) == 0, "disabled route costs nothing");
+            Expect(PatrolRouteSystem.CostPerDay(new PatrolRoute { m_Enabled = 1, m_Cars = 1, m_NightCars = 3 }, 40, 10) == 40 + 10 * (16 + 3 * 8), "night cost, all day");
             Expect(MaxRoutes(1) == 1 && MaxRoutes(4) == 2 && MaxRoutes(8) == 3 && MaxRoutes(20) == 4, "route limit by car slots");
         }
     }
@@ -260,8 +337,8 @@ namespace RealisticEMS
     ///  - Continuous: m_Cars cars loop the route while it is active (hours window), spaced over the waypoints.
     ///  - Timetable: every m_Interval hours m_Cars cars drive one lap and go home. No free car = missed departure.
     ///  - Check stops: the car stands the waypoint's minutes and lowers crime around the stop the whole time (longer stand = lower crime).
-    ///  - A route car may be pulled to P0/P1 police calls and Delta/Echo ambulance or fire calls (PoliceDispatchSystem,
-    ///    ResponderDispatchSystem); another car of the station then finishes the lap from where it left off.
+    ///  - A route car may be pulled to police calls (PoliceDispatchSystem: P0/P1, P2/P3 when close) and Delta/Echo ambulance or
+    ///    fire calls (ResponderDispatchSystem), also out of a check stop; the same car goes on with its lap afterwards.
     ///  - Shift end: the crew drives home and a fresh car takes over the same way.
     ///  - No vanilla patrols: only route cars patrol, every other car waits at its station for calls.
     ///  - Costs every game hour: route upkeep plus a cost per route car on the road.
@@ -269,6 +346,8 @@ namespace RealisticEMS
     public partial class PatrolRouteSystem : GameSystemBase
     {
         private EntityQuery m_Stations, m_Cars, m_Requests, m_Config;
+        private PolicePatrolDispatchSystem m_VanillaPatrol;
+        private float m_Tolerance = -1f; // vanilla's own value while ours is set, else -1
         private SimulationSystem m_Sim;
         private TimeSystem m_Time;
         private CitySystem m_City;
@@ -287,6 +366,30 @@ namespace RealisticEMS
 
         private const uint CheckFrames = 64, SentGrace = 30;
 
+        private static readonly HashSet<(Entity, int)> s_Rejoin = new HashSet<(Entity, int)>();
+        private static bool s_Dirty;
+
+        /// <summary>A route was edited: apply on the next frame. rejoin: the way changed, cars head for the nearest waypoint.</summary>
+        public static void Touch(Entity station, int route, bool rejoin)
+        {
+            s_Dirty = true;
+            if (rejoin) s_Rejoin.Add((station, route));
+        }
+
+        /// <summary>Route car standing at a check stop.</summary>
+        public static bool Standing(EntityManager em, Entity car) =>
+            em.TryGetComponent(car, out PatrolCar pc) && pc.m_StopUntil != 0 && em.HasComponent<TripSource>(car);
+
+        /// <summary>Lets a standing route car go (picked for a call).</summary>
+        public static void EndStop(EntityManager em, Entity car)
+        {
+            if (!Standing(em, car)) return;
+            ResponderDispatchSystem.ReleaseVehicle(em, car);
+            var pc = em.GetComponentData<PatrolCar>(car);
+            pc.m_StopUntil = 0;
+            em.SetComponentData(car, pc);
+        }
+
         protected override void OnCreate()
         {
             base.OnCreate();
@@ -296,7 +399,10 @@ namespace RealisticEMS
             m_Responders = World.GetOrCreateSystemManaged<ResponderDispatchSystem>();
             m_Stations = GetEntityQuery(ComponentType.ReadOnly<PoliceStation>(), ComponentType.ReadOnly<PatrolRoute>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Cars = GetEntityQuery(ComponentType.ReadOnly<PatrolCar>(), ComponentType.ReadOnly<PoliceCar>(), ComponentType.Exclude<Deleted>());
-            m_Requests = GetEntityQuery(ComponentType.ReadOnly<PolicePatrolRequest>(), ComponentType.Exclude<Deleted>());
+            m_VanillaPatrol = World.GetOrCreateSystemManaged<PolicePatrolDispatchSystem>();
+            // Only requests nothing works on any more: grouped, no path search running, no car sent.
+            m_Requests = GetEntityQuery(ComponentType.ReadOnly<PolicePatrolRequest>(), ComponentType.ReadOnly<UpdateFrame>(), ComponentType.Exclude<RequestGroup>(),
+                ComponentType.Exclude<PathInformation>(), ComponentType.Exclude<Dispatched>(), ComponentType.Exclude<Deleted>());
             m_Config = GetEntityQuery(ComponentType.ReadOnly<PoliceConfigurationData>());
         }
 
@@ -304,6 +410,7 @@ namespace RealisticEMS
         {
             base.OnGamePreload(purpose, mode);
             m_Resume.Clear(); m_EmptySince.Clear(); Warnings.Clear(); Trend.Clear(); Running.Clear(); PatrolLeg.Clear(EntityManager); PatrolRoutes.ClearTargets(EntityManager);
+            s_Rejoin.Clear(); s_Dirty = false;
             m_LastCost = m_LastSample = 0;
         }
 
@@ -314,7 +421,14 @@ namespace RealisticEMS
         private void Tick()
         {
             uint now = m_Sim.frameIndex;
-            if (!Mod.Setting.PatrolRoutes) { if (now % 256 == 0 && !m_Cars.IsEmpty) ReleaseAll(); return; }
+            if (!Mod.Setting.PatrolRoutes) { if (now % 256 == 0) { RestoreVanillaPatrol(); if (!m_Cars.IsEmpty) ReleaseAll(); } return; }
+            if (s_Dirty)
+            {
+                s_Dirty = false;
+                foreach (var key in s_Rejoin) Rejoin(key, now);
+                s_Rejoin.Clear();
+                Schedule(now);
+            }
             Drive(now);
             if (now % CheckFrames != 0) return;
             SuppressVanillaPatrol();
@@ -326,6 +440,33 @@ namespace RealisticEMS
 
         // ---- driving ----
 
+        /// <summary>The way of a route changed: its cars drive to the waypoint nearest to them now and start a new lap there.</summary>
+        private void Rejoin((Entity station, int route) key, uint now)
+        {
+            var em = EntityManager;
+            m_Resume.Remove(key);
+            if (!PatrolRoutes.TryGetDriving(em, key.station, key.route, out _, m_Wps) || m_Wps.Count == 0) return;
+            using var cars = m_Cars.ToEntityArray(Allocator.Temp);
+            foreach (var car in cars)
+            {
+                var pc = em.GetComponentData<PatrolCar>(car);
+                if (pc.m_Station != key.station || pc.m_Route != key.route || !em.TryGetComponent(car, out Transform t)) continue;
+                int near = 0; float best = float.MaxValue;
+                for (int i = 0; i < m_Wps.Count; i++)
+                    if (PatrolRoutes.Position(em, m_Wps[i], out var pos) && math.distancesq(pos, t.m_Position) < best) { best = math.distancesq(pos, t.m_Position); near = i; }
+                EndStop(em, car);
+                pc = em.GetComponentData<PatrolCar>(car);
+                pc.m_Next = near; pc.m_Done = 0;
+                // On a call: only the waypoint changes. Still leaving the station: vanilla would undo a new target.
+                if ((pc.m_Flags & PatrolCar.Away) == 0 && !em.HasComponent<TripSource>(car))
+                {
+                    SendTo(car, PatrolRoutes.TargetOf(em, m_Wps[near]));
+                    pc.m_Sent = now;
+                }
+                em.SetComponentData(car, pc);
+            }
+        }
+
         private void Drive(uint now)
         {
             var em = EntityManager;
@@ -334,11 +475,31 @@ namespace RealisticEMS
             {
                 if (!em.Exists(car)) continue;
                 var pc = em.GetComponentData<PatrolCar>(car);
-                if (!PatrolRoutes.TryGet(em, pc.m_Station, pc.m_Route, out var route, m_Wps) || m_Wps.Count == 0 || route.m_Enabled == 0) { Drop(car, pc); continue; }
+                if (!PatrolRoutes.TryGetDriving(em, pc.m_Station, pc.m_Route, out var route, m_Wps) || m_Wps.Count == 0 || route.m_Enabled == 0) { Retire(car, pc); continue; }
                 if (pc.m_Next >= m_Wps.Count) pc.m_Next = 0;
                 var p = em.GetComponentData<PoliceCar>(car);
-                if ((p.m_State & PoliceCarFlags.ShiftEnded) != 0) { HandOver(car, pc, false); continue; }
-                if (Taken(car, p)) { HandOver(car, pc, true); continue; }
+                if ((p.m_State & PoliceCarFlags.ShiftEnded) != 0 || em.HasComponent<PoliceInjured>(car)) { HandOver(car, pc); continue; }
+                if (em.HasComponent<ParkedCar>(car)) { Drop(car, pc); continue; } // got home before it was free again
+                if (Taken(car, p))
+                {
+                    if ((pc.m_Flags & PatrolCar.Away) != 0) continue;
+                    pc.m_Flags |= PatrolCar.Away; pc.m_StopUntil = 0;
+                    em.SetComponentData(car, pc);
+                    route.m_Interrupts++;
+                    PatrolRoutes.Set(em, pc.m_Station, route);
+                    Log.Info($"patrol: car={car.Index} of route {pc.m_Route} station={pc.m_Station.Index} called away, next waypoint {pc.m_Next}");
+                    continue;
+                }
+                if ((pc.m_Flags & PatrolCar.Away) != 0)
+                {
+                    // Free again: on with the route. Prisoners aboard: vanilla drives them to the station first.
+                    if (em.HasComponent<TripSource>(car) || em.TryGetBuffer(car, true, out DynamicBuffer<Passenger> pass) && pass.Length > 0) continue;
+                    pc.m_Flags &= unchecked((byte)~PatrolCar.Away);
+                    SendTo(car, PatrolRoutes.TargetOf(em, m_Wps[pc.m_Next]));
+                    pc.m_Sent = now;
+                    em.SetComponentData(car, pc);
+                    continue;
+                }
                 // Lane targets are not saved: after loading the car gets its waypoint again before vanilla sends it home.
                 if (pc.m_StopUntil == 0 && em.TryGetComponent(car, out Target target) && !em.Exists(target.m_Target))
                 {
@@ -386,12 +547,12 @@ namespace RealisticEMS
         private void Advance(Entity car, ref PatrolCar pc, PatrolRoute route, uint now)
         {
             int n = m_Wps.Count;
-            if (pc.m_Done >= n)
+            if (route.m_Shape == PatrolRoutes.OneWay ? pc.m_Next >= n - 1 : pc.m_Done >= n)
             {
                 pc.m_Done = 0;
                 route.m_Laps++; route.m_LastLap = now;
                 PatrolRoutes.Set(EntityManager, pc.m_Station, route);
-                if (pc.m_OneRun != 0 || !PatrolRoutes.Active(route.m_From, route.m_To, Hour) || route.m_Mode != 0) { Drop(car, pc); return; }
+                if (route.m_Shape == PatrolRoutes.OneWay || (pc.m_Flags & PatrolCar.OneRun) != 0 || !PatrolRoutes.Active(route.m_From, route.m_To, Hour) || route.m_Mode != 0) { Drop(car, pc); return; }
             }
             pc.m_Next = (pc.m_Next + 1) % n;
             SendTo(car, PatrolRoutes.TargetOf(EntityManager, m_Wps[pc.m_Next]));
@@ -414,11 +575,7 @@ namespace RealisticEMS
                 lane.m_LaneFlags &= ~Game.Vehicles.CarLaneFlags.EndOfPath;
                 em.SetComponentData(car, lane);
             }
-            var po = em.GetComponentData<PathOwner>(car);
-            var t = em.GetComponentData<Target>(car);
-            VehicleUtils.SetTarget(ref po, ref t, target);
-            em.SetComponentData(car, po);
-            em.SetComponentData(car, t);
+            VehicleOps.Retarget(em, car, target);
         }
 
         /// <summary>Pulled to a call: by PoliceDispatchSystem (emergency request), vanilla (accident target, lights) or ResponderDispatchSystem (purpose 0).</summary>
@@ -433,17 +590,20 @@ namespace RealisticEMS
             return false;
         }
 
-        /// <summary>The car leaves the route; another car of the station finishes the lap from its next waypoint.</summary>
-        private void HandOver(Entity car, PatrolCar pc, bool interrupt)
+        /// <summary>Shift end or officer hurt: the car leaves the route, another one finishes the lap from its next waypoint.</summary>
+        private void HandOver(Entity car, PatrolCar pc)
         {
             m_Resume[(pc.m_Station, pc.m_Route)] = (pc.m_Next, pc.m_Done);
-            if (interrupt && PatrolRoutes.TryGet(EntityManager, pc.m_Station, pc.m_Route, out var route, null))
-            {
-                route.m_Interrupts++;
-                PatrolRoutes.Set(EntityManager, pc.m_Station, route);
-            }
-            Log.Info($"patrol: car={car.Index} leaves route {pc.m_Route} of station={pc.m_Station.Index} ({(interrupt ? "called away" : "shift end")}), next waypoint {pc.m_Next}");
+            Log.Info($"patrol: car={car.Index} leaves route {pc.m_Route} of station={pc.m_Station.Index} (shift end / injury), next waypoint {pc.m_Next}");
             Drop(car, pc);
+        }
+
+        /// <summary>Route off, removed or one car too many: it turns home at once (unless it is on a call).</summary>
+        private void Retire(Entity car, PatrolCar pc)
+        {
+            var em = EntityManager;
+            Drop(car, pc);
+            if ((pc.m_Flags & PatrolCar.Away) == 0 && !em.HasComponent<TripSource>(car)) VehicleOps.SendPoliceHome(em, car);
         }
 
         /// <summary>Off the route. Vanilla then sends it home once it reaches its current target.</summary>
@@ -457,7 +617,7 @@ namespace RealisticEMS
         private void ReleaseAll()
         {
             using var cars = m_Cars.ToEntityArray(Allocator.Temp);
-            foreach (var car in cars) Drop(car, EntityManager.GetComponentData<PatrolCar>(car));
+            foreach (var car in cars) Retire(car, EntityManager.GetComponentData<PatrolCar>(car));
         }
 
         // ---- schedule ----
@@ -485,20 +645,23 @@ namespace RealisticEMS
                 foreach (var r in PatrolRoutes.All(em, s))
                 {
                     var key = (s, r.m_Id);
-                    if (!PatrolRoutes.TryGet(em, s, r.m_Id, out var route, m_Wps)) continue;
+                    if (!PatrolRoutes.TryGetDriving(em, s, r.m_Id, out var route, m_Wps)) continue;
                     byRoute.TryGetValue(key, out var mine);
                     int running = mine?.Count ?? 0;
                     bool active = route.m_Enabled != 0 && m_Wps.Count > 0 && PatrolRoutes.Active(route.m_From, route.m_To, hour);
                     if (route.m_Mode == 0)
                     {
-                        int want = active ? route.m_Cars : 0;
-                        // Too many (cars lowered, window over): the extra ones finish their current leg and go home.
-                        for (int i = running - 1; i >= want && mine != null; i--) { Drop(mine[i].car, mine[i].pc); running--; }
-                        while (running < want && free > 0)
+                        int want = active ? PatrolRoutes.CarsAt(route, hour) : 0;
+                        // Too many (cars lowered, window over): the extra ones turn home.
+                        for (int i = running - 1; i >= want && mine != null; i--) { Retire(mine[i].car, mine[i].pc); running--; }
+                        // One way: all start at the first waypoint, one after the other.
+                        bool oneWay = route.m_Shape == PatrolRoutes.OneWay;
+                        while (running < want && free > 0 && !(oneWay && mine != null && mine.Any(m => m.pc.m_Done == 0)))
                         {
                             var taken = mine?.Select(m => m.pc.m_Next).ToList() ?? new List<int>();
-                            if (Spawn(s, key, route, Spaced(running, route.m_Cars, m_Wps.Count, taken), false, now) == Entity.Null) break;
+                            if (Spawn(s, key, route, oneWay ? 0 : Spaced(running, want, m_Wps.Count, taken), false, now) == Entity.Null) break;
                             running++; free--;
+                            if (oneWay) break;
                         }
                         Unstaffed(key, active && running < want, running, want, now);
                     }
@@ -510,9 +673,9 @@ namespace RealisticEMS
                         uint slotStart = now - (uint)math.min(now, into * PatrolRoutes.FramesPerHour);
                         if (route.m_LastDeparture < slotStart || route.m_LastDeparture == 0)
                         {
-                            int sent = 0;
-                            for (int i = 0; i < math.max(1, (int)route.m_Cars) && free > 0; i++)
-                                if (Spawn(s, key, route, Spaced(i, route.m_Cars, m_Wps.Count, null), true, now) != Entity.Null) { sent++; free--; }
+                            int sent = 0, cars = math.max(1, PatrolRoutes.CarsAt(route, hour));
+                            for (int i = 0; i < cars && free > 0; i++)
+                                if (Spawn(s, key, route, route.m_Shape == PatrolRoutes.OneWay ? 0 : Spaced(i, cars, m_Wps.Count, null), true, now) != Entity.Null) { sent++; free--; }
                             route.m_LastDeparture = now;
                             if (sent == 0)
                             {
@@ -580,7 +743,7 @@ namespace RealisticEMS
             start = math.clamp(start, 0, m_Wps.Count - 1);
             var car = m_Responders.SpawnPolice(station, PatrolRoutes.TargetOf(EntityManager, m_Wps[start]), PolicePurpose.Patrol);
             if (car == Entity.Null) return Entity.Null;
-            EntityManager.AddComponentData(car, new PatrolCar { m_Station = station, m_Route = route.m_Id, m_Next = start, m_Done = done, m_OneRun = (byte)(oneRun ? 1 : 0), m_Sent = now });
+            EntityManager.AddComponentData(car, new PatrolCar { m_Station = station, m_Route = route.m_Id, m_Next = start, m_Done = done, m_Flags = oneRun ? PatrolCar.OneRun : (byte)0, m_Sent = now });
             Log.Info($"patrol: station={station.Index} route {route.m_Id} car={car.Index} starts at waypoint {start}{(done > 0 ? $" (takes over, {done} done)" : "")}");
             return car;
         }
@@ -594,27 +757,64 @@ namespace RealisticEMS
             foreach (var car in cars)
             {
                 var pc = em.GetComponentData<PatrolCar>(car);
-                if (pc.m_StopUntil == 0 || !PatrolRoutes.TryGet(em, pc.m_Station, pc.m_Route, out _, m_Wps) || pc.m_Next >= m_Wps.Count) continue;
+                if ((pc.m_Flags & PatrolCar.Away) != 0 || !PatrolRoutes.TryGetDriving(em, pc.m_Station, pc.m_Route, out var route, m_Wps) || pc.m_Next >= m_Wps.Count) continue;
                 float rate = em.TryGetComponent(em.GetComponentData<PrefabRef>(car).m_Prefab, out PoliceCarData d) ? d.m_CrimeReductionRate : 0f;
-                CrimePressureSystem.Reduce(em, m_Wps[pc.m_Next].m_Edge, rate * 0.25f, m_Sim.frameIndex);
+                if (pc.m_StopUntil != 0) CrimePressureSystem.Reduce(em, m_Wps[pc.m_Next].m_Edge, rate * 0.25f, m_Sim.frameIndex);
+                // Slow patrol and steady lights also lower crime around the road the car is on.
+                else if (route.m_Style != PatrolRoutes.NormalStyle && em.TryGetComponent(car, out CarCurrentLane lane)
+                    && em.TryGetComponent(lane.m_Lane, out Owner o) && em.HasComponent<Edge>(o.m_Owner))
+                    CrimePressureSystem.Reduce(em, o.m_Owner, rate * 0.1f, m_Sim.frameIndex);
             }
         }
 
         // ---- vanilla patrols: none, only route cars patrol ----
 
-        /// <summary>Vanilla's patrol requests (CrimeAccumulationSystem asks for a patrol at high crime) are dropped: the other
-        /// cars stay at their station for calls. Emergency requests (crime scenes, accidents) are untouched.</summary>
+        /// <summary>
+        /// No vanilla patrols: the other cars stay at their station for calls. Emergency requests (crime scenes, accidents)
+        /// are untouched. Buildings no longer ask (tolerance out of reach) and nobody dispatches; the few requests stations
+        /// and cars still file are destroyed, as vanilla does it (Deleted on them flooded Player.log, and with the dispatcher
+        /// on, those requests could also pick emergency calls past PoliceDispatchSystem).
+        /// </summary>
         private void SuppressVanillaPatrol()
         {
-            if (!m_Requests.IsEmpty) EntityManager.AddComponent<Deleted>(m_Requests);
+            SetTolerance(true);
+            // First round: the dispatcher may have commands for the requests queued in this frame.
+            if (m_VanillaPatrol.Enabled) { m_VanillaPatrol.Enabled = false; return; }
+            if (!m_Requests.IsEmpty) EntityManager.DestroyEntity(m_Requests);
+        }
+
+        private void RestoreVanillaPatrol()
+        {
+            m_VanillaPatrol.Enabled = true;
+            SetTolerance(false);
+        }
+
+        /// <summary>Crime level from which a building asks for a patrol: out of reach, or vanilla's own value again. Not saved with the city.</summary>
+        private void SetTolerance(bool off)
+        {
+            const float Never = float.MaxValue;
+            if ((!off && m_Tolerance < 0f) || m_Config.IsEmptyIgnoreFilter) return;
+            var config = m_Config.GetSingleton<PoliceConfigurationData>();
+            if ((config.m_CrimeAccumulationTolerance == Never) != off)
+            {
+                if (off) m_Tolerance = config.m_CrimeAccumulationTolerance;
+                config.m_CrimeAccumulationTolerance = off ? Never : m_Tolerance;
+                EntityManager.SetComponentData(m_Config.GetSingletonEntity(), config);
+            }
+            if (!off) m_Tolerance = -1f;
         }
 
         // ---- costs and statistics ----
 
-        public static int CostPerDay(PatrolRoute r, int cars) => r.m_Enabled == 0 ? 0
-            : Mod.Setting.PatrolRouteUpkeep + (int)math.round(cars * Mod.Setting.PatrolCarHourCost * ActiveHours(r));
+        public static int CostPerDay(PatrolRoute r) => CostPerDay(r, Mod.Setting.PatrolRouteUpkeep, Mod.Setting.PatrolCarHourCost);
 
-        private static float ActiveHours(PatrolRoute r) => r.m_From == r.m_To ? 24f : (r.m_To - r.m_From + 24) % 24;
+        internal static int CostPerDay(PatrolRoute r, int upkeep, int carHour)
+        {
+            if (r.m_Enabled == 0) return 0;
+            int carHours = 0;
+            for (int h = 0; h < 24; h++) if (PatrolRoutes.Active(r.m_From, r.m_To, h)) carHours += PatrolRoutes.CarsAt(r, h);
+            return upkeep + carHours * carHour;
+        }
 
         private void Costs(uint now)
         {
@@ -644,10 +844,10 @@ namespace RealisticEMS
             foreach (var s in stations)
                 foreach (var r in PatrolRoutes.All(em, s))
                 {
-                    if (!PatrolRoutes.TryGet(em, s, r.m_Id, out _, m_Wps) || m_Wps.Count == 0) continue;
+                    if (!PatrolRoutes.TryGetDriving(em, s, r.m_Id, out var route, m_Wps) || m_Wps.Count == 0) continue;
                     var key = (s, r.m_Id);
                     if (!Trend.TryGetValue(key, out var list)) Trend[key] = list = new List<int>();
-                    list.Add((int)math.round(100f * CrimeAlong(em, PatrolLeg.Path(em, m_Wps).edges) / max));
+                    list.Add((int)math.round(100f * CrimeAlong(em, PatrolLeg.Path(em, m_Wps, false, route.m_Shape == PatrolRoutes.OneWay).edges) / max));
                     if (list.Count > 24) list.RemoveAt(0);
                 }
         }

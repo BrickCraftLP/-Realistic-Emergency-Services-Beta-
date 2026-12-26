@@ -40,7 +40,7 @@ namespace RealisticEMS
         public void Deserialize<TReader>(TReader reader) where TReader : IReader { reader.Read(out m_Beds); reader.Read(out m_Nef); reader.Read(out m_Cars); }
     }
 
-    /// <summary>Station option (building panel): its ambulances get a livery, m_On 1 = fire brigade red (fire stations), 2 = Vienna white/red/blue. Presence = on. Saved with the city.</summary>
+    /// <summary>Station option (building panel): its ambulances get a colour scheme, m_On = index into StationFleetSystem.Schemes + 1 (1 = fire brigade red, fire stations only). Presence = on. Saved with the city.</summary>
     public struct FireLivery : IComponentData, ISerializable
     {
         public byte m_On;
@@ -161,14 +161,19 @@ namespace RealisticEMS
             return h.m_PatientCapacity;
         }
 
-        /// <summary>Slider maximum: 120% of the vanilla (unscaled by Setting.BedCapacityPercent) capacity incl. upgrades.</summary>
-        public static int BedMax(EntityManager em, Entity hospital)
+        /// <summary>Slider maximum: twice the balanced beds incl. upgrades, whatever Setting.HospitalBedPercent says.</summary>
+        public static int BedMax(EntityManager em, Entity hospital) => SumBeds(em, hospital, v => 2 * BedCapacitySystem.Balanced(v));
+
+        /// <summary>The game's own capacity incl. upgrades: how big the building is (storeys on the Wards page).</summary>
+        public static int VanillaBeds(EntityManager em, Entity hospital) => SumBeds(em, hospital, v => v);
+
+        private static int SumBeds(EntityManager em, Entity hospital, System.Func<int, int> beds)
         {
-            int Orig(Entity prefab) => BedCapacitySystem.Original.TryGetValue(prefab, out int o) ? o : em.TryGetComponent(prefab, out HospitalData d) ? d.m_PatientCapacity : 0;
+            int Orig(Entity prefab) => beds(BedCapacitySystem.Vanilla(em, prefab));
             int total = Orig(em.GetComponentData<PrefabRef>(hospital).m_Prefab);
             if (em.TryGetBuffer(hospital, true, out DynamicBuffer<InstalledUpgrade> up))
                 foreach (var u in up) if (em.TryGetComponent(u.m_Upgrade, out PrefabRef r)) total += Orig(r.m_Prefab);
-            return total > 0 ? math.max(1, (int)math.round(total * 1.2f)) : 0;
+            return total;
         }
 
         /// <summary>Medical helicopters of a hospital incl. upgrades (e.g. a helipad). Read by HelicopterSystem.</summary>
@@ -213,16 +218,32 @@ namespace RealisticEMS
         {
             base.OnGameLoaded(serializationContext);
             Paged.Clear(); m_WasParked.Clear(); ReadyAt.Clear(); m_BayRelease.Clear();
+            StripStationBeds();
+        }
+
+        /// <summary>Saves where the garage upgrade gave a small station 10 beds: the leftover Patient buffer keeps it a hospital.</summary>
+        private void StripStationBeds()
+        {
+            var prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
+            if (AmbulanceStationPrefabSystem.Prefab == null || !prefabs.TryGetEntity(AmbulanceStationPrefabSystem.Prefab, out var stationPrefab)) return;
+            using var query = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<Hospital>(), ComponentType.ReadOnly<Patient>(), ComponentType.ReadOnly<PrefabRef>());
+            using var buildings = query.ToEntityArray(Allocator.Temp);
+            foreach (var b in buildings)
+                // ponytail: a station with patients inside keeps them, and is cleaned on a later load
+                if (EntityManager.GetComponentData<PrefabRef>(b).m_Prefab == stationPrefab && EntityManager.GetBuffer<Patient>(b, true).Length == 0)
+                    EntityManager.RemoveComponent<Patient>(b);
         }
 
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
+            Turnout(); // every step: a paged vehicle must not leave its bay first
+            // Vanilla recomputes the station flags and takes the orders only then; every step cost ~0.2 ms for nothing.
+            if (!HospitalSelectionSystem.AroundStationTick(m_Sim.frameIndex)) return;
             PaintStations();
             EnforceBeds();
             EnforcePolice();
-            Turnout();
             if (m_Sim.frameIndex % 64 == 0) PaintAmbulances();
             if (m_Sim.frameIndex % RefundFrames == 0) Refund();
             bool on = Mod.Setting.FireStationAmbulances;
@@ -248,6 +269,8 @@ namespace RealisticEMS
             foreach (var e in hospitals)
             {
                 int beds = EntityManager.GetComponentData<StationCaps>(e).m_Beds;
+                int planned = WardSystem.PlannedBeds(EntityManager, e); // ward plan: only the drawn beds take patients
+                if (planned >= 0) beds = beds < 0 ? planned : math.min(beds, planned);
                 var h = EntityManager.GetComponentData<Hospital>(e);
                 if (beds < 0) continue;
                 bool room = EntityManager.GetBuffer<Patient>(e, true).Length < beds;
@@ -556,17 +579,61 @@ namespace RealisticEMS
         private readonly HashSet<Entity> m_NoTintLogged = new HashSet<Entity>();
 
         // ponytail: channel order guessed like FireColors (ch0 body); tweak if the stripes land wrong.
-        internal static readonly ColorSet ViennaColors = new ColorSet { m_Channel0 = new Color(0.95f, 0.95f, 0.95f), m_Channel1 = new Color(0.9f, 0.1f, 0.08f), m_Channel2 = new Color(0.1f, 0.2f, 0.65f) };
+        private static ColorSet Set(uint body, uint stripe, uint trim) => new ColorSet { m_Channel0 = Rgb(body), m_Channel1 = Rgb(stripe), m_Channel2 = Rgb(trim) };
+        private static Color Rgb(uint c) => new Color((c >> 16 & 255) / 255f, (c >> 8 & 255) / 255f, (c & 255) / 255f);
 
-        /// <summary>Livery of the owning station (FireLivery), else vanilla random variation.</summary>
+        /// <summary>FireLivery.m_On - 1. Saved by index: only append. Same order as SCHEMES in station-section.tsx.</summary>
+        private static readonly ColorSet[] Schemes =
+        {
+            FireColors,
+            new ColorSet { m_Channel0 = new Color(0.95f, 0.95f, 0.95f), m_Channel1 = new Color(0.9f, 0.1f, 0.08f), m_Channel2 = new Color(0.1f, 0.2f, 0.65f) }, // Vienna: white / red / blue
+            Set(0xF2F2F2, 0xFF5A14, 0x1C2F6B), // white / orange
+            Set(0xF2F2F2, 0xC8102E, 0x6E7276), // white / red / grey
+            Set(0xF2F2F2, 0xC8E600, 0xA3141E), // white / lime / red
+            Set(0xF5E600, 0xE32119, 0x007A3D), // yellow / red / green
+            Set(0xD2EB1E, 0x00703C, 0xF2F2F2), // lime / green / white
+            Set(0xF2F2F2, 0x0B5130, 0x0B5130), // white / dark green
+        };
+        internal static ColorSet? Scheme(int on) => on >= 1 && on <= Schemes.Length ? Schemes[on - 1] : (ColorSet?)null;
+        private static bool Same(ColorSet a, ColorSet b) => a.m_Channel0.Equals(b.m_Channel0) && a.m_Channel1.Equals(b.m_Channel1) && a.m_Channel2.Equals(b.m_Channel2);
+
+        /// <summary>Livery of the owning station (FireLivery), else the ambulance's own colours, else vanilla random variation.</summary>
         private void PaintAmbulances()
         {
             using var ambs = m_Ambulances.ToEntityArray(Allocator.Temp);
             foreach (var amb in ambs)
             {
                 var owner = EntityManager.GetComponentData<Owner>(amb).m_Owner;
-                Livery(amb, !EntityManager.TryGetComponent(owner, out FireLivery l) ? (ColorSet?)null : l.m_On == 2 ? ViennaColors : FireColors);
+                var want = EntityManager.TryGetComponent(owner, out FireLivery l) ? Scheme(l.m_On) : null;
+                // Own colours only where nothing else is set: a NEF or a hand-picked colour stays.
+                if (want == null && OwnColors(amb) is ColorSet own && !Painted(amb)) want = own;
+                Livery(amb, want);
             }
+        }
+
+        private bool Painted(Entity amb) => EntityManager.HasBuffer<CustomMeshColor>(amb) && EntityManager.IsComponentEnabled<CustomMeshColor>(amb)
+            && EntityManager.GetBuffer<CustomMeshColor>(amb, true) is var c && c.Length == 1 && !System.Array.Exists(Schemes, s => Same(s, c[0].m_ColorSet));
+
+        /// <summary>
+        /// Colours of a mesh that would otherwise copy channels from its owner building (ColorSourceType.Parent):
+        /// ambulances then take the hospital's colour theme when MeshColorSystem redraws them. Null = mesh does not.
+        /// </summary>
+        private ColorSet? OwnColors(Entity amb)
+        {
+            var em = EntityManager;
+            if (!em.TryGetComponent(amb, out PrefabRef prefab) || !em.TryGetBuffer(prefab.m_Prefab, true, out DynamicBuffer<SubMesh> meshes)) return null;
+            foreach (var mesh in meshes)
+            {
+                if (!em.TryGetBuffer(mesh.m_SubMesh, true, out DynamicBuffer<ColorVariation> colors)) continue;
+                foreach (var c in colors)
+                {
+                    if (c.m_ColorSourceType != ColorSourceType.Parent || !c.hasExternalChannels) continue;
+                    // ponytail: one colour set for all submeshes (CustomMeshColor has no more), picked by the vehicle's seed.
+                    em.TryGetComponent(amb, out PseudoRandomSeed seed);
+                    return colors[seed.m_Seed % colors.Length].m_ColorSet;
+                }
+            }
+            return null;
         }
 
         /// <summary>Livery via the vanilla CustomMeshColor buffer (as NefDispatchSystem.ApplyColors); null = back to the random variation.</summary>
@@ -580,8 +647,8 @@ namespace RealisticEMS
             }
             bool enabled = em.IsComponentEnabled<CustomMeshColor>(amb);
             var custom = em.GetBuffer<CustomMeshColor>(amb, true);
-            bool ours = enabled && custom.Length == 1 && (custom[0].m_ColorSet.m_Channel0.Equals(FireColors.m_Channel0) || custom[0].m_ColorSet.m_Channel2.Equals(ViennaColors.m_Channel2));
-            if (want == null ? !ours : enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel2.Equals(want.Value.m_Channel2) && custom[0].m_ColorSet.m_Channel0.Equals(want.Value.m_Channel0)) return;
+            var now = enabled && custom.Length == 1 ? custom[0].m_ColorSet : (ColorSet?)null;
+            if (want == null ? now == null || !System.Array.Exists(Schemes, s => Same(s, now.Value)) : now != null && Same(now.Value, want.Value)) return;
             if (want != null)
             {
                 var buf = em.GetBuffer<CustomMeshColor>(amb);

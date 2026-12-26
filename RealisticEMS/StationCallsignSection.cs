@@ -100,9 +100,12 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<int>(group, "setBeds", v => SetCap(v, BedMax, 0)));
             AddBinding(new TriggerBinding<int>(group, "setNef", v => SetCap(v, NefMax, 1)));
             AddBinding(new TriggerBinding<int>(group, "setCars", v => SetCap(v, CarMax, 2)));
-            AddBinding(new TriggerBinding<string>(group, "setModelAmb", v => SetModel(0, v)));
-            AddBinding(new TriggerBinding<string>(group, "setModelEng", v => SetModel(1, v)));
-            AddBinding(new TriggerBinding<string>(group, "setModelPol", v => SetModel(2, v)));
+            AddBinding(new TriggerBinding<int, int, int>(group, "setArea", (service, index, version) =>
+            {
+                if (service < 0 || service > (int)EmsService.Police) return;
+                EmsAreas.Pick(EntityManager, selectedEntity, (EmsService)service, new Entity { Index = index, Version = version }); // 0, 0 = automatic
+                RequestUpdate();
+            }));
             AddBinding(new TriggerBinding(group, "heliCritical", HeliCritical));
             AddBinding(new TriggerBinding(group, "generate", () =>
             {
@@ -112,6 +115,23 @@ namespace RealisticEMS
                 RequestUpdate();
             }));
             AddBinding(new TriggerBinding(group, "generateAll", () => { World.GetOrCreateSystemManaged<UnitNamingSystem>().RenameAll(); RequestUpdate(); }));
+        }
+
+        /// <summary>Service areas as JSON for the panel: every area, and per service of this station the picked and the automatic one. "" = no areas drawn.</summary>
+        private string AreasJson(Entity e)
+        {
+            if (!Mod.EmsAreaTool) return "";
+            var all = EmsAreas.All(EntityManager);
+            if (all.Count == 0) return "";
+            var names = World.GetOrCreateSystemManaged<Game.UI.NameSystem>();
+            var here = EntityManager.TryGetComponent(e, out Game.Objects.Transform t) ? EmsAreas.At(EntityManager, all, t.m_Position.xz) : Entity.Null;
+            var services = new[] { EmsService.Ambulance, EmsService.Fire, EmsService.Police }.Where(s => EmsAreas.Has(EntityManager, e, s))
+                .Select(s => { var p = EmsAreas.Picked(EntityManager, e, s); return new { id = (int)s, index = p.Index, version = p.Version }; });
+            return Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                areas = all.Select(a => new { index = a.e.Index, version = a.e.Version, name = EmsAreas.Name(names, a.e, a.number), here = a.e == here }),
+                services,
+            });
         }
 
         // Debug: one patient of this hospital critical -> rescue helicopter transfer (HelicopterSystem.DebugCriticalTransfer).
@@ -177,29 +197,13 @@ namespace RealisticEMS
             RequestUpdate();
         }
 
-        // Vehicle models per station (StationModelSystem): 0 = ambulance (hospitals, depots, fire stations with ambulances), 1 = fire engine, 2 = patrol car.
-        private readonly string[] m_Model = { "", "", "" };
-        private readonly IReadOnlyList<string>[] m_Models = { new string[0], new string[0], new string[0] };
-
-        private bool ModelKind(Entity e, int kind) => kind == 0
-            ? EntityManager.HasComponent<Game.Buildings.Hospital>(e) && EntityManager.TryGetComponent(EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(e).m_Prefab, out Game.Prefabs.HospitalData h) && h.m_AmbulanceCapacity > 0
-            : kind == 1 ? EntityManager.HasComponent<Game.Buildings.FireStation>(e) : EntityManager.HasComponent<Game.Buildings.PoliceStation>(e);
-
-        private void SetModel(int kind, string name)
-        {
-            var e = selectedEntity;
-            if (!EntityManager.Exists(e) || !IsStation(EntityManager, e) || !ModelKind(e, kind)) return;
-            // ponytail: StationModelSystem source is missing, so picking a model does nothing for now
-            RequestUpdate();
-        }
-
-        /// <summary>0 = off, 1 = fire brigade red (fire stations only), 2 = Vienna.</summary>
+        /// <summary>0 = off, else StationFleetSystem.Schemes; 1 (fire brigade red) on fire stations only.</summary>
         private void SetLivery(int mode)
         {
             var e = selectedEntity;
             if (!EntityManager.Exists(e) || Slots(e) <= 0 && NefMax(e) <= 0) return;
             if (mode == 1 && !EntityManager.HasComponent<Game.Buildings.FireStation>(e)) mode = 0;
-            if (mode == 1 || mode == 2) EntityManager.AddComponentData(e, new FireLivery { m_On = (byte)mode });
+            if (StationFleetSystem.Scheme(mode) != null) EntityManager.AddComponentData(e, new FireLivery { m_On = (byte)mode });
             else EntityManager.RemoveComponent<FireLivery>(e);
             RequestUpdate();
         }
@@ -244,9 +248,10 @@ namespace RealisticEMS
             RequestUpdate();
         }
 
+        private string m_Areas = "";
         private int m_BedMax, m_Beds, m_NefMax, m_Nef, m_CarMax, m_Cars;
 
-        protected override void Reset() { for (int k = 0; k < 3; k++) { m_Model[k] = ""; m_Models[k] = new string[0]; } m_Callsign = m_AmbCallsign = ""; m_Slots = m_Ambulances = m_BedMax = m_Beds = m_NefMax = m_Nef = m_CarMax = m_Cars = 0; m_Fire = m_Volunteer = false; m_Livery = 0; }
+        protected override void Reset() { m_Callsign = m_AmbCallsign = m_Areas = ""; m_Slots = m_Ambulances = m_BedMax = m_Beds = m_NefMax = m_Nef = m_CarMax = m_Cars = 0; m_Fire = m_Volunteer = false; m_Livery = 0; }
 
         private Guard m_Guard;
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
@@ -258,7 +263,7 @@ namespace RealisticEMS
             m_AmbCallsign = EntityManager.TryGetComponent<AmbulanceCallsign>(selectedEntity, out var ac) ? ac.ToString() : "";
             m_Slots = Slots(selectedEntity);
             m_Fire = EntityManager.HasComponent<Game.Buildings.FireStation>(selectedEntity);
-            m_Livery = EntityManager.TryGetComponent(selectedEntity, out FireLivery fl) ? (fl.m_On == 2 ? 2 : 1) : 0;
+            m_Livery = EntityManager.TryGetComponent(selectedEntity, out FireLivery fl) ? fl.m_On : 0;
             m_Volunteer = EntityManager.HasComponent<VolunteerStation>(selectedEntity);
             m_NawOk = CanNaw(selectedEntity); m_Naw = StationFleetSystem.Mode(EntityManager, selectedEntity);
             m_Ambulances = m_Slots > 0 ? StationFleetSystem.Ambulances(EntityManager, selectedEntity, m_Slots) : 0;
@@ -266,7 +271,7 @@ namespace RealisticEMS
             m_BedMax = BedMax(e); m_Beds = Cap(e, m_BedMax, 0);
             m_NefMax = NefMax(e); m_Nef = Cap(e, m_NefMax, 1);
             m_CarMax = CarMax(e); m_Cars = Cap(e, m_CarMax, 2);
-            for (int k = 0; k < 3; k++) { m_Models[k] = new string[0]; m_Model[k] = ""; } // model picker off, see SetModel
+            m_Areas = AreasJson(e);
             m_HeliDebug = DispatchUISystem.DebugUnlocked && Mod.Setting.EnableHelicopter && IsHospital(e) && BedMax(e) > 0;
             if (m_HeliStatusFor != e) m_HeliStatus = ""; // status belongs to the hospital it was pressed on
         }
@@ -293,13 +298,7 @@ namespace RealisticEMS
             w.PropertyName("nef"); w.Write(m_Nef);
             w.PropertyName("carMax"); w.Write(m_CarMax);
             w.PropertyName("cars"); w.Write(m_Cars);
-            foreach (var (k, key) in new[] { (0, "Amb"), (1, "Eng"), (2, "Pol") })
-            {
-                w.PropertyName("model" + key); w.Write(m_Model[k]);
-                w.PropertyName("opts" + key); w.ArrayBegin(m_Models[k].Count);
-                foreach (var n in m_Models[k]) w.Write(n);
-                w.ArrayEnd();
-            }
+            w.PropertyName("areas"); w.Write(m_Areas);
             w.PropertyName("heliDebug"); w.Write(m_HeliDebug);
             w.PropertyName("heliStatus"); w.Write(m_HeliStatus);
         }

@@ -53,8 +53,7 @@ namespace RealisticEMS
                     var citizen = r.m_Citizen;
                     if (citizen == Entity.Null || m_Done.ContainsKey(citizen) || em.HasComponent<HealthProblem>(citizen)) continue;
                     m_Done[citizen] = ev;
-                    var e = em.CreateEntity(ComponentType.ReadWrite<Game.Common.Event>(), ComponentType.ReadWrite<AddHealthProblem>());
-                    em.SetComponentData(e, new AddHealthProblem { m_Event = ev, m_Target = citizen, m_Flags = HealthProblemFlags.Injured | HealthProblemFlags.RequireTransport });
+                    VehicleOps.RaiseHealthProblem(em, citizen, HealthProblemFlags.Injured | HealthProblemFlags.RequireTransport, ev);
                     Log.Debug($"accident event={ev.Index} car={car.Index} occupant={citizen.Index} injured");
                 }
             }

@@ -34,8 +34,7 @@ const CallsignField = ({ label, value, onSave }: { label: string; value: string;
 export const StationSection = (p: {
     callsign: string; ambCallsign: string; slots: number; ambulances: number; fire: boolean; livery: number; volunteer: boolean; volunteerCut: number; ambCost: number; nawOk: boolean; naw: number; nefOk: boolean;
     bedMax: number; beds: number; nefMax: number; nef: number; carMax: number; cars: number;
-    modelAmb: string; optsAmb: string[]; modelEng: string; optsEng: string[]; modelPol: string; optsPol: string[];
-    heliDebug: boolean; heliStatus: string;
+    areas: string; heliDebug: boolean; heliStatus: string;
 }) => {
     const lang = useLang(), t = (de: string, en: string, fr?: string, es?: string) => tr(lang, de, en, fr, es);
     return (
@@ -57,11 +56,7 @@ export const StationSection = (p: {
                 labels={[t("Notarzt (NEF)", "Emergency doctors"), t("Außer Dienst", "Off duty")]} />}
             {p.carMax > 0 && <FleetSlider slots={p.carMax} value={p.cars} action="setCars"
                 labels={[t("Streifenwagen", "Patrol cars"), t("Außer Dienst", "Off duty")]} />}
-            {([["Amb", t("Modell Rettungswagen", "Ambulance model"), p.modelAmb, p.optsAmb], ["Eng", t("Modell Löschfahrzeug", "Fire engine model"), p.modelEng, p.optsEng],
-                ["Pol", t("Modell Streifenwagen", "Patrol car model"), p.modelPol, p.optsPol]] as [string, string, string, string[]][])
-                .filter(m => m[3] && m[3].length > 0).map(m =>
-                    <ModelPicker key={m[0]} label={m[1]} value={m[2]} options={m[3]} none={t("Standard (zufällig)", "Default (random)")}
-                        onPick={v => trigger("StationCallsignSection", "setModel" + m[0], v)} />)}
+            <AreaPicker data={p.areas} />
             {p.fire && <PanelSectionRow left={t("Freiwillige Feuerwehr", "Volunteer fire station")}
                 right={<Switch on={p.volunteer} label={t("Freiwillige Feuerwehr", "Volunteer fire station")}
                     onClick={() => trigger("StationCallsignSection", "setVolunteer", !p.volunteer)} />} />}
@@ -69,12 +64,7 @@ export const StationSection = (p: {
                 {t(`Unterhalt −${p.volunteerCut} % · rückt verzögert aus`, `Upkeep −${p.volunteerCut}% · delayed turnout`, `Entretien −${p.volunteerCut} % · départ retardé`, `Mantenimiento −${p.volunteerCut} % · salida retrasada`)}
                 {p.ambCost > 0 && <div>{t(`RTW hauptamtlich: je +${p.ambCost} % Unterhalt, rückt sofort aus`, `Ambulances have paid crews: +${p.ambCost}% upkeep each, leave at once`,
                     `Ambulances avec équipages salariés : +${p.ambCost} % d'entretien chacune, départ immédiat`, `Ambulancias con dotación profesional: +${p.ambCost} % de mantenimiento cada una, salen al momento`)}</div>}</div>}
-            {p.slots > 0 && p.fire && <PanelSectionRow left={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
-                right={<Switch on={p.livery === 1} label={t("RTW in Feuerwehr-Rot (Beta)", "Fire brigade red ambulances (beta)")}
-                    onClick={() => trigger("StationCallsignSection", "setLivery", p.livery === 1 ? 0 : 1)} />} />}
-            {(p.slots > 0 || p.nefMax > 0) && <PanelSectionRow left={t("RTW in Wiener Farben", "Vienna ambulance colours")}
-                right={<Switch on={p.livery === 2} label={t("RTW in Wiener Farben", "Vienna ambulance colours")}
-                    onClick={() => trigger("StationCallsignSection", "setLivery", p.livery === 2 ? 0 : 2)} />} />}
+            {(p.slots > 0 || p.nefMax > 0) && <SchemePicker value={p.livery} fire={p.fire && p.slots > 0} />}
             {p.nawOk && <PanelSectionRow left="NAW (Notarzt-RTW)"
                 right={<Switch on={p.naw === 1} label="NAW (Notarzt-RTW)"
                     onClick={() => trigger("StationCallsignSection", "setNaw", p.naw === 1 ? 0 : 1)} />} />}
@@ -93,24 +83,68 @@ export const StationSection = (p: {
     );
 };
 
-// Model of one vehicle class: step through the unlocked prefabs with the arrows, first entry = vanilla's random pick.
-const ModelPicker = ({ label, value, options, none, onPick }: { label: string; value: string; options: string[]; none: string; onPick: (v: string) => void }) => {
-    const all = ["", ...options];
-    const at = Math.max(0, all.indexOf(value));
-    const step = (d: number) => onPick(all[(at + d + all.length) % all.length]);
-    const arrow = (txt: string, d: number): React.ReactNode => <div role="button" aria-label={txt} onClick={() => step(d)}
-        style={{ width: "36rem", height: "36rem", borderRadius: "18rem", display: "flex", alignItems: "center", justifyContent: "center",
-            border: `1rem solid ${M3.outline}`, color: M3.primary, fontSize: "18rem", fontWeight: 700 }}>{txt}</div>;
+// Vehicle colour scheme dropdown. Value = index; swatches and order as StationFleetSystem.Schemes (C#). The list opens
+// inline: the info panel clips popups, and Gameface has no native <select>.
+const SchemePicker = ({ value, fire }: { value: number; fire: boolean }) => {
+    const lang = useLang(), t = (de: string, en: string, fr?: string, es?: string) => tr(lang, de, en, fr, es);
+    const [open, setOpen] = useState(false);
+    const SCHEMES: [string, string[]][] = [
+        [t("Standard", "Standard", "Standard", "Estándar"), []],
+        [t("Feuerwehr-Rot", "Fire brigade red"), ["#c7120f", "#f2f2f2", "#f2bf1a"]],
+        [t("Wiener Farben", "Vienna ambulance colours", "Couleurs des ambulances de Vienne", "Colores de ambulancia de Viena"), ["#f2f2f2", "#e61a14", "#1a33a6"]],
+        [t("Weiß-Orange", "White-Orange"), ["#f2f2f2", "#ff5a14", "#1c2f6b"]],
+        [t("Weiß-Rot", "White-Red"), ["#f2f2f2", "#c8102e", "#6e7276"]],
+        [t("Weiß-Neongelb", "White-Lime"), ["#f2f2f2", "#c8e600", "#a3141e"]],
+        [t("Gelb-Rot", "Yellow-Red"), ["#f5e600", "#e32119", "#007a3d"]],
+        [t("Gelb-Grün", "Yellow-Green"), ["#d2eb1e", "#00703c", "#f2f2f2"]],
+        [t("Weiß-Grün", "White-Green"), ["#f2f2f2", "#0b5130", "#0b5130"]],
+    ];
+    const label = t("Fahrzeugfarben", "Vehicle colours");
+    const row = (i: number) => <>
+        <span style={{ flex: 1, textAlign: "left" }}>{SCHEMES[i][0]}</span>
+        {SCHEMES[i][1].map((c, n) => <span key={n} style={{ width: "16rem", height: "16rem", marginLeft: "4rem", borderRadius: "8rem", backgroundColor: c, border: `1rem solid ${M3.outline}` }} />)}
+    </>;
+    const style: React.CSSProperties = { display: "flex", alignItems: "center", width: "100%", height: "36rem", padding: "0 12rem", fontSize: "14rem", fontWeight: 600, color: M3.ink };
     return (
-        <div style={{ padding: "8rem 0 12rem" }}>
-            <div style={{ fontSize: "14rem", opacity: 0.8, marginBottom: "6rem" }}>{label}</div>
-            <div style={{ display: "flex", alignItems: "center" }}>
-                {arrow("<", -1)}
-                <div style={{ flexGrow: 1, flexBasis: 0, textAlign: "center", margin: "0 8rem", fontSize: "16rem", fontWeight: 700, color: value ? M3.ink : M3.ink2 }}>{value || none}</div>
-                {arrow(">", 1)}
-            </div>
+        <div style={{ padding: "4rem 0 8rem" }}>
+            <div style={{ fontSize: "14rem", color: M3.ink2, marginBottom: "4rem" }}>{label}</div>
+            <button aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}
+                style={{ ...style, borderRadius: "4rem", border: `1rem solid ${open ? M3.primary : M3.outline}`, backgroundColor: "transparent" }}>
+                {row(SCHEMES[value] ? value : 0)}
+                <span style={{ marginLeft: "12rem" }}>{open ? "▲" : "▼"}</span>
+            </button>
+            {open && <div role="listbox" aria-label={label}>
+                {SCHEMES.map((_, i) => (i !== 1 || fire) && <button key={i} role="option" aria-selected={i === value}
+                    onClick={() => { trigger("StationCallsignSection", "setLivery", i); setOpen(false); }}
+                    style={{ ...style, border: "none", backgroundColor: i === value ? M3.track : "transparent" }}>{row(i)}</button>)}
+            </div>}
         </div>
     );
+};
+
+// Emergency service area of the station (C#: EmsAreas), picked per service: a fire station can run its ambulances for another
+// area than its engines. "Automatic" = the area the station stands in. Hidden while no area is drawn.
+type AreaData = { areas: { index: number; version: number; name: string; here: boolean }[]; services: { id: number; index: number; version: number }[] };
+const AreaPicker = ({ data }: { data: string }) => {
+    const lang = useLang(), t = (de: string, en: string) => tr(lang, de, en);
+    if (!data) return null;
+    const { areas, services } = JSON.parse(data) as AreaData;
+    const labels = [t("Einsatzgebiet Rettungswagen", "Service area: ambulances"), t("Einsatzgebiet Löschfahrzeuge", "Service area: fire engines"), t("Einsatzgebiet Polizei", "Service area: police")];
+    const here = areas.find(a => a.here);
+    const auto = `${t("Automatisch", "Automatic")} (${here ? here.name : t("kein Gebiet", "no area")})`;
+    return <>{services.map(s => (
+        <div key={s.id} style={{ padding: "4rem 0 8rem" }}>
+            <div style={{ fontSize: "14rem", color: M3.ink2, marginBottom: "2rem" }}>{labels[s.id]}</div>
+            <div role="radiogroup" aria-label={labels[s.id]} style={{ display: "flex", flexWrap: "wrap" }}>
+                {[{ index: 0, version: 0, name: auto }, ...areas].map(a => {
+                    const on = a.index === s.index && a.version === s.version;
+                    return <button key={`${a.index}:${a.version}`} role="radio" aria-checked={on}
+                        onClick={() => trigger("StationCallsignSection", "setArea", s.id, a.index, a.version)}
+                        style={{ height: "32rem", padding: "0 12rem", margin: "4rem 8rem 0 0", borderRadius: "8rem", fontSize: "14rem", fontWeight: 600,
+                            border: `1rem solid ${on ? M3.primary : M3.outline}`, backgroundColor: on ? M3.primary : "transparent", color: on ? M3.onPrimary : M3.ink }}>{a.name}</button>;
+                })}
+            </div>
+        </div>))}</>;
 };
 
 // Material 3 expressive slider: two rounded tracks split by a thin bar handle with a gap on each side.

@@ -121,12 +121,7 @@ namespace RealisticEMS
             var lane = em.GetComponentData<CarCurrentLane>(car);
             em.SetComponentData(car, onLane);
             if (!em.HasComponent<Updated>(car)) em.AddComponent<Updated>(car);
-            if (em.HasBuffer<LaneObject>(lane.m_Lane))
-            {
-                var buffer = em.GetBuffer<LaneObject>(lane.m_Lane);
-                NetUtils.RemoveLaneObject(buffer, car);
-                NetUtils.AddLaneObject(buffer, car, lane.m_CurvePosition.xy);
-            }
+            VehicleOps.Relist(em, lane.m_Lane, car, lane.m_CurvePosition.xy);
         }
 
         /// <summary>Every frame: forget deleted cars, keep the others off their lane list (a vanilla system may put them back).</summary>
@@ -145,8 +140,8 @@ namespace RealisticEMS
         private static void KeepOffLanes(EntityManager em, Entity car)
         {
             var lane = em.GetComponentData<CarCurrentLane>(car);
-            if (em.HasBuffer<LaneObject>(lane.m_Lane)) NetUtils.RemoveLaneObject(em.GetBuffer<LaneObject>(lane.m_Lane), car);
-            if (em.HasBuffer<LaneObject>(lane.m_ChangeLane)) NetUtils.RemoveLaneObject(em.GetBuffer<LaneObject>(lane.m_ChangeLane), car);
+            VehicleOps.Unlist(em, lane.m_Lane, car);
+            VehicleOps.Unlist(em, lane.m_ChangeLane, car);
         }
     }
 }

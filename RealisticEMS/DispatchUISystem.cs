@@ -39,7 +39,9 @@ namespace RealisticEMS
     public partial class DispatchUISystem : UISystemBase
     {
         private const string Group = "realisticEMS";
-        private ValueBinding<bool> m_SpotEditor, m_Debug, m_Open, m_Intro, m_News, m_NewsBug, m_TourDone;
+        private ValueBinding<bool> m_CorridorOverlay;
+        private ValueBinding<string> m_CorridorStats;
+        private ValueBinding<bool> m_SpotEditor,m_Debug, m_Open, m_Intro, m_News, m_NewsBug, m_TourDone;
         private ValueBinding<string> m_UiStore;
         private RawValueBinding m_State, m_RoadsBinding, m_Settings, m_BuildingsBinding, m_GroundBinding, m_Naming;
         private EntityQuery m_Ambulances, m_Hospitals, m_Roads, m_Police, m_Fire, m_Healthy, m_Buildings, m_Trees, m_Parks;
@@ -99,7 +101,13 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<string>(Group, "debugFire", DebugFire));
             AddBinding(new TriggerBinding(Group, "debugSign", DebugSign));
             AddBinding(m_SpotEditor = new ValueBinding<bool>(Group, "spotEditor", false));
-            AddBinding(new TriggerBinding(Group, "toggleSpotEditor", () => { SidewalkParkingSystem.Editor = DebugUnlocked && !SidewalkParkingSystem.Editor; m_SpotEditor.Update(SidewalkParkingSystem.Editor); }));
+            AddUpdateBinding(new GetterValueBinding<bool>(Group, "corridorV2", () => EmergencyLaneSystem.UseV2));
+            AddUpdateBinding(new GetterValueBinding<string>(Group, "lineClosure", () => World.GetOrCreateSystemManaged<BusClosureOverlaySystem>().Diagram())); // line-closure.tsx
+            AddBinding(m_CorridorOverlay = new ValueBinding<bool>(Group, "corridorOverlay", false));
+            AddBinding(m_CorridorStats = new ValueBinding<string>(Group, "corridorStats", ""));
+            AddBinding(new TriggerBinding(Group, "toggleCorridorV2", () => { EmergencyLaneSystem.UseV2 = DebugUnlocked && !EmergencyLaneSystem.UseV2; }));
+            AddBinding(new TriggerBinding(Group, "toggleCorridorOverlay", () => { EmergencyLaneSystem.DebugOverlay = DebugUnlocked && !EmergencyLaneSystem.DebugOverlay; m_CorridorOverlay.Update(EmergencyLaneSystem.DebugOverlay); }));
+            AddBinding(new TriggerBinding(Group, "toggleSpotEditor",() => { SidewalkParkingSystem.Editor = DebugUnlocked && !SidewalkParkingSystem.Editor; m_SpotEditor.Update(SidewalkParkingSystem.Editor); }));
             AddBinding(new TriggerBinding<string>(Group, "debugAccident", DebugAccident));
             AddBinding(new TriggerBinding<string>(Group, "debugCrime", DebugCrime));
             AddBinding(new TriggerBinding<int, int>(Group, "jumpTo", JumpTo));
@@ -238,9 +246,6 @@ namespace RealisticEMS
             PushApp();
         }
 
-        /// <summary>Opens the dispatch window (FirePlanSystem shows its result there).</summary>
-        public void Open() { m_Debug.Update(DebugUnlocked); m_Open.Update(true); m_State.Update(); m_RoadCount = -1; }
-
         private static bool NewsDue => Mod.Setting.LastSeenVersion != Mod.Version;
 
         /// <summary>
@@ -271,8 +276,7 @@ namespace RealisticEMS
                     c.m_Health = 5;
                     EntityManager.SetComponentData(target, c);
                 }
-                var e = EntityManager.CreateEntity(ComponentType.ReadWrite<Game.Common.Event>(), ComponentType.ReadWrite<Game.Events.AddHealthProblem>());
-                EntityManager.SetComponentData(e, new Game.Events.AddHealthProblem { m_Event = Entity.Null, m_Target = target, m_Flags = flags });
+                VehicleOps.RaiseHealthProblem(EntityManager, target, flags);
             }
             Log.Info($"debug: raised calls count={count} kind={kind} candidates={citizens.Length}");
         }
@@ -326,11 +330,6 @@ namespace RealisticEMS
         private void DebugAccident(string kind)
         {
             if (!DebugUnlocked) return;
-            if (kind == "clear") { HighwayCrashSystem.ClearAll = true; return; }
-            // "highway:Pileup" / "selected:Truck": crash class for the next highway crash ("Random" = by weight).
-            var parts = kind.Split(':');
-            kind = parts[0];
-            HighwayCrashSystem.NextKind = parts.Length > 1 && System.Enum.TryParse<HighwayCrashSystem.Kind>(parts[1], out var k) ? k : (HighwayCrashSystem.Kind?)null;
             var em = EntityManager;
             Entity edge = Entity.Null;
             if (kind == "selected")
@@ -405,11 +404,7 @@ namespace RealisticEMS
                 foreach (var p in prefabs)
                     if (em.GetComponentData<CrimeData>(p).m_RandomTargetType == EventTargetType.Citizen) { prefab = p; break; }
             if (prefab == Entity.Null) { Log.Warn("crime: no crime event prefab"); return Entity.Null; }
-            using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
-            em.CreateEntity(em.GetComponentData<EventData>(prefab).m_Archetype, created);
-            var ev = created[0];
-            em.SetComponentData(ev, new PrefabRef(prefab));
-            em.GetBuffer<Game.Events.TargetElement>(ev).Add(new Game.Events.TargetElement(target));
+            var ev = VehicleOps.RaiseEvent(em, prefab, target);
             if (instant) m_Instant.Add((target, ev, 0));
             return ev;
         }
@@ -448,12 +443,7 @@ namespace RealisticEMS
                 foreach (var p in prefabs)
                     if (em.GetComponentData<TrafficAccidentData>(p).m_RandomSiteType == Game.Prefabs.EventTargetType.Road) { prefab = p; break; }
             if (prefab == Entity.Null) return Entity.Null;
-            using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
-            em.CreateEntity(em.GetComponentData<EventData>(prefab).m_Archetype, created);
-            var ev = created[0];
-            em.SetComponentData(ev, new PrefabRef(prefab));
-            em.GetBuffer<Game.Events.TargetElement>(ev).Add(new Game.Events.TargetElement(edge));
-            return ev;
+            return VehicleOps.RaiseEvent(em, prefab, edge);
         }
 
         /// <summary>A car drives on one of the segment's lanes (vanilla needs one to crash).</summary>
@@ -492,9 +482,7 @@ namespace RealisticEMS
             var want = (c.m_Flags & ~SignalMask) | (m_SignStep == 0 ? 0 : CarFlags.Working)
                 | ((m_SignStep & 1) != 0 ? CarFlags.SignalAnimation1 : 0) | ((m_SignStep & 2) != 0 ? CarFlags.SignalAnimation2 : 0);
             if (want == c.m_Flags) return;
-            c.m_Flags = want;
-            EntityManager.SetComponentData(m_SignCar, c);
-            if (!EntityManager.HasComponent<EffectsUpdated>(m_SignCar)) EntityManager.AddComponent<EffectsUpdated>(m_SignCar);
+            VehicleOps.SetFlags(EntityManager, m_SignCar, want);
             if (m_SignStep == 0) m_SignCar = Entity.Null;
         }
 
@@ -555,6 +543,7 @@ namespace RealisticEMS
             if (now - m_LastTrack >= TrackFrames) { m_LastTrack = now; Track(now); PolTrack(now); FireTrack(now); }
             if (now - m_LastSample >= SampleFrames) { m_LastSample = now; Sample(); PolSample(); FireSample(); Persist(); }
             m_Debug.Update(DebugUnlocked); // live: unlocks without reopening the window
+            if (EmergencyLaneSystem.DebugOverlay) m_CorridorStats.Update(EmergencyLaneSystem.StatsText); // same string: no UI push
             if (!m_Open.value || UnityEngine.Time.unscaledTime < m_NextPush) return;
             m_NextPush = UnityEngine.Time.unscaledTime + PushSeconds; // wall clock, not frames: a fast PC would otherwise re-render the whole panel more often
             m_CityStats.Update();
@@ -695,6 +684,7 @@ namespace RealisticEMS
             var depots = new List<Entity>();
             foreach (var h in hosp)
             {
+                if (HospitalSelectionSystem.IsOutside(em, h)) continue; // map-edge hospitals are not the city's: not listed
                 int beds = StationFleetSystem.BedSlots(em, h); // incl. upgrades (extra wings): the base prefab alone showed small clinics at 2000%
                 if (!em.HasBuffer<Patient>(h)) { if (em.HasBuffer<OwnedVehicle>(h)) depots.Add(h); continue; }
                 hospitals.Add((h, em.GetBuffer<Patient>(h, true).Length, beds, HospitalSelectionSystem.CanAcceptPatients(em.GetComponentData<Hospital>(h))));
@@ -769,7 +759,7 @@ namespace RealisticEMS
                 Prop(w, "level", hasCode ? code.Level.ToString()[0].ToString() : "");
                 Prop(w, "reason", hasCode ? code.Reason : "");
                 Prop(w, "units", hasCode ? code.UnitsText() : "");
-                Prop(w, "destination", r.status == "Transport" ? Name(em.GetComponentData<Target>(r.e).m_Target) : "");
+                Prop(w, "destination", r.status == "Transport" ? WardSystem.Destination(em, r.e, Name(em.GetComponentData<Target>(r.e).m_Target), hasCode ? code : null) : ""); // "hospital · ward"
                 bool nef = r.nef;
                 // Call id = patient entity index; a NEF is linked through NefDispatchSystem. 0 = no call.
                 var patient = r.a.m_TargetPatient;
@@ -788,7 +778,7 @@ namespace RealisticEMS
                 w.TypeBegin("ems.Hospital");
                 Prop(w, "name", Name(h.e)); Prop(w, "used", h.used); Prop(w, "beds", h.beds); Prop(w, "accepts", h.accepts);
                 Prop(w, "ambulances", perOwner.TryGetValue(h.e, out var owned) ? owned : 0); Pos(w, h.e);
-                Prop(w, "id", h.e.Index); Prop(w, "ver", h.e.Version);
+                Prop(w, "id", h.e.Index); Prop(w, "ver", h.e.Version); Prop(w, "cap", WardSystem.BedLimit(EntityManager, h.e)); Prop(w, "full", StationFleetSystem.VanillaBeds(EntityManager, h.e)); // bed slider = limit of the ward plan
                 w.TypeEnd();
             }
             w.ArrayEnd();
@@ -840,7 +830,7 @@ namespace RealisticEMS
         // ---- Statistics: a rolling one-day history plus counters since the city was loaded (StatLog, PoliceBoard.cs) ----
 
         private const uint TrackFrames = 64, SampleFrames = 1024; // 256 samples x 1024 frames = one game day
-        private const int Hilfsfrist = 15; // game minutes; same target as HILFSFRIST in ems-panel.tsx
+        private const int Hilfsfrist = 15; // response minutes; same target as HILFSFRIST in ems-panel.tsx
         private readonly Dictionary<Entity, (Entity patient, uint since, bool counted)> m_Dispatch = new Dictionary<Entity, (Entity, uint, bool)>(); // RTW -> current call
 
         // Call number R<yy><counter>: in-game year, counter 0001..1000, restarts every in-game year. Assigned once per patient while the call is active.
@@ -905,11 +895,12 @@ namespace RealisticEMS
                 if (!d.counted && m_Units.TryGetCode(e, out var code) && code != null)
                 {
                     m_Ems.Coded((int)AmpdsLevel.Echo - (int)code.Level, code.Reason);
+                    WardSystem.AddCall((int)AmpdsLevel.Echo - (int)code.Level); // research points for the skill tree
                     d.counted = true;
                 }
                 if (d.since != 0 && OnSceneCareSystem.OnScene(em, e))
                 {
-                    m_Ems.Arrived((int)math.round((now - d.since) / OnSceneCareSystem.FramesPerGameMinute), Hilfsfrist);
+                    m_Ems.Arrived((int)math.round((now - d.since) / OnSceneCareSystem.FramesPerResponseMinute), Hilfsfrist);
                     d.since = 0;
                 }
                 m_Dispatch[e] = d;

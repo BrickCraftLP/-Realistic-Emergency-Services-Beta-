@@ -19,7 +19,7 @@ namespace RealisticEMS
 {
     /// <summary>
     /// Extra section in the selected-vehicle panel: Einsatzcode, a detail text and every unit on the same call.
-    /// Shown for ambulances, NEF and ResponderDispatchSystem police/fire cars. Rendered by UI/src/mods/call-section.tsx.
+    /// Shown for ambulances, NEF and ResponderDispatchSystem police/fire cars. Rendered by UI/src/mods/detail-sections.tsx.
     /// Fires (FireAlarmSystem): the same overview on the burning building and on every unit sent there.
     /// </summary>
     public partial class CallInfoSection : InfoSectionBase
@@ -30,12 +30,13 @@ namespace RealisticEMS
         private ResponderDispatchSystem m_Responders;
         private OnSceneCareSystem m_Care;
         private Game.Simulation.SimulationSystem m_Sim;
-        private string m_Phase, m_Times;
-        private float m_Progress;
+        private string m_Phase;
+        private readonly List<(string label, string value, float progress)> m_Bars = new List<(string, string, float)>();
         private EntityQuery m_Ambulances, m_Responders2;
         private AmpdsCode m_Code;
         private string m_Info;
-        private readonly List<(Entity e, string callsign, string status)> m_List = new List<(Entity, string, string)>();
+        private readonly List<(Entity e, string callsign, string status, float progress, string eta)> m_List = new List<(Entity, string, string, float, string)>();
+        private readonly List<(string label, string value)> m_Stats = new List<(string, string)>();
 
         public static void Install(World world, List<ISectionSource> sections) =>
             sections.Insert(0, world.GetOrCreateSystemManaged<CallInfoSection>());
@@ -56,7 +57,7 @@ namespace RealisticEMS
             });
         }
 
-        protected override void Reset() { m_Code = null; m_FireCode = null; m_Info = ""; m_Phase = m_Times = ""; m_Progress = -1; m_List.Clear(); }
+        protected override void Reset() { m_Code = null; m_FireCode = null; m_Info = ""; m_Phase = ""; m_Bars.Clear(); m_List.Clear(); m_Stats.Clear(); }
 
         private Entity PatientOf(Entity e)
         {
@@ -156,11 +157,11 @@ namespace RealisticEMS
             if (s.Closed) lines.Add(Mod.T("Strasse gesperrt, Umleitung aktiv", "Street closed, detour active"));
             m_Info = string.Join("\n", lines.Where(l => l != ""));
             uint now = m_Sim.frameIndex;
-            if (s.OutAt == 0) { m_Phase = Mod.T("Brandbekämpfung", "Firefighting"); m_Progress = math.saturate((float)(now - s.Start) / s.MinFrames); }
-            else { m_Phase = Mod.T("Nachlöscharbeiten / Brandwache", "Overhaul / fire watch"); m_Progress = math.saturate((float)(now - s.Start) / s.MinFrames); }
-            m_Times = Mod.T("Seit Alarmierung: ", "Since dispatch: ") + Min(FireAlarmSystem.FireFrames(now - s.Start));
+            m_Phase = s.OutAt == 0 ? Mod.T("Brandbekämpfung", "Firefighting") : Mod.T("Nachlöscharbeiten / Brandwache", "Overhaul / fire watch");
+            m_Bars.Clear();
+            m_Bars.Add((Mod.T("Seit Alarmierung", "Since dispatch", "Depuis l'alerte", "Desde el aviso"), Min(FireAlarmSystem.FireFrames(now - s.Start)), math.saturate((float)(now - s.Start) / s.MinFrames)));
             m_List.Clear();
-            foreach (var u in units) m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u) + Eta(u)));
+            foreach (var u in units) AddUnit(u);
         }
 
         private static string LevelName(FireAlarmSystem.Level l) => l switch
@@ -180,18 +181,19 @@ namespace RealisticEMS
         {
             var em = EntityManager;
             m_FireCode = null;
+            m_Stats.Clear();
             var fire = FireOf(selectedEntity);
             if (fire != Entity.Null) { visible = true; UpdateFire(fire); return; }
             var patient = PatientOf(selectedEntity);
             visible = patient != Entity.Null;
-            if (!visible) return;
+            if (!visible) { IdleAmbulance(); return; }
 
             using var amb = m_Ambulances.ToEntityArray(Allocator.Temp);
             var units = amb.Where(v => em.GetComponentData<Ambulance>(v).m_TargetPatient == patient).ToList();
             m_Code = null;
             foreach (var v in units) if (m_Units.TryGetCode(v, out var c) && c != null) { m_Code = c; break; }
             visible = m_Code != null;
-            if (!visible) return;
+            if (!visible) { IdleAmbulance(); return; }
 
             if (NefDispatchSystem.NefByPatient.TryGetValue(patient, out var nef) && em.Exists(nef) && !units.Contains(nef)) units.Add(nef);
             // Rescue heli and its doctor shuttle from dispatch on, not only once landed.
@@ -213,61 +215,124 @@ namespace RealisticEMS
             {
                 $"{m_Code.Level}: {m_Code.Complaint}",
                 m_Code.Reason,
-                Mod.T("Alarmiert: ", "Dispatched: ") + m_Code.UnitsText(),
             };
+            if (m_Care.FoundOf(patient, out _) is AmpdsLevel found)
+                lines.Add(Mod.T("Befund vor Ort: ", "Found on scene: ", "Constaté sur place : ", "Hallazgo en el lugar: ") + found);
             if (ResponderDispatchSystem.LockedDoor.Contains(patient)) lines.Add(Mod.T("Tür verschlossen", "Door locked"));
             m_Info = string.Join("\n", lines.Where(l => !string.IsNullOrEmpty(l)));
 
             Timeline(patient, units);
 
             m_List.Clear();
-            foreach (var u in units) m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u) + Eta(u)));
+            foreach (var u in units) if (u != selectedEntity || !em.HasComponent<Ambulance>(u) || NefDispatchSystem.IsNef(em, u)) AddUnit(u); // the bars already are the selected ambulance
+            AddFirstresponder(patient);
         }
 
-        /// <summary>" · ~X min" for a driving unit: remaining route length at each lane's speed limit.</summary>
-        // ponytail: free-flow time, ignores jams and red lights; use live lane speeds if it reads too optimistic.
-        private string Eta(Entity v)
+        /// <summary>Row for the Firstresponder App volunteer on a living cardiac arrest, until transport. Gone too if the
+        /// ambulance was there before them.</summary>
+        private void AddFirstresponder(Entity patient)
         {
             var em = EntityManager;
-            if (em.HasComponent<ParkedCar>(v) || ResponderDispatchSystem.HeldAt.ContainsKey(v)
-                || !em.TryGetComponent<CarCurrentLane>(v, out var cur) || !em.TryGetComponent<PathOwner>(v, out var po)) return "";
-            float secs = 0f;
-            void Add(Entity lane, float fromCurve)
+            var helper = m_Care.HelperOf(patient);
+            if (m_Code.Protocol != 9 || m_Code.Level < AmpdsLevel.Delta || !em.Exists(helper) || em.HasComponent<Deleted>(helper)
+                || !m_Care.TryGetTimes(patient, out var dispatch, out var arrive, out _, out _, out var transport) || transport != 0
+                || !em.TryGetComponent<Game.Citizens.HealthProblem>(patient, out var hp) || (hp.m_Flags & Game.Citizens.HealthProblemFlags.Dead) != 0) return;
+            float cprAt = FirstresponderSystem.ArrivalMinutes * OnSceneCareSystem.FramesPerResponseMinute;
+            if (arrive != 0 && arrive - dispatch < cprAt) return;
+            bool walking = m_Sim.frameIndex - dispatch < cprAt;
+            m_List.Add((helper, "Firstresponder", walking ? Mod.T("alarmiert", "alerted", "alerté", "alertado") : Mod.T("reanimiert", "doing CPR", "en réanimation", "haciendo RCP"),
+                walking ? math.saturate((m_Sim.frameIndex - dispatch) / cprAt) : 1f, ""));
+        }
+
+        private void AddUnit(Entity u)
+        {
+            var (progress, _, minutes) = Travel.Of(EntityManager, u);
+            m_List.Add((u, m_Units.CallsignOf(u), StatusOf(u), progress, minutes < 0 ? "" : $"~{minutes} min"));
+        }
+
+        /// <summary>The selected ambulance / doctor car without a call still shows its stats.</summary>
+        private void IdleAmbulance()
+        {
+            visible = EntityManager.HasComponent<Ambulance>(selectedEntity);
+            if (!visible) return;
+            m_Code = null; m_Info = ""; m_Phase = StatusOf(selectedEntity); m_Bars.Clear(); m_List.Clear();
+            VehicleStats(selectedEntity);
+        }
+
+        private void VehicleStats(Entity v)
+        {
+            var em = EntityManager;
+            if (!em.HasComponent<Game.Vehicles.Vehicle>(v) && !em.HasComponent<Car>(v) && !em.HasComponent<Ambulance>(v)) return;
+            m_Names ??= World.GetOrCreateSystemManaged<Game.UI.NameSystem>();
+            if (em.TryGetComponent<Owner>(v, out var owner) && em.Exists(owner.m_Owner))
+                m_Stats.Add((Mod.T("Wache", "Station", "Base", "Base"), m_Names.GetRenderedLabelName(owner.m_Owner)));
+            float speed = em.TryGetComponent<Moving>(v, out var mv) ? math.length(mv.m_Velocity) * 3.6f : 0f;
+            m_Stats.Add((Mod.T("Tempo", "Speed", "Vitesse", "Velocidad"), $"{speed:0} km/h"));
+            var (_, metres, minutes) = Travel.Of(em, v);
+            if (metres >= 0)
             {
-                if (!em.TryGetComponent<Curve>(lane, out var c)) return;
-                float limit = em.TryGetComponent<Game.Net.CarLane>(lane, out var cl) ? math.max(1f, cl.m_SpeedLimit) : 14f;
-                secs += c.m_Length * (1f - math.saturate(fromCurve)) / limit;
+                m_Stats.Add((Mod.T("Reststrecke", "Distance left", "Distance restante", "Distancia restante"), metres < 1000 ? $"{metres:0} m" : $"{metres / 1000f:0.0} km"));
+                m_Stats.Add((Mod.T("Ankunft in", "Arrives in", "Arrivée dans", "Llega en"), $"~{minutes} min"));
             }
-            Add(cur.m_Lane, cur.m_CurvePosition.x);
-            if (em.TryGetBuffer<CarNavigationLane>(v, true, out var nav)) foreach (var n in nav) Add(n.m_Lane, 0f);
-            if (em.TryGetBuffer<PathElement>(v, true, out var path)) for (int i = po.m_ElementIndex; i < path.Length; i++) Add(path[i].m_Target, 0f);
-            if (secs < 1f) return "";
-            float min = secs * 60f / OnSceneCareSystem.FramesPerGameMinute; // 60 frames per simulated second
-            return $" · ~{math.max(1f, math.round(min)):0} min";
+        }
+
+        private Game.UI.NameSystem m_Names;
+        /// <summary>"Transport to St. Mary · Trauma bay": hospital of the transporting unit and the ward that takes the patient.</summary>
+        private string TransportPhase(List<Entity> units)
+        {
+            var em = EntityManager;
+            foreach (var v in units)
+            {
+                if (!em.TryGetComponent(v, out Game.Vehicles.Ambulance a) || (a.m_State & Game.Vehicles.AmbulanceFlags.Transporting) == 0 || !em.HasComponent<Game.Common.Target>(v)) continue;
+                var h = em.GetComponentData<Game.Common.Target>(v).m_Target;
+                if (h == Entity.Null || !em.Exists(h)) continue;
+                m_Names ??= World.GetOrCreateSystemManaged<Game.UI.NameSystem>();
+                return Mod.T("Transport: ", "Transport: ", "Transport : ", "Traslado: ") + WardSystem.Destination(em, v, m_Names.GetRenderedLabelName(h), m_Units.TryGetCode(v, out var c) ? c : null);
+            }
+            return Mod.T("Transport ins Krankenhaus", "Transport to hospital");
         }
 
         private static string Min(uint frames) => $"{frames / OnSceneCareSystem.FramesPerGameMinute:0} min";
 
-        // Bar = treatment progress only (-1 hides it in the other phases).
+        // One bar per step: the way to the patient and the treatment, then only the way to the hospital.
         private void Timeline(Entity patient, List<Entity> units)
         {
+            var em = EntityManager;
             uint now = m_Sim.frameIndex;
-            uint care = (uint)(Mod.Setting.OnSceneMinutes * OnSceneCareSystem.FramesPerGameMinute);
-            if (!m_Care.TryGetTimes(patient, out var dispatch, out var arrive, out var nefArrive, out var start, out var transport))
+            uint care = m_Care.FoundOf(patient, out var frames) != null ? frames
+                : (uint)(Mod.Setting.OnSceneMinutes * OnSceneCareSystem.FramesPerGameMinute);
+            m_Bars.Clear();
+            if (!m_Care.TryGetTimes(patient, out var dispatch, out var arrive, out _, out var start, out var transport)) { m_Phase = Mod.T("Anfahrt", "En route"); return; }
+            if (transport != 0)
             {
-                m_Phase = Mod.T("Anfahrt", "En route"); m_Progress = -1; m_Times = ""; return;
+                m_Phase = TransportPhase(units);
+                var carrier = units.FirstOrDefault(v => em.TryGetComponent<Ambulance>(v, out var a) && (a.m_State & AmbulanceFlags.Transporting) != 0);
+                AddArrival(Mod.T("Ankunft im Krankenhaus", "Arrival at hospital", "Arrivée à l'hôpital", "Llegada al hospital"), carrier, now - transport);
+                return;
             }
-            var t = new List<string> { Mod.T("Seit Alarmierung: ", "Since dispatch: ") + Min(now - dispatch) };
-            if (arrive != 0) t.Add(Mod.T("RTW vor Ort nach ", "Ambulance on scene after ") + Min(arrive - dispatch));
-            if (nefArrive != 0) t.Add(Mod.T("NEF vor Ort nach ", "Doctor on scene after ") + Min(nefArrive - dispatch));
-            if (start != 0) t.Add(Mod.T("Versorgung seit ", "Treating for ") + Min((transport != 0 ? transport : now) - start) + (care > 0 ? $" / {Min(care)}" : ""));
-            if (transport != 0) t.Add(Mod.T("Transport seit ", "Transporting for ") + Min(now - transport));
-            m_Times = string.Join("\n", t);
+            m_Phase = start != 0 ? Mod.T("Versorgung", "Treatment") : arrive != 0 ? Mod.T("Vor Ort, wartet auf NEF", "On scene, waiting for doctor") : Mod.T("Anfahrt", "En route");
+            var arrival = Mod.T("Ankunft RTW", "Ambulance arrival", "Arrivée de l'ambulance", "Llegada de la ambulancia");
+            // Same comparison as the wellbeing effect (OnSceneCareSystem.Outcome).
+            float target = m_Care.TargetOf(patient);
+            bool missed = ((arrive != 0 ? arrive : now) - dispatch) / OnSceneCareSystem.FramesPerResponseMinute > target;
+            var verdict = missed ? Mod.T($"Ziel {target:0} min verfehlt", $"{target:0} min target missed", $"objectif {target:0} min dépassé", $"objetivo {target:0} min superado")
+                : arrive != 0 ? Mod.T($"Ziel {target:0} min erreicht", $"{target:0} min target met", $"objectif {target:0} min atteint", $"objetivo {target:0} min cumplido")
+                : Mod.T($"Ziel {target:0} min", $"target {target:0} min", $"objectif {target:0} min", $"objetivo {target:0} min");
+            if (arrive != 0) m_Bars.Add((arrival, Mod.T("nach ", "after ", "après ", "tras ") + $"{(arrive - dispatch) / OnSceneCareSystem.FramesPerResponseMinute:0} min · " + verdict, 1f));
+            else AddArrival(arrival, units.FirstOrDefault(v => em.HasComponent<Ambulance>(v) && !NefDispatchSystem.IsNef(em, v)), now - dispatch, verdict);
+            if (care > 0) // no on-scene time set: nothing to wait for
+                m_Bars.Add((Mod.T("Behandlung", "Treatment", "Soins", "Tratamiento"), start != 0 ? $"{math.min(now - start, care) / OnSceneCareSystem.FramesPerGameMinute:0} / {Min(care)}" : Min(care),
+                    start != 0 ? math.saturate((float)(now - start) / care) : 0f));
+        }
 
-            if (transport != 0) { m_Phase = Mod.T("Transport ins Krankenhaus", "Transport to hospital"); m_Progress = start != 0 ? 1 : -1; } // treatment over: bar stays full
-            else if (start != 0) { m_Phase = Mod.T("Versorgung", "Treatment"); m_Progress = care == 0 ? 1 : math.saturate((float)(now - start) / care); }
-            else if (arrive != 0) { m_Phase = Mod.T("Vor Ort, wartet auf NEF", "On scene, waiting for doctor"); m_Progress = -1; }
-            else { m_Phase = Mod.T("Anfahrt", "En route"); m_Progress = -1; }
+        /// <summary>Bar by time (elapsed of elapsed + remaining), so it is right even when the window opens halfway.</summary>
+        private void AddArrival(string label, Entity unit, uint elapsed, string note = null)
+        {
+            int minutes = unit == Entity.Null ? -1 : Travel.Of(EntityManager, unit).minutes;
+            float gone = elapsed / OnSceneCareSystem.FramesPerResponseMinute;
+            var value = minutes < 0 ? "" : $"~{minutes} min";
+            if (note != null) value = value == "" ? note : value + " · " + note;
+            m_Bars.Add((label, value, minutes < 0 ? 0f : gone / (gone + minutes)));
         }
 
         protected override void OnProcess() { }
@@ -278,8 +343,25 @@ namespace RealisticEMS
             w.PropertyName("level"); w.Write(m_FireCode != null ? m_FireLevel : m_Code != null ? m_Code.Level.ToString()[0].ToString() : "");
             w.PropertyName("info"); w.Write(m_Info ?? "");
             w.PropertyName("phase"); w.Write(m_Phase ?? "");
-            w.PropertyName("times"); w.Write(m_Times ?? "");
-            w.PropertyName("progress"); w.Write(m_Progress);
+            w.PropertyName("bars"); w.ArrayBegin(m_Bars.Count);
+            foreach (var b in m_Bars)
+            {
+                w.TypeBegin("ems.CallBar");
+                w.PropertyName("label"); w.Write(b.label);
+                w.PropertyName("value"); w.Write(b.value);
+                w.PropertyName("progress"); w.Write(b.progress);
+                w.TypeEnd();
+            }
+            w.ArrayEnd();
+            w.PropertyName("stats"); w.ArrayBegin(m_Stats.Count);
+            foreach (var st in m_Stats)
+            {
+                w.TypeBegin("ems.Stat");
+                w.PropertyName("label"); w.Write(st.label);
+                w.PropertyName("value"); w.Write(st.value);
+                w.TypeEnd();
+            }
+            w.ArrayEnd();
             w.PropertyName("units"); w.ArrayBegin(m_List.Count);
             foreach (var u in m_List)
             {
@@ -288,6 +370,8 @@ namespace RealisticEMS
                 w.PropertyName("callsign"); w.Write(u.callsign);
                 w.PropertyName("status"); w.Write(u.status);
                 w.PropertyName("self"); w.Write(u.e == selectedEntity);
+                w.PropertyName("progress"); w.Write(u.progress);
+                w.PropertyName("eta"); w.Write(u.eta);
                 w.TypeEnd();
             }
             w.ArrayEnd();

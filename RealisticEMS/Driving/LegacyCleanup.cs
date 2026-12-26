@@ -78,8 +78,8 @@ namespace RealisticEMS
                         if (d < bestDistance) { best = sl.m_SubLane; bestDistance = d; bestT = t; }
                     }
                 // Unlist from the lanes it leaves (also when it is deleted), else the entries go stale (see HighwayExit.KeepGapLane).
-                if (em.HasBuffer<LaneObject>(cl.m_Lane)) NetUtils.RemoveLaneObject(em.GetBuffer<LaneObject>(cl.m_Lane), car);
-                if (em.HasBuffer<LaneObject>(cl.m_ChangeLane)) NetUtils.RemoveLaneObject(em.GetBuffer<LaneObject>(cl.m_ChangeLane), car);
+                VehicleOps.Unlist(em, cl.m_Lane, car);
+                VehicleOps.Unlist(em, cl.m_ChangeLane, car);
                 if (best == Entity.Null) { em.AddComponent<Deleted>(car); return; }
                 cl.m_Lane = best;
                 cl.m_ChangeLane = Entity.Null;

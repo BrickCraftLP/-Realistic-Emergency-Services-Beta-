@@ -30,7 +30,7 @@ namespace RealisticEMS
     ///  - Drives with lights (AmbulanceFlags.Critical makes vanilla set CarFlags.Emergency), waits on scene while the
     ///    patient is there (it carries the patient's request as ServiceDispatch, so vanilla LoadPatients waits) and
     ///    leaves on its own once the patient has boarded the ambulance. OnSceneCareSystem holds the ambulance.
-    ///  - Escort: when the ambulance leaves for hospital, a roll decides whether the NEF follows to the same hospital.
+    ///  - Escort: when the ambulance leaves for hospital, the NEF follows to the same hospital if the patient is critical or gets a resus bed, else a roll decides.
     ///  - Never parks: on arrival home it is deleted (a parked NEF would be used by HospitalAISystem as an ambulance).
     /// </summary>
     public partial class NefDispatchSystem : GameSystemBase
@@ -42,7 +42,7 @@ namespace RealisticEMS
         private RoadReachSystem m_Reach;
         private Random m_Random = new Random(0x5EF1);
 
-        private class Mission { public Entity Patient, Location, Hospital; public bool Escorting; public int Frames; }
+        private class Mission { public Entity Patient, Location, Hospital; public bool Escorting; public int Frames; public Entity Escorted; public (int own, int lead) Shared; }
         private readonly Dictionary<Entity, Mission> m_Missions = new Dictionary<Entity, Mission>(); // nef -> mission
         private readonly Dictionary<Entity, (Entity location, int frames)> m_Pending = new Dictionary<Entity, (Entity, int)>(); // patient -> wait
         private readonly HashSet<Entity> m_Handled = new HashSet<Entity>(); // patients already decided (sent or rolled)
@@ -74,7 +74,7 @@ namespace RealisticEMS
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
-            m_Missions.Clear(); m_Pending.Clear(); m_Handled.Clear(); m_NoStart.Clear(); NefByPatient.Clear();
+            m_Missions.Clear(); m_Pending.Clear(); m_Handled.Clear(); m_NoStart.Clear(); NefByPatient.Clear(); Partner.Clear();
             m_Restore = true;
         }
 
@@ -102,7 +102,7 @@ namespace RealisticEMS
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
-            if (!Mod.Setting.EnableNef || Prefab == Entity.Null) { NefByPatient.Clear(); m_Pending.Clear(); RetireNefs(); return; }
+            if (!Mod.Setting.EnableNef || Prefab == Entity.Null) { NefByPatient.Clear(); Partner.Clear(); m_Pending.Clear(); RetireNefs(); return; }
             var em = EntityManager;
             using var vehicles = m_Ambulances.ToEntityArray(Allocator.Temp);
             if (m_Restore) { m_Restore = false; RestoreMissions(vehicles); }
@@ -129,7 +129,8 @@ namespace RealisticEMS
                 else if (OnSceneCareSystem.OnScene(em, v)) // not AtTarget: the on-scene hold clears it
                 {
                     m_Handled.Add(a.m_TargetPatient); // one roll per patient
-                    if (m_Random.NextFloat() < CallInChance(code.Level)
+                    bool resus = WardSystem.ResusAwaits(em, code, a.m_TargetPatient, em.GetComponentData<Transform>(v).m_Position, em.GetComponentData<Owner>(v).m_Owner);
+                    if ((resus || m_Random.NextFloat() < CallInChance(code.Level) * (WardSystem.HasSkill("tele") ? 0.9f : 1f)) // resus bed: always; telemedicine skill: -10% doctor call-ins
                         && !m_Heli.TryDispatchDoctor(a.m_TargetPatient, a.m_TargetLocation, code, $"{m_Units.CallsignOf(v)} requested doctor, heli faster"))
                         { Request(a.m_TargetPatient, a.m_TargetLocation, $"{m_Units.CallsignOf(v)} requested doctor car (code {code})"); m_Heli.TryDispatchStandby(a.m_TargetPatient, a.m_TargetLocation, code); }
                 }
@@ -139,6 +140,9 @@ namespace RealisticEMS
 
             foreach (var kv in m_Missions)
                 if (!kv.Value.Escorting && rtwByPatient.TryGetValue(kv.Value.Patient, out var rtw)) MaybeEscort(kv.Key, kv.Value, rtw);
+
+            Partner.Clear();
+            foreach (var kv in m_Missions) if (kv.Value.Escorted != Entity.Null) Follow(kv.Key, kv.Value);
 
             AssignPending();
             m_Handled.RemoveWhere(p => !rtwByPatient.ContainsKey(p) && !em.HasComponent<HealthProblem>(p)); // cured: the next emergency is a new case
@@ -251,23 +255,11 @@ namespace RealisticEMS
             return hospital == Entity.Null ? Entity.Null : Spawn(hospital, Entity.Null, location);
         }
 
-        /// <summary>Same steps as HealthcareVehicleSelectData.CreateVehicle + HospitalAISystem.SpawnVehicle.</summary>
         private Entity Spawn(Entity hospital, Entity patient, Entity location)
         {
             var em = EntityManager;
-            EntityArchetype archetype = em.GetComponentData<ObjectData>(Prefab).m_Archetype;
-            // CreateEntity(archetype) does not compile against the game's mscorlib (ReadOnlySpan overload); use the array overload.
-            using var created = new NativeArray<Entity>(1, Allocator.Temp);
-            em.CreateEntity(archetype, created);
-            var e = created[0];
-            em.SetComponentData(e, em.GetComponentData<Transform>(hospital));
-            em.SetComponentData(e, new PrefabRef(Prefab));
-            em.SetComponentData(e, new PseudoRandomSeed(ref m_Random));
-            em.AddComponentData(e, new TripSource(hospital));
-            em.AddComponentData(e, default(Unspawned));
-            em.AddComponentData(e, new Owner(hospital));
+            var e = VehicleOps.Spawn(em, Prefab, hospital, location, ref m_Random);
             em.SetComponentData(e, new Ambulance(patient, location, AmbulanceFlags.Dispatched | AmbulanceFlags.Critical));
-            em.SetComponentData(e, new Target(location));
             // The patient's own request: vanilla LoadPatients then waits on scene while the patient is there and has not
             // boarded another vehicle (without a dispatch it returns home on arrival). Residents only walk to the
             // vehicle that handles their request, so they never board the NEF.
@@ -322,7 +314,7 @@ namespace RealisticEMS
                 // would keep sending it home every tick. It is never a regular ambulance, so remove it.
                 if (mission == null) { SendHome(nef, ref a, "no mission (from save)"); a.m_State |= AmbulanceFlags.Disabled; em.SetComponentData(nef, a); return; } // deleted once parked
                 // Safety net for a stuck NEF; the normal end is vanilla's "patient gone".
-                int timeout = (int)((Mod.Setting.NefMaxWaitMinutes + Mod.Setting.OnSceneMinutes + 120) * OnSceneCareSystem.FramesPerGameMinute);
+                int timeout = (int)((Mod.Setting.NefMaxWaitMinutes + Mod.Setting.OnSceneMinutes * Ampds.MaxCareFactor + 120) * OnSceneCareSystem.FramesPerGameMinute);
                 if (mission == null || dead || mission.Frames > timeout) SendHome(nef, ref a, dead ? "patient died" : mission == null ? "mission over" : "timeout");
             }
             if (a.m_State != before) em.SetComponentData(nef, a);
@@ -343,7 +335,7 @@ namespace RealisticEMS
             return math.distance(em.GetComponentData<Transform>(nef).m_Position, em.GetComponentData<Transform>(m.Hospital).m_Position) < 200f;
         }
 
-        /// <summary>When the ambulance leaves for hospital: roll whether the doctor follows to the same hospital.</summary>
+        /// <summary>When the ambulance leaves for hospital: the doctor follows to the same hospital if the patient is critical or gets a resus bed, else a roll decides.</summary>
         private void MaybeEscort(Entity nef, Mission m, Entity rtw)
         {
             var em = EntityManager;
@@ -357,11 +349,13 @@ namespace RealisticEMS
             if (m_Heli.IsHandingOver(rtw)) { Log.Debug($"nef={nef.Index} free, patient flies with heli"); return; }
             bool critical = (a.m_State & AmbulanceFlags.Critical) != 0;
             var level = m_Units.TryGetCode(rtw, out var code) && code != null ? code.Level : AmpdsLevel.Alpha;
-            if (!critical && m_Random.NextFloat() >= EscortChance(level))
+            bool resus = WardSystem.ResusAt(em, hospital, code, a.m_TargetPatient);
+            if (!critical && !resus && m_Random.NextFloat() >= EscortChance(level))
             {
                 Log.Debug($"nef={nef.Index} doctor not needed, free once ambulance leaves"); // vanilla sends it home once the patient is gone
                 return;
             }
+            m.Escorted = rtw;
             var n = em.GetComponentData<Ambulance>(nef);
             // Transporting with no passengers: at the hospital UnloadPatients succeeds at once, then it returns home.
             n.m_State = (n.m_State & ~(AmbulanceFlags.Dispatched | AmbulanceFlags.AtTarget | AmbulanceFlags.Disabled | AmbulanceFlags.Returning)) | AmbulanceFlags.Transporting | (critical ? AmbulanceFlags.Critical : 0);
@@ -369,7 +363,79 @@ namespace RealisticEMS
             n.m_TargetPatient = Entity.Null;
             em.SetComponentData(nef, n);
             Retarget(nef, hospital);
-            Log.Debug($"nef={nef.Index} escorting unit={m_Units.CallsignOf(rtw)} to hospital={hospital.Index} lights={critical}");
+            Log.Debug($"nef={nef.Index} escorting unit={m_Units.CallsignOf(rtw)} to hospital={hospital.Index} lights={critical} resus={resus}");
+        }
+
+        /// <summary>Doctor car and the ambulance it escorts, both ways: the one behind drives in the other's corridor (EmergencyLaneSystem.Leader).</summary>
+        public static readonly Dictionary<Entity, Entity> Partner = new Dictionary<Entity, Entity>();
+
+        /// <summary>Same hospital and same route as the ambulance, as long as it has the patient on board.</summary>
+        private void Follow(Entity nef, Mission m)
+        {
+            var em = EntityManager;
+            var rtw = m.Escorted;
+            if (!em.Exists(nef) || !em.Exists(rtw) || em.HasComponent<Deleted>(nef) || em.HasComponent<Deleted>(rtw) || !em.HasComponent<PathOwner>(nef) || !em.HasComponent<PathOwner>(rtw)
+                || (em.GetComponentData<Ambulance>(nef).m_State & AmbulanceFlags.Transporting) == 0) { m.Escorted = Entity.Null; return; }
+            var state = em.GetComponentData<Ambulance>(rtw).m_State;
+            if ((state & AmbulanceFlags.Transporting) == 0) { m.Escorted = Entity.Null; return; } // delivered: the doctor car finishes its own way
+            Partner[nef] = rtw; Partner[rtw] = nef;
+            if ((state & AmbulanceFlags.FindHospital) != 0) return;
+            var hospital = em.GetComponentData<Target>(rtw).m_Target;
+            if (hospital != Entity.Null && hospital != em.GetComponentData<Target>(nef).m_Target) { Retarget(nef, hospital); return; } // sent to another one on the way
+            const PathFlags unsettled = PathFlags.Pending | PathFlags.Obsolete | PathFlags.Updated | PathFlags.Failed;
+            var po = em.GetComponentData<PathOwner>(nef);
+            if (((po.m_State | em.GetComponentData<PathOwner>(rtw).m_State) & unsettled) != 0 || !em.HasBuffer<PathElement>(nef) || !em.HasBuffer<PathElement>(rtw)) return;
+            // ponytail: a new path with exactly the old length is missed; the doctor car then drives its own way
+            var own = em.GetBuffer<PathElement>(nef); var lead = em.GetBuffer<PathElement>(rtw, true);
+            if (m.Shared == (own.Length, lead.Length)) return;
+            using var mine = own.ToNativeArray(Allocator.Temp); using var theirs = lead.ToNativeArray(Allocator.Temp);
+            m.Shared = (mine.Length, theirs.Length);
+            if (!CommonStretch(mine, po.m_ElementIndex, theirs, out int first, out int last, out int from, out int to)) return;
+            bool same = last - first == to - from;
+            for (int i = 1; i < to - from; i++)
+            {
+                var lane = theirs[from + i];
+                if (lane.m_Flags != 0 || !em.Exists(lane.m_Target) || em.HasComponent<Deleted>(lane.m_Target)) return;
+                same = same && mine[first + i].m_Target == lane.m_Target;
+            }
+            if (same) return;
+            own.Clear();
+            for (int i = 0; i <= first; i++) own.Add(mine[i]);
+            for (int i = from + 1; i < to; i++) own.Add(theirs[i]);
+            for (int i = last; i < mine.Length; i++) own.Add(mine[i]);
+            m.Shared = (own.Length, theirs.Length);
+            Log.Debug($"nef={nef.Index} takes the route of ambulance={rtw.Index} lanes={to - from - 1} instead of {last - first - 1}");
+        }
+
+        /// <summary>
+        /// First and last lane both paths use, in the same order and joined at the same points: what lies between them can be
+        /// swapped. The ends stay: each vehicle's own start and its own parking place at the hospital.
+        /// </summary>
+        private static bool CommonStretch(NativeArray<PathElement> own, int start, NativeArray<PathElement> lead, out int first, out int last, out int from, out int to)
+        {
+            first = last = from = to = -1;
+            var index = new Dictionary<Entity, int>(lead.Length);
+            for (int i = 0; i < lead.Length; i++) index[lead[i].m_Target] = i;
+            for (int i = math.max(0, start); i < own.Length && first < 0; i++)
+                if (index.TryGetValue(own[i].m_Target, out int k) && own[i].m_TargetDelta.y == lead[k].m_TargetDelta.y) { first = i; from = k; }
+            if (first < 0) return false;
+            for (int i = own.Length - 1; i > first && last < 0; i--)
+                if (index.TryGetValue(own[i].m_Target, out int k) && k > from && own[i].m_TargetDelta.x == lead[k].m_TargetDelta.x) { last = i; to = k; }
+            return last > 0;
+        }
+
+        public static void SelfCheck()
+        {
+            NativeArray<PathElement> Path(params int[] lanes)
+            {
+                var a = new NativeArray<PathElement>(lanes.Length, Allocator.Temp);
+                for (int i = 0; i < lanes.Length; i++) a[i] = new PathElement { m_Target = new Entity { Index = lanes[i], Version = 1 }, m_TargetDelta = new float2(0f, 1f) };
+                return a;
+            }
+            using var own = Path(1, 2, 3, 4, 5, 9); using var lead = Path(7, 2, 6, 8, 5, 10); using var other = Path(20, 21); using var back = Path(5, 2);
+            if (!CommonStretch(own, 0, lead, out int first, out int last, out int from, out int to) || first != 1 || last != 4 || from != 1 || to != 4
+                || CommonStretch(own, 2, lead, out _, out _, out _, out _) || CommonStretch(own, 0, other, out _, out _, out _, out _) || CommonStretch(own, 0, back, out _, out _, out _, out _))
+                Log.Error("doctor car SelfCheck: shared route");
         }
 
         private void SendHome(Entity nef, ref Ambulance a, string why)
@@ -383,15 +449,7 @@ namespace RealisticEMS
             Log.Debug($"nef={nef.Index} returning: {why}");
         }
 
-        private void Retarget(Entity e, Entity target)
-        {
-            var em = EntityManager;
-            var po = em.GetComponentData<PathOwner>(e);
-            var t = em.GetComponentData<Target>(e);
-            VehicleUtils.SetTarget(ref po, ref t, target);
-            em.SetComponentData(e, po);
-            em.SetComponentData(e, t);
-        }
+        private void Retarget(Entity e, Entity target) => VehicleOps.Retarget(EntityManager, e, target);
 
         // NEF colours (white body, red stripe channel). Per vehicle, so the shared police mesh is untouched.
         // ponytail: channel meaning depends on the police mesh; adjust here if the colours land on the wrong parts.
@@ -412,8 +470,8 @@ namespace RealisticEMS
             // Fire station with fire livery: same red as its ambulances (StationFleetSystem.Livery paints them too).
             var owner = em.HasComponent<Owner>(nef) ? em.GetComponentData<Owner>(nef).m_Owner : Entity.Null;
             byte livery = owner != Entity.Null && em.TryGetComponent(owner, out FireLivery fl) ? fl.m_On : (byte)0;
-            var colors = livery == 1 ? StationFleetSystem.FireColors : livery == 2 ? StationFleetSystem.ViennaColors
-                : NefPrefabSystem.OwnLivery ? NefPrefabSystem.AmbulanceColors : NefColors;
+            var colors = StationFleetSystem.Scheme(livery)
+                ?? (NefPrefabSystem.OwnLivery ? NefPrefabSystem.AmbulanceColors : NefColors);
             var custom = em.GetBuffer<CustomMeshColor>(nef);
             bool enabled = em.IsComponentEnabled<CustomMeshColor>(nef);
             if (enabled && custom.Length == 1 && custom[0].m_ColorSet.m_Channel0.Equals(colors.m_Channel0) && custom[0].m_ColorSet.m_Channel2.Equals(colors.m_Channel2)) return;

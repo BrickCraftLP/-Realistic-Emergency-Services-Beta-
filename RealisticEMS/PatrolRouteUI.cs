@@ -53,6 +53,21 @@ namespace RealisticEMS
         private float3 m_DragPos;
         private PatrolWaypoint m_DragOld;
         public static bool Dragging { get; private set; }
+        private static bool s_Held; // button down on a waypoint / line: no undo meanwhile
+        private List<PatrolWaypoint> m_Before;
+
+        /// <summary>Route shape while drawing; written to the route on save.</summary>
+        public static byte Shape;
+        private static byte m_StartShape;
+        private static readonly List<PatrolWaypoint> m_Start = new List<PatrolWaypoint>();
+        private static readonly List<List<PatrolWaypoint>> s_Undo = new List<List<PatrolWaypoint>>(), s_Redo = new List<List<PatrolWaypoint>>();
+        public static bool CanUndo => s_Undo.Count > 0;
+        public static bool CanRedo => s_Redo.Count > 0;
+        /// <summary>Under the cursor: waypoint index / driven leg index, -1 = none.</summary>
+        public static int HoverPoint { get; private set; } = -1;
+        public static int HoverLeg { get; private set; } = -1;
+        public static float HoverCurve { get; private set; }
+        private Game.Input.ProxyAction m_UndoKey, m_RedoKey;
 
         /// <summary>Upgrade-menu item of police stations that opens this tool, PatrolLinePrefabSystem.</summary>
         public static PatrolLinePrefab Prefab;
@@ -69,7 +84,9 @@ namespace RealisticEMS
         {
             var em = world.EntityManager;
             var wps = new List<PatrolWaypoint>();
-            PatrolRoutes.TryGet(em, station, id, out _, wps);
+            PatrolRoutes.TryGet(em, station, id, out var route, wps);
+            Shape = m_StartShape = route.m_Shape;
+            m_Start.Clear(); m_Start.AddRange(wps); s_Undo.Clear(); s_Redo.Clear();
             Station = station; RouteId = id; IsNew = isNew; StopMode = false; Message = ""; Selected = -1;
             Points.Clear(); Points.AddRange(wps);
             Version++;
@@ -96,12 +113,17 @@ namespace RealisticEMS
             var em = EntityManager;
             if (em.Exists(Station))
             {
-                if (save && Points.Count > 0) PatrolRoutes.SetWaypoints(em, Station, RouteId, Points);
+                if (save && Points.Count > 0)
+                {
+                    PatrolRoutes.SetWaypoints(em, Station, RouteId, Points);
+                    if (PatrolRoutes.TryGet(em, Station, RouteId, out var r, null)) { r.m_Shape = Shape; PatrolRoutes.Set(em, Station, r); }
+                    PatrolRouteSystem.Touch(Station, RouteId, Shape != m_StartShape || !Points.SequenceEqual(m_Start));
+                }
                 else if (IsNew) PatrolRoutes.Remove(em, Station, RouteId); // new route without a single waypoint: gone again
                 Log.Info($"patrol tool: route {RouteId} of station={Station.Index} {(save ? $"saved, {Points.Count} waypoints" : "cancelled")}");
             }
             EndDrag();
-            RouteId = -1; Points.Clear(); Hover = HoverLane = Entity.Null; Selected = -1; Version++;
+            RouteId = -1; Points.Clear(); s_Undo.Clear(); s_Redo.Clear(); Hover = HoverLane = Entity.Null; HoverPoint = HoverLeg = -1; Selected = -1; Version++;
         }
 
         public override void InitializeRaycast()
@@ -130,6 +152,7 @@ namespace RealisticEMS
         protected override void OnStopRunning()
         {
             Finish(true); // left by picking another tool: keep what was drawn
+            if (m_UndoKey != null) m_UndoKey.shouldBeEnabled = m_RedoKey.shouldBeEnabled = false;
             base.OnStopRunning();
         }
 
@@ -138,6 +161,10 @@ namespace RealisticEMS
         protected override JobHandle OnUpdate(JobHandle inputDeps)
         {
             applyAction.shouldBeEnabled = secondaryApplyAction.shouldBeEnabled = cancelAction.shouldBeEnabled = true;
+            if (m_UndoKey == null) { m_UndoKey = Mod.Setting.GetAction(Setting.UndoRouteAction); m_RedoKey = Mod.Setting.GetAction(Setting.RedoRouteAction); }
+            m_UndoKey.shouldBeEnabled = m_RedoKey.shouldBeEnabled = true;
+            if (m_UndoKey.WasPerformedThisFrame()) Step(false);
+            else if (m_RedoKey.WasPerformedThisFrame()) Step(true);
             var em = EntityManager;
             if (Station != Entity.Null && !em.Exists(Station))
             {
@@ -164,6 +191,8 @@ namespace RealisticEMS
                 else if (IsStation(e)) building = e;
             }
             if (Hover != old) Version++;
+            HoverCurve = curve;
+            if (m_Drag == Drag.None) HoverTarget(); else HoverPoint = HoverLeg = -1;
             if (m_Drag != Drag.None) UpdateDrag(curve);
             else if (applyAction.WasPressedThisFrame())
             {
@@ -177,7 +206,8 @@ namespace RealisticEMS
             }
             else if (secondaryApplyAction.WasPressedThisFrame())
             {
-                if (Points.Count > 0) { Points.RemoveAt(Points.Count - 1); if (Selected >= Points.Count) Selected = -1; Version++; }
+                int gone = HoverPoint >= 0 ? HoverPoint : Points.Count - 1; // the waypoint under the cursor, else the last
+                if (gone >= 0) { Edit(() => Points.RemoveAt(gone)); Selected = -1; HoverPoint = -1; }
                 else if (RouteId >= 0) Finish(false); // nothing drawn yet: the new route is dropped again
             }
             else if (cancelAction.WasPressedThisFrame()) End(World, true);
@@ -196,19 +226,68 @@ namespace RealisticEMS
                         "This station has no free route left (more vehicles = more routes).");
                     Version++; return;
                 }
-                RouteId = id; IsNew = true; m_Closing = false; Message = "";
+                RouteId = id; IsNew = true; m_Closing = false; Message = ""; Shape = m_StartShape = PatrolRoutes.Loop; m_Start.Clear();
             }
             // On a waypoint: select or drag it. On the line: drag inserts one. Else a new one at the end, which can be dragged on.
-            int at = Points.FindIndex(OnWaypoint), leg = -1;
-            if (at < 0 && HoverLane != Entity.Null)
-                leg = PatrolLeg.Of(EntityManager, Points).FindIndex(l => l.Curves.Any(c => Colossal.Mathematics.MathUtils.Distance(c, HoverPos, out _) < 2f));
+            int at = HoverPoint, leg = HoverLeg;
+            m_Before = new List<PatrolWaypoint>(Points);
             m_Drag = at >= 0 ? Drag.Waypoint : leg >= 0 ? Drag.Line : Drag.New;
             if (m_Drag == Drag.New) Points.Add(NewPoint(Hover, curve, HoverPos));
-            m_DragAt = at >= 0 ? at : leg >= 0 ? leg + 1 : Points.Count - 1;
+            m_DragAt = at >= 0 ? at : leg >= 0 ? InsertAt(leg) : Points.Count - 1;
             m_DragOld = m_Drag == Drag.Line ? NewPoint(Hover, curve, HoverPos) : Points[m_DragAt];
             m_DragMoved = false; m_DragLane = HoverLane; m_DragPos = HoverPos;
             if (m_Drag == Drag.New) Selected = -1;
             Version++;
+        }
+
+        /// <summary>Index in Points a waypoint dragged out of driven leg i gets (there and back: the way back runs in reverse).</summary>
+        private static int InsertAt(int leg) => Shape == PatrolRoutes.ThereAndBack && leg >= Points.Count - 1 ? 2 * Points.Count - 2 - leg : leg + 1;
+
+        /// <summary>What a click would hit: a waypoint, else the nearest route line within SnapDistance, else just the road.</summary>
+        private void HoverTarget()
+        {
+            HoverPoint = HoverLeg = -1;
+            if (RouteId < 0 || Hover == Entity.Null) return;
+            HoverPoint = Points.FindIndex(OnWaypoint);
+            if (HoverPoint >= 0 || HoverLane == Entity.Null) return;
+            var drive = new List<PatrolWaypoint>(Points);
+            PatrolRoutes.Expand(drive, Shape);
+            var legs = PatrolLeg.Of(EntityManager, drive, false, Shape == PatrolRoutes.OneWay);
+            float best = SnapDistance;
+            for (int i = 0; i < legs.Count; i++)
+                foreach (var c in legs[i].Curves)
+                {
+                    float d = Colossal.Mathematics.MathUtils.Distance(c, HoverPos, out _);
+                    if (d < best) { best = d; HoverLeg = i; }
+                }
+        }
+
+        // ---- undo / redo: whole waypoint lists, this drawing session only ----
+
+        /// <summary>After a change to Points: remembers the list from before, if it differs.</summary>
+        private static void Commit(List<PatrolWaypoint> before)
+        {
+            if (before != null && !before.SequenceEqual(Points)) { s_Undo.Add(before); s_Redo.Clear(); }
+            if (Selected >= Points.Count) Selected = -1;
+            Version++;
+        }
+
+        public static void Edit(System.Action change)
+        {
+            if (s_Held) return;
+            var before = new List<PatrolWaypoint>(Points);
+            change();
+            Commit(before);
+        }
+
+        public static void Step(bool redo)
+        {
+            var from = redo ? s_Redo : s_Undo;
+            var to = redo ? s_Undo : s_Redo;
+            if (s_Held || from.Count == 0) return;
+            to.Add(new List<PatrolWaypoint>(Points));
+            Points.Clear(); Points.AddRange(from[from.Count - 1]); from.RemoveAt(from.Count - 1);
+            Selected = -1; Version++;
         }
 
         private PatrolWaypoint NewPoint(Entity edge, float curve, float3 pos)
@@ -221,13 +300,14 @@ namespace RealisticEMS
         /// <summary>Button held since Click: the waypoint follows the cursor from lane to lane. Right click or Esc puts it back.</summary>
         private void UpdateDrag(float curve)
         {
+            s_Held = true;
             if (RouteId < 0 || m_DragAt > Points.Count || m_Drag != Drag.Line && m_DragAt >= Points.Count) { EndDrag(); return; }
             if (secondaryApplyAction.WasPressedThisFrame() || cancelAction.WasPressedThisFrame())
             {
                 if (m_Drag == Drag.Waypoint) Points[m_DragAt] = m_DragOld;
                 else if (m_Drag == Drag.New || m_DragMoved) Points.RemoveAt(m_DragAt);
                 Selected = -1; EndDrag(); Version++;
-                return;
+                return; // back as before: nothing to undo
             }
             if (HoverLane != Entity.Null)
             {
@@ -258,10 +338,10 @@ namespace RealisticEMS
                 int n = Points.Count, i = m_DragAt;
                 if (Near(Points[i], Points[(i + 1) % n]) || Near(Points[i], Points[(i + n - 1) % n])) Points.RemoveAt(i);
             }
-            EndDrag(); Version++;
+            EndDrag(); Commit(m_Before);
         }
 
-        private void EndDrag() { m_Drag = Drag.None; m_DragMoved = Dragging = false; }
+        private void EndDrag() { m_Drag = Drag.None; m_DragMoved = Dragging = s_Held = false; }
 
         private bool Near(PatrolWaypoint a, PatrolWaypoint b) =>
             a.m_Edge == b.m_Edge && PatrolRoutes.NearestLane(EntityManager, a.m_Edge, a.m_Pos, out var lane, out _) && OnWaypoint(b, a.m_Edge, lane, a.m_Pos);
@@ -280,6 +360,32 @@ namespace RealisticEMS
     }
 
     /// <summary>
+    /// Legs of a list that changes every frame (drag, cursor preview): a new search only starts when the last one is done,
+    /// so results keep arriving while the mouse moves. Points / Legs are the last complete result.
+    /// </summary>
+    public sealed class LiveLegs
+    {
+        private readonly List<PatrolWaypoint> m_Asked = new List<PatrolWaypoint>();
+        private bool m_AskedOpen;
+        public readonly List<PatrolWaypoint> Points = new List<PatrolWaypoint>();
+        public readonly List<PatrolLeg> Legs = new List<PatrolLeg>();
+        public bool Open { get; private set; }
+
+        public void Update(Unity.Entities.EntityManager em, List<PatrolWaypoint> latest, bool open, bool preview)
+        {
+            var legs = PatrolLeg.Of(em, m_Asked, preview, m_AskedOpen);
+            if (!legs.All(l => l.Ready)) return;
+            if (Open != m_AskedOpen || !Points.SequenceEqual(m_Asked)) PatrolRouteToolSystem.Version++; // panel: length, no way
+            Points.Clear(); Points.AddRange(m_Asked); Legs.Clear(); Legs.AddRange(legs); Open = m_AskedOpen;
+            if (open == m_AskedOpen && latest.SequenceEqual(m_Asked)) return;
+            m_Asked.Clear(); m_Asked.AddRange(latest); m_AskedOpen = open;
+            PatrolLeg.Of(em, m_Asked, preview, open); // starts the search now
+        }
+
+        public void Clear() { m_Asked.Clear(); Points.Clear(); Legs.Clear(); }
+    }
+
+    /// <summary>
     /// Draws routes on the roads: the route being drawn (tool), all routes of a selected police station, or the route of a
     /// selected route car. Lines follow the lanes a patrol car drives between waypoints (PatrolLeg); check stops are larger dots.
     /// </summary>
@@ -288,7 +394,10 @@ namespace RealisticEMS
         private OverlayRenderSystem m_Overlay;
         private SelectedInfoUISystem m_Selected;
         private ToolSystem m_Tools;
-        private readonly List<PatrolLeg> m_Shown = new List<PatrolLeg>(); // drawn per leg of the tool's route: the last found way while a new one is searched
+        /// <summary>The route being drawn; the tool panel reads length and gaps from it.</summary>
+        public static readonly LiveLegs RouteLegs = new LiveLegs();
+        private readonly LiveLegs m_Next = new LiveLegs(); // preview to the cursor
+        private (Entity, int) m_Key;
         private readonly List<PatrolWaypoint> m_Wps = new List<PatrolWaypoint>();
 
         protected override void OnCreate()
@@ -308,18 +417,7 @@ namespace RealisticEMS
             DrawHotspots();
             if (m_Tools.activeTool is PatrolRouteToolSystem && PatrolRouteToolSystem.RouteId >= 0)
             {
-                PatrolRoutes.TryGet(em, PatrolRouteToolSystem.Station, PatrolRouteToolSystem.RouteId, out var r, null);
-                var buffer = Begin();
-                // A leg being searched again (waypoint dragged) keeps its last way on screen instead of flickering.
-                var legs = PatrolLeg.Of(em, PatrolRouteToolSystem.Points, PatrolRouteToolSystem.Dragging);
-                if (m_Shown.Count != legs.Count) { m_Shown.Clear(); m_Shown.AddRange(legs); }
-                for (int i = 0; i < legs.Count; i++) if (legs[i].Ready) m_Shown[i] = legs[i];
-                DrawRoute(buffer, m_Shown, PatrolRouteToolSystem.Points, Color(r.m_Color, 1f));
-                int pick = PatrolRouteToolSystem.Selected;
-                if (pick >= 0 && pick < PatrolRouteToolSystem.Points.Count && PatrolRoutes.Position(em, PatrolRouteToolSystem.Points[pick], out var picked))
-                    buffer.DrawCircle(new UnityEngine.Color(1f, 0.85f, 0.1f, 1f), new UnityEngine.Color(0f, 0f, 0f, 0f), 2f, 0, new float2(0f, 1f), picked, 24f);
-                DrawHover(buffer);
-                m_Overlay.AddBufferWriter(default);
+                DrawTool();
                 return;
             }
             // Tool open from the toolbar, no route started yet: the routes the picked station already has, and the hovered road.
@@ -340,8 +438,65 @@ namespace RealisticEMS
             foreach (var route in routes)
             {
                 if (only >= 0 && route.m_Id != only || !PatrolRoutes.TryGet(em, station, route.m_Id, out _, m_Wps) || m_Wps.Count == 0) continue;
-                DrawRoute(buf, PatrolLeg.Of(em, m_Wps), m_Wps, Color(route.m_Color, route.m_Enabled != 0 ? 1f : 0.4f));
+                var drive = new List<PatrolWaypoint>(m_Wps);
+                PatrolRoutes.Expand(drive, route.m_Shape);
+                bool open = route.m_Shape == PatrolRoutes.OneWay;
+                DrawRoute(buf, PatrolLeg.Of(em, drive, false, open), drive, m_Wps, Color(route.m_Color, route.m_Enabled != 0 ? 1f : 0.4f), open);
             }
+            m_Overlay.AddBufferWriter(default);
+        }
+
+        /// <summary>The route being drawn: last found way, straight dashes where the search still runs, preview to the cursor.</summary>
+        private void DrawTool()
+        {
+            var em = EntityManager;
+            var points = PatrolRouteToolSystem.Points;
+            var key = (PatrolRouteToolSystem.Station, PatrolRouteToolSystem.RouteId);
+            if (key != m_Key) { m_Key = key; RouteLegs.Clear(); m_Next.Clear(); }
+            PatrolRoutes.TryGet(em, key.Item1, key.Item2, out var r, null);
+            var color = Color(r.m_Color, 1f);
+            byte shape = PatrolRouteToolSystem.Shape;
+            bool open = shape == PatrolRoutes.OneWay, dragging = PatrolRouteToolSystem.Dragging;
+            var drive = new List<PatrolWaypoint>(points);
+            PatrolRoutes.Expand(drive, shape);
+            RouteLegs.Update(em, drive, open, dragging);
+            var buffer = Begin();
+            DrawRoute(buffer, RouteLegs.Legs, RouteLegs.Points, points, color, RouteLegs.Open);
+
+            var found = new HashSet<(PatrolWaypoint, PatrolWaypoint)>();
+            for (int i = 0; i < RouteLegs.Legs.Count; i++) found.Add((RouteLegs.Points[i], RouteLegs.Points[(i + 1) % RouteLegs.Points.Count]));
+            for (int i = 0; drive.Count > 1 && i < (open ? drive.Count - 1 : drive.Count); i++)
+            {
+                var (from, to) = (drive[i], drive[(i + 1) % drive.Count]);
+                if (!found.Contains((from, to)) && PatrolRoutes.Position(em, from, out var a) && PatrolRoutes.Position(em, to, out var b) && math.distance(a, b) > 1f)
+                    buffer.DrawDashedLine(color, new Colossal.Mathematics.Line3.Segment(a, b), 1.5f, 6f, 4f);
+            }
+
+            int hoverLeg = PatrolRouteToolSystem.HoverLeg, hoverPoint = PatrolRouteToolSystem.HoverPoint, pick = PatrolRouteToolSystem.Selected;
+            var none = new UnityEngine.Color(0f, 0f, 0f, 0f);
+            if (hoverLeg >= 0 && hoverLeg < RouteLegs.Legs.Count)
+                foreach (var c in RouteLegs.Legs[hoverLeg].Curves)
+                    buffer.DrawCurve(UnityEngine.Color.white, new UnityEngine.Color(1f, 1f, 1f, 0.5f), 0.4f, 0, c, 4f, new float2(1f, 1f));
+            if (hoverPoint >= 0 && hoverPoint < points.Count && PatrolRoutes.Position(em, points[hoverPoint], out var over))
+                buffer.DrawCircle(UnityEngine.Color.white, none, 1.5f, 0, new float2(0f, 1f), over, 22f);
+            if (pick >= 0 && pick < points.Count && PatrolRoutes.Position(em, points[pick], out var picked))
+                buffer.DrawCircle(new UnityEngine.Color(1f, 0.85f, 0.1f, 1f), none, 2f, 0, new float2(0f, 1f), picked, 24f);
+
+            // Preview: where the route would go if a waypoint were added here.
+            if (!dragging && points.Count > 0 && PatrolRouteToolSystem.HoverLane != Entity.Null && hoverPoint < 0 && hoverLeg < 0)
+            {
+                var last = points[points.Count - 1];
+                var next = new List<PatrolWaypoint> { last, new PatrolWaypoint { m_Edge = PatrolRouteToolSystem.Hover, m_Curve = PatrolRouteToolSystem.HoverCurve, m_Pos = PatrolRouteToolSystem.HoverPos } };
+                if (shape == PatrolRoutes.Loop && points.Count > 1) next.Add(points[0]);
+                m_Next.Update(em, next, true, true);
+                if (m_Next.Points.Count > 0 && m_Next.Points[0].Equals(last))
+                {
+                    var faded = color; faded.a = 0.45f;
+                    foreach (var leg in m_Next.Legs)
+                        foreach (var c in leg.Curves) buffer.DrawCurve(faded, faded, 0f, 0, c, 3f, new float2(1f, 1f));
+                }
+            }
+            DrawHover(buffer);
             m_Overlay.AddBufferWriter(default);
         }
 
@@ -393,10 +548,11 @@ namespace RealisticEMS
             if (side) buffer.DrawCircle(line, new UnityEngine.Color(1f, 1f, 1f, 0.6f), 1f, 0, new float2(0f, 1f), PatrolRouteToolSystem.HoverPos, 7f);
         }
 
-        private void DrawRoute(OverlayRenderSystem.Buffer buffer, List<PatrolLeg> legs, List<PatrolWaypoint> points, UnityEngine.Color color)
+        /// <summary>legPoints: the driven list the legs belong to; dots: the stored waypoints.</summary>
+        private void DrawRoute(OverlayRenderSystem.Buffer buffer, List<PatrolLeg> legs, List<PatrolWaypoint> legPoints, List<PatrolWaypoint> dots, UnityEngine.Color color, bool open)
         {
             var em = EntityManager;
-            // Bus-line look: solid ribbon with a darker rim, a white chevron every ~40 m showing the driving direction.
+            // Narrow enough that both directions of a street stay apart; white arrows every ~30 m show the driving direction.
             var fill = color; fill.a = UnityEngine.Mathf.Min(color.a, 0.9f);
             var rim = new UnityEngine.Color(color.r * 0.55f, color.g * 0.55f, color.b * 0.55f, color.a);
             var white = new UnityEngine.Color(1f, 1f, 1f, color.a);
@@ -404,27 +560,31 @@ namespace RealisticEMS
             {
                 foreach (var c in legs[i].Curves)
                 {
-                    buffer.DrawCurve(rim, fill, 0.6f, 0, c, 6f, new float2(1f, 1f));
+                    buffer.DrawCurve(rim, fill, 0.4f, 0, c, 3f, new float2(1f, 1f));
                     float len = Colossal.Mathematics.MathUtils.Length(c);
-                    int n = UnityEngine.Mathf.Max(1, UnityEngine.Mathf.RoundToInt(len / 40f));
+                    int n = UnityEngine.Mathf.Max(1, UnityEngine.Mathf.RoundToInt(len / 30f));
                     for (int k = 0; k < n; k++)
                     {
                         float3 p = Colossal.Mathematics.MathUtils.Position(c, (k + 0.5f) / n);
                         float3 d = math.normalizesafe(Colossal.Mathematics.MathUtils.Tangent(c, (k + 0.5f) / n));
                         float3 side = new float3(-d.z, 0f, d.x);
-                        buffer.DrawLine(white, white, 0f, 0, new Colossal.Mathematics.Line3.Segment(p - d * 1.2f + side * 1.4f, p + d * 1.2f), 0.6f, new float2(1f, 1f));
-                        buffer.DrawLine(white, white, 0f, 0, new Colossal.Mathematics.Line3.Segment(p - d * 1.2f - side * 1.4f, p + d * 1.2f), 0.6f, new float2(1f, 1f));
+                        buffer.DrawLine(white, white, 0f, 0, new Colossal.Mathematics.Line3.Segment(p - d * 1.8f + side * 1.8f, p + d * 1.8f), 0.8f, new float2(1f, 1f));
+                        buffer.DrawLine(white, white, 0f, 0, new Colossal.Mathematics.Line3.Segment(p - d * 1.8f - side * 1.8f, p + d * 1.8f), 0.8f, new float2(1f, 1f));
                     }
                 }
                 // No way for a car: red dashes straight to the next waypoint.
-                if (legs[i].Failed && PatrolRoutes.Position(em, points[i], out var a) && PatrolRoutes.Position(em, points[(i + 1) % points.Count], out var b) && math.distance(a, b) > 1f)
+                if (legs[i].Failed && PatrolRoutes.Position(em, legPoints[i], out var a) && PatrolRoutes.Position(em, legPoints[(i + 1) % legPoints.Count], out var b) && math.distance(a, b) > 1f)
                     buffer.DrawDashedLine(new UnityEngine.Color(0.95f, 0.2f, 0.15f, 0.9f), new Colossal.Mathematics.Line3.Segment(a, b), 3f, 8f, 6f);
             }
-            foreach (var p in points)
+            var none = new UnityEngine.Color(0f, 0f, 0f, 0f);
+            for (int i = 0; i < dots.Count; i++)
             {
-                if (!PatrolRoutes.Position(em, p, out var pos)) continue;
-                if (p.m_Stop != 0) buffer.DrawCircle(UnityEngine.Color.white, color, 1.2f, 0, new float2(0f, 1f), pos, 16f);
-                else buffer.DrawCircle(rim, UnityEngine.Color.white, 1.2f, 0, new float2(0f, 1f), pos, 9f);
+                if (!PatrolRoutes.Position(em, dots[i], out var pos)) continue;
+                if (dots[i].m_Stop != 0) buffer.DrawCircle(UnityEngine.Color.white, color, 1.2f, 0, new float2(0f, 1f), pos, 14f);
+                else buffer.DrawCircle(rim, UnityEngine.Color.white, 1.2f, 0, new float2(0f, 1f), pos, 8f);
+                // Start: green ring. End of a route that is not a loop: red ring.
+                if (i == 0) buffer.DrawCircle(new UnityEngine.Color(0.2f, 0.85f, 0.35f, color.a), none, 2f, 0, new float2(0f, 1f), pos, 19f);
+                else if (open && i == dots.Count - 1) buffer.DrawCircle(new UnityEngine.Color(0.95f, 0.2f, 0.15f, color.a), none, 2f, 0, new float2(0f, 1f), pos, 19f);
             }
         }
 
@@ -446,11 +606,9 @@ namespace RealisticEMS
             AddBinding(m_State = new RawValueBinding(Group, "state", Write));
             AddBinding(new TriggerBinding(Group, "done", () => PatrolRouteToolSystem.End(World, true)));
             AddBinding(new TriggerBinding(Group, "cancel", () => PatrolRouteToolSystem.End(World, false)));
-            AddBinding(new TriggerBinding(Group, "undo", () =>
-            {
-                var p = PatrolRouteToolSystem.Points;
-                if (p.Count > 0) { p.RemoveAt(p.Count - 1); if (PatrolRouteToolSystem.Selected >= p.Count) PatrolRouteToolSystem.Selected = -1; PatrolRouteToolSystem.Version++; }
-            }));
+            AddBinding(new TriggerBinding(Group, "undo", () => PatrolRouteToolSystem.Step(false)));
+            AddBinding(new TriggerBinding(Group, "redo", () => PatrolRouteToolSystem.Step(true)));
+            AddBinding(new TriggerBinding<int>(Group, "shape", v => { PatrolRouteToolSystem.Shape = (byte)math.clamp(v, 0, 2); PatrolRouteToolSystem.Version++; }));
             AddBinding(new TriggerBinding<int>(Group, "stopMinutes", delta =>
             {
                 var p = PatrolRouteToolSystem.Points; int i = PatrolRouteToolSystem.Selected;
@@ -458,14 +616,14 @@ namespace RealisticEMS
                 var wp = p[i];
                 int cur = PatrolRoutes.TryGet(EntityManager, PatrolRouteToolSystem.Station, PatrolRouteToolSystem.RouteId, out var r, null) ? PatrolRoutes.StopMinutes(wp, r) : wp.m_Stop;
                 wp.m_Stop = (byte)math.clamp(cur + delta * PatrolRouteToolSystem.StopStep, 0, PatrolRouteToolSystem.MaxStop);
-                p[i] = wp; PatrolRouteToolSystem.Version++;
+                PatrolRouteToolSystem.Edit(() => p[i] = wp);
             }));
             AddBinding(new TriggerBinding(Group, "deselect", () => { PatrolRouteToolSystem.Selected = -1; PatrolRouteToolSystem.Version++; }));
             AddBinding(new TriggerBinding(Group, "removePoint", () =>
             {
                 var p = PatrolRouteToolSystem.Points; int i = PatrolRouteToolSystem.Selected;
                 if (i < 0 || i >= p.Count) return;
-                p.RemoveAt(i); PatrolRouteToolSystem.Selected = -1; PatrolRouteToolSystem.Version++;
+                PatrolRouteToolSystem.Edit(() => p.RemoveAt(i)); PatrolRouteToolSystem.Selected = -1;
             }));
             AddBinding(new TriggerBinding<int>(Group, "jump", i => HotspotSystem.Jump(World, i)));
             AddBinding(new TriggerBinding<bool>(Group, "hotspots", on => { HotspotSystem.Show = on; PatrolRouteToolSystem.Version++; }));
@@ -491,7 +649,8 @@ namespace RealisticEMS
             bool hasStation = active && station != Entity.Null && em.Exists(station);
             PatrolRoute r = default;
             if (editing) PatrolRoutes.TryGet(em, PatrolRouteToolSystem.Station, PatrolRouteToolSystem.RouteId, out r, null);
-            var path = editing ? PatrolLeg.Path(em, PatrolRouteToolSystem.Points, PatrolRouteToolSystem.Dragging) : (new List<Entity>(), 0f);
+            var live = PatrolOverlaySystem.RouteLegs; // searching here too would start a search per cursor position
+            float length = editing ? live.Legs.Sum(l => l.Length) : 0f;
             var pts = PatrolRouteToolSystem.Points;
             w.TypeBegin("ptool.State");
             w.PropertyName("active"); w.Write(active);
@@ -503,8 +662,21 @@ namespace RealisticEMS
             w.PropertyName("color"); w.Write(PatrolRouteSection.Hex(r.m_Color));
             w.PropertyName("points"); w.Write(editing ? pts.Count : 0);
             w.PropertyName("stops"); w.Write(editing ? pts.Count(p => p.m_Stop != 0) : 0);
-            w.PropertyName("lengthM"); w.Write((int)path.Item2);
-            w.PropertyName("lapMin"); w.Write(LapMinutes(path.Item2, editing ? pts.Sum(p => PatrolRoutes.StopMinutes(p, r)) : 0));
+            w.PropertyName("lengthM"); w.Write((int)length);
+            w.PropertyName("shape"); w.Write((int)PatrolRouteToolSystem.Shape);
+            w.PropertyName("canUndo"); w.Write(PatrolRouteToolSystem.CanUndo);
+            w.PropertyName("canRedo"); w.Write(PatrolRouteToolSystem.CanRedo);
+            // Waypoint pairs with no drivable way between them, "2 → 3".
+            var gaps = new List<string>();
+            for (int i = 0; editing && i < live.Legs.Count && pts.Count > 1; i++)
+                if (live.Legs[i].Failed)
+                {
+                    int n = (live.Points.Count + 2) / 2, k = (i + 1) % live.Points.Count;
+                    bool back = PatrolRouteToolSystem.Shape == PatrolRoutes.ThereAndBack;
+                    gaps.Add($"{(back ? PatrolRoutes.StoredIndex(i, n) : i) + 1} → {(back ? PatrolRoutes.StoredIndex(k, n) : k) + 1}");
+                }
+            w.PropertyName("noWay"); w.ArrayBegin((uint)gaps.Count); foreach (var g in gaps) w.Write(g); w.ArrayEnd();
+            w.PropertyName("lapMin"); w.Write(LapMinutes(length, editing ? pts.Sum(p => PatrolRoutes.StopMinutes(p, r)) : 0));
             int sel = editing ? PatrolRouteToolSystem.Selected : -1;
             if (sel >= pts.Count) sel = -1;
             w.PropertyName("selected"); w.Write(sel);
@@ -593,7 +765,7 @@ namespace RealisticEMS
                 var s = selectedEntity;
                 if (!IsPolice(s)) return;
                 int id = PatrolRoutes.Add(EntityManager, s);
-                if (id >= 0) PatrolRouteToolSystem.Begin(World, s, id, true);
+                if (id >= 0) { PatrolRouteSystem.Touch(s, id, false); PatrolRouteToolSystem.Begin(World, s, id, true); }
                 RequestUpdate();
             }));
             AddBinding(new TriggerBinding<int>(group, "auto", preset => { if (IsPolice(selectedEntity)) { HotspotSystem.AutoRoute(World, selectedEntity, preset); RequestUpdate(); } }));
@@ -601,6 +773,14 @@ namespace RealisticEMS
             AddBinding(new TriggerBinding<int>(group, "jump", i => HotspotSystem.Jump(World, i)));
             AddBinding(new TriggerBinding<bool>(group, "hotspots", on => { HotspotSystem.Show = on; RequestUpdate(); }));
             AddBinding(new TriggerBinding<int>(group, "edit", id => { if (IsPolice(selectedEntity)) PatrolRouteToolSystem.Begin(World, selectedEntity, id, false); }));
+            AddBinding(new TriggerBinding<int>(group, "duplicate", id =>
+            {
+                var s = selectedEntity;
+                if (!IsPolice(s)) return;
+                int copy = PatrolRoutes.Duplicate(EntityManager, s, id);
+                if (copy >= 0) PatrolRouteSystem.Touch(s, copy, false);
+                RequestUpdate();
+            }));
             AddBinding(new TriggerBinding<int>(group, "remove", id => { if (IsPolice(selectedEntity)) { PatrolRoutes.Remove(EntityManager, selectedEntity, id); RequestUpdate(); } }));
             AddBinding(new TriggerBinding<int, string>(group, "rename", (id, name) => Change(id, r =>
             {
@@ -635,7 +815,9 @@ namespace RealisticEMS
         {
             var s = selectedEntity;
             if (!IsPolice(s) || !PatrolRoutes.TryGet(EntityManager, s, id, out var r, null)) return;
-            PatrolRoutes.Set(EntityManager, s, f(r));
+            var changed = f(r);
+            PatrolRoutes.Set(EntityManager, s, changed);
+            PatrolRouteSystem.Touch(s, id, changed.m_Shape != r.m_Shape);
             RequestUpdate();
         }
 
@@ -647,10 +829,15 @@ namespace RealisticEMS
                 case "color": r.m_Color = PatrolRoutes.Palette[((v % PatrolRoutes.Palette.Length) + PatrolRoutes.Palette.Length) % PatrolRoutes.Palette.Length]; break;
                 case "mode": r.m_Mode = (byte)(v == 1 ? 1 : 0); break;
                 case "cars": r.m_Cars = (byte)math.clamp(v, 1, limit); break;
+                case "nightCars": r.m_NightCars = (byte)math.clamp(v, 0, limit); break;
+                case "calls": r.m_Calls = (byte)math.clamp(v, 0, 2); break;
+                case "style": r.m_Style = (byte)math.clamp(v, 0, 2); break;
+                case "rgb": r.m_Color = (uint)v & 0xFFFFFF; break;
                 case "from": r.m_From = (byte)((v % 24 + 24) % 24); break;
                 case "to": r.m_To = (byte)((v % 24 + 24) % 24); break;
                 case "interval": r.m_Interval = (byte)math.clamp(v, 1, 24); break;
                 case "stop": r.m_StopMinutes = (byte)math.clamp(v, 0, 60); break;
+                case "shape": r.m_Shape = (byte)math.clamp(v, 0, 2); break;
                 case "enabled": r.m_Enabled = (byte)(v != 0 ? 1 : 0); break;
             }
             return r;
@@ -687,8 +874,8 @@ namespace RealisticEMS
             int slots = IsPolice(s) ? StationFleetSystem.CarSlots(em, s) : 0;
             w.PropertyName("maxRoutes"); w.Write(PatrolRoutes.MaxRoutes(slots));
             w.PropertyName("carLimit"); w.Write(IsPolice(s) ? PatrolRoutes.CarLimit(em, s) : 0);
-            w.PropertyName("assigned"); w.Write(routes.Where(r => r.m_Enabled != 0).Sum(r => (int)r.m_Cars));
-            w.PropertyName("costDay"); w.Write(routes.Sum(r => PatrolRouteSystem.CostPerDay(r, r.m_Cars)));
+            w.PropertyName("assigned"); w.Write(routes.Where(r => r.m_Enabled != 0).Sum(r => math.max((int)r.m_Cars, r.m_NightCars)));
+            w.PropertyName("costDay"); w.Write(routes.Sum(PatrolRouteSystem.CostPerDay));
             w.PropertyName("editing"); w.Write(PatrolRouteToolSystem.Editing(World));
             w.PropertyName("hotspots"); w.Write(HotspotSystem.Show);
             // Hotspots (score >= 0.5) no police car drove along in the last 4 game hours, worst 3.
@@ -713,7 +900,9 @@ namespace RealisticEMS
             foreach (var r in routes)
             {
                 PatrolRoutes.TryGet(em, s, r.m_Id, out _, m_Wps);
-                var path = PatrolLeg.Path(em, m_Wps);
+                int count = m_Wps.Count;
+                PatrolRoutes.Expand(m_Wps, r.m_Shape); // back stops have no stand time: counts and lap time stay right
+                var path = PatrolLeg.Path(em, m_Wps, false, r.m_Shape == PatrolRoutes.OneWay);
                 var key = (s, r.m_Id);
                 PatrolRouteSystem.Running.TryGetValue(key, out var running);
                 PatrolRouteSystem.Warnings.TryGetValue(key, out var warn);
@@ -725,12 +914,17 @@ namespace RealisticEMS
                 w.PropertyName("color"); w.Write(Hex(r.m_Color));
                 w.PropertyName("mode"); w.Write((int)r.m_Mode);
                 w.PropertyName("cars"); w.Write((int)r.m_Cars);
+                w.PropertyName("nightCars"); w.Write((int)r.m_NightCars);
+                w.PropertyName("want"); w.Write(PatrolRoutes.CarsAt(r, hour));
+                w.PropertyName("calls"); w.Write((int)r.m_Calls);
+                w.PropertyName("style"); w.Write((int)r.m_Style);
                 w.PropertyName("from"); w.Write((int)r.m_From);
                 w.PropertyName("to"); w.Write((int)r.m_To);
                 w.PropertyName("interval"); w.Write((int)r.m_Interval);
                 w.PropertyName("stop"); w.Write((int)r.m_StopMinutes);
                 w.PropertyName("enabled"); w.Write(r.m_Enabled != 0);
-                w.PropertyName("waypoints"); w.Write(m_Wps.Count);
+                w.PropertyName("waypoints"); w.Write(count);
+                w.PropertyName("shape"); w.Write((int)r.m_Shape);
                 w.PropertyName("stops"); w.Write(stops);
                 w.PropertyName("lengthM"); w.Write((int)path.length);
                 w.PropertyName("lapMin"); w.Write(PatrolToolUISystem.LapMinutes(path.length, m_Wps.Sum(p => PatrolRoutes.StopMinutes(p, r))));
@@ -757,7 +951,7 @@ namespace RealisticEMS
                 if (trend != null) foreach (var v in trend) w.Write(v);
                 w.ArrayEnd();
                 w.PropertyName("warn"); w.Write(warn ?? "");
-                w.PropertyName("costDay"); w.Write(PatrolRouteSystem.CostPerDay(r, r.m_Cars));
+                w.PropertyName("costDay"); w.Write(PatrolRouteSystem.CostPerDay(r));
                 w.PropertyName("nextDep"); w.Write(r.m_Mode == 1 ? NextDeparture(r, hour) : "");
                 w.TypeEnd();
             }

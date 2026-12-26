@@ -224,6 +224,7 @@ namespace RealisticEMS
             if (!PatrolRoutes.TryGet(em, station, routeId, out _, wps) || s.m_Edge == Entity.Null || !em.HasComponent<Game.Net.Curve>(s.m_Edge)) return;
             wps.Add(new PatrolWaypoint { m_Route = routeId, m_Edge = s.m_Edge, m_Curve = s.m_Curve, m_Stop = 5 });
             PatrolRoutes.SetWaypoints(em, station, routeId, wps);
+            PatrolRouteSystem.Touch(station, routeId, true);
         }
 
         public static float Score(Kind kind, float crime) => kind switch

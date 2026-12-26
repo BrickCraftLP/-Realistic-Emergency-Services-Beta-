@@ -11,6 +11,10 @@ import { intro$ } from "./intro";
 import { setTourDone, startTour } from "./tour";
 import { WikiPage, wikiFor, searchWiki, searchSettings } from "./wiki";
 import { EditBar, HomeGrid, HomeRail, RailApp, Svc, SvcData, homeBg } from "./home";
+import { WardsPage } from "./wards";
+import { useWardsOn, wardsLink } from "./wards-link";
+import { SkillsPage } from "./skills";
+import { trackCalls } from "./economy";
 
 // Language: RealisticEMS.Lang (i18n.ts). French/Spanish by the English text, or given inline for texts with values.
 // ponytail: module-level language set by the two root components each render; children render after them.
@@ -46,6 +50,9 @@ interface State { overview: Overview; vehicles: Vehicle[]; hospitals: Hospital[]
 export const open$ = bindValue<boolean>("realisticEMS", "open", false);
 const debug$ = bindValue<boolean>("realisticEMS", "debug", false);
 const spotEditor$ = bindValue<boolean>("realisticEMS", "spotEditor", false);
+const corridorV2$ = bindValue<boolean>("realisticEMS", "corridorV2", false);
+const corridorOverlay$ = bindValue<boolean>("realisticEMS", "corridorOverlay", false);
+const corridorStats$ = bindValue<string>("realisticEMS", "corridorStats", "");
 const state$ = bindValue<State | null>("realisticEMS", "state", null);
 const polState$ = bindValue<State | null>("realisticEMS", "polState", null); // PoliceBoard.cs: patrol cars as vehicles, jail cells as beds
 const fireState$ = bindValue<State | null>("realisticEMS", "fireState", null); // FireBoard.cs: engines as vehicles, stations as hospitals
@@ -418,6 +425,7 @@ const DEBUG_KINDS = [
 
 const DebugTab = ({ go }: { go: (p: Page) => void }) => {
     const spotEditor = useValue(spotEditor$);
+    const corridorV2 = useValue(corridorV2$), corridorOverlay = useValue(corridorOverlay$), corridorStats = useValue(corridorStats$);
     return (
     <section className={styles.block}>
         <div className={styles.blockHead}><h2>{t("Parkplatz-Editor", "Parking spot editor")}</h2></div>
@@ -427,6 +435,16 @@ const DebugTab = ({ go }: { go: (p: Page) => void }) => {
             <span className={styles.debugLabel}>{t("Editor", "Editor")}</span>
             <button className={styles.chip} onClick={() => trigger("realisticEMS", "toggleSpotEditor")}>{spotEditor ? t("An", "On") : t("Aus", "Off")}</button>
         </div>
+        <div className={styles.blockHead}><h2>{t("Rettungsgasse v2", "Emergency corridor v2")}</h2></div>
+        <div className={styles.note}>{t("Nur Autobahn, nur für diese Sitzung. v2: Stau öffnet nur nahe Einsatzfahrzeugen, Autos werden nie aus den Spurlisten genommen, ein Burst-Job verschiebt alle. Overlay: ausgewähltes Fahrzeug (cyan = Autos, weiß = Fahrzeug, gestrichelt = Fenster; Punkte: gelb fährt, grün steht, rot angehalten, lila versteckt).",
+            "Highways only, this session only. v2: jams open only near emergency vehicles, cars are never taken out of lane lists, one Burst job shifts them all. Overlay: selected vehicle (cyan = cars, white = vehicle, dashed = window; dots: yellow driving, green standing, red held, purple hidden).")}</div>
+        <div className={styles.toolbar}>
+            <span className={styles.debugLabel}>{t("Version", "Version")}</span>
+            <button className={styles.chip} onClick={() => trigger("realisticEMS", "toggleCorridorV2")}>{corridorV2 ? "v2" : "v1"}</button>
+            <span className={styles.debugLabel}>{t("Overlay", "Overlay")}</span>
+            <button className={styles.chip} onClick={() => trigger("realisticEMS", "toggleCorridorOverlay")}>{corridorOverlay ? t("An", "On") : t("Aus", "Off")}</button>
+        </div>
+        {corridorOverlay && <div className={styles.note}>{corridorStats || "…"}</div>}
         <div className={styles.blockHead}><h2>{t("Einsatz auslösen", "Raise a call")}</h2></div>
         <div className={styles.note}>{t("Zufällige Bürger in einem Gebäude werden krank oder verletzt.", "Random citizens inside a building get sick or injured.")}</div>
         {DEBUG_KINDS.map(d => (
@@ -779,201 +797,6 @@ const KarteTab = ({ s, compact, open }: { s: State; compact?: boolean; open?: (s
             </div>}
         </div>
     );
-};
-
-// ---- Fire cover plan (FirePlanSystem.cs): where stations and how many engines ----
-
-interface PlanSite { x: number; z: number; have: number; need: number; calls: number; isNew: boolean; name: string; }
-interface FirePlan { seq: number; radius: number; calls: number[]; sites: PlanSite[]; } // calls: x, z, site index
-const firePlan$ = bindValue<FirePlan | null>("realisticEMS", "firePlan", null);
-const runPlan = () => trigger("realisticEMS", "firePlanRun");
-const PLAN_RADII = [1000, 1500, 2000, 3000];
-
-const PlanTab = () => {
-    const plan = useValue(firePlan$);
-    const roads = useValue(roads$);
-    const canvas = useRef<HTMLCanvasElement>(null);
-    const fit = useMemo(() => projection(roads), [roads]);
-    useEffect(() => {
-        const ctx = canvas.current?.getContext("2d");
-        if (!ctx) return;
-        ctx.fillStyle = G.land;
-        ctx.fillRect(0, 0, MAP_W, MAP_H);
-        drawRoads(ctx, roads, fit, Math.abs(fit(1, 0)[0] - fit(0, 0)[0]));
-        if (!plan) return;
-        ctx.lineWidth = 1.5;
-        const r = Math.abs(fit(plan.radius, 0)[0] - fit(0, 0)[0]);
-        for (const s of plan.sites) {
-            const [x, y] = fit(s.x, s.z);
-            ctx.beginPath();
-            ctx.arc(x, y, r, 0, 2 * Math.PI);
-            ctx.fillStyle = s.isNew ? "rgba(240, 138, 36, 0.14)" : "rgba(79, 174, 106, 0.14)";
-            ctx.strokeStyle = s.isNew ? "#f08a24" : "#4fae6a";
-            ctx.fill(); ctx.stroke();
-        }
-        for (let i = 0; i + 2 < plan.calls.length; i += 3) {
-            const [x, y] = fit(plan.calls[i], plan.calls[i + 1]);
-            ctx.fillStyle = plan.sites[plan.calls[i + 2]]?.isNew ? "#e8473e" : "#4c5566";
-            ctx.fillRect(x - 3, y - 3, 6, 6);
-        }
-    }, [plan, roads, fit]);
-    const has = !!plan && plan.seq > 0, n = has ? plan!.calls.length / 3 : 0;
-    const fresh = has ? plan!.sites.filter(s => s.isNew) : [];
-    const covered = has ? plan!.sites.filter(s => !s.isNew).reduce((a, s) => a + s.calls, 0) : 0;
-    return (<>
-        <div className={`${styles.mapFull} ${styles.mapPlan}`}>
-            <div className={styles.planMap}>
-                <canvas ref={canvas} width={MAP_W} height={MAP_H} className={styles.mapCanvas} />
-                {has && plan!.sites.map((s, i) => <Marker key={i} {...xy(fit(s.x, s.z))} className={s.isNew ? styles.mkNewSite : styles.mkStation}
-                    title={s.isNew ? t(`Neue Wache: ${s.need} Löschfahrzeuge`, `New station: ${s.need} engines`, `Nouvelle caserne : ${s.need} engins`, `Nuevo parque: ${s.need} autobombas`) : `${s.name}: ${s.have} → ${s.need}`}
-                    label={s.isNew ? `N${fresh.indexOf(s) + 1} · ${s.need}` : s.need > s.have ? `${s.have}→${s.need}` : undefined} />)}
-            </div>
-            {(!has || n === 0) && <div className={styles.mapEmpty}><EmptyW title={has ? t("Noch keine Brände", "No fires yet") : t("Noch nicht berechnet", "Not calculated yet")}
-                text={has ? t("Lass die Stadt laufen, bis es ein paar Mal gebrannt hat.", "Let the city run until a few fires have happened.")
-                    : t("Berechnen pausiert das Spiel und zeigt, wo Feuerwachen und Löschfahrzeuge fehlen.", "Calculate pauses the game and shows where fire stations and engines are missing.")} /></div>}
-            <div className={styles.mapBar}>
-                <div className={`${styles.seg} ${styles.mapSeg}`}>
-                    {PLAN_RADII.map(r => <button key={r} className={`${styles.segBtn} ${plan?.radius === r ? styles.segOn : ""}`}
-                        onClick={() => { trigger("realisticEMS", "setSetting", "FirePlanRadius", r); runPlan(); }}>{r} m</button>)}
-                </div>
-                <button className={`${styles.mapPill} ${styles.mapPillSolid}`} onClick={runPlan}><NavIcon id="Trend" /><span>{t("Berechnen", "Calculate")}</span></button>
-            </div>
-            {has && n > 0 && <div className={styles.mapKey}>
-                <b>{t(`${n} Brände · ${Math.round((covered / n) * 100)}% abgedeckt`, `${n} fires · ${Math.round((covered / n) * 100)}% covered`, `${n} incendies · ${Math.round((covered / n) * 100)} % couverts`, `${n} incendios · ${Math.round((covered / n) * 100)} % cubiertos`)}</b>
-                <span><i className={styles.mkStation} />{t("bestehende Wache", "existing station")}</span>
-                <span><i className={styles.mkNewSite} />{t("neu bauen", "build new")}</span>
-                <span><i className={styles.dotk} style={{ backgroundColor: "#e8473e" }} />{t("Brand ausser Reichweite", "fire out of range")}</span>
-            </div>}
-        </div>
-        {has && n > 0 && <>
-            {fresh.length > 0 && <PrefSec head={t("Neue Wachen", "New stations")}>
-                {fresh.map((s, i) => (
-                    <div key={i} className={styles.pref}>
-                        <div className={styles.prefText}><div className={styles.settingLabel}>N{i + 1} · {t("Neue Feuerwache", "New fire station")}</div>
-                            <div className={styles.settingDesc}>{t(`${s.need} Löschfahrzeuge · ${s.calls} Brände in der Nähe`, `${s.need} engines · ${s.calls} fires nearby`, `${s.need} engins · ${s.calls} incendies à proximité`, `${s.need} autobombas · ${s.calls} incendios cerca`)}</div></div>
-                        <span className={styles.chip_warn}>{t("bauen", "build")}</span>
-                    </div>
-                ))}
-            </PrefSec>}
-            <PrefSec head={t("Bestehende Wachen", "Existing stations")}>
-                {plan!.sites.filter(s => !s.isNew).map((s, i) => (
-                    <div key={i} className={styles.pref}>
-                        <div className={styles.prefText}><div className={styles.settingLabel}>{s.name}</div>
-                            <div className={styles.settingDesc}>{s.calls === 0 ? t("Keine Brände im Gebiet", "No fires in its area")
-                                : s.need > s.have ? t(`${s.have} → ${s.need} Löschfahrzeuge · ${s.calls} Brände`, `${s.have} → ${s.need} engines · ${s.calls} fires`, `${s.have} → ${s.need} engins · ${s.calls} incendies`, `${s.have} → ${s.need} autobombas · ${s.calls} incendios`)
-                                : t(`${s.have} Löschfahrzeuge reichen · ${s.calls} Brände`, `${s.have} engines are enough · ${s.calls} fires`, `${s.have} engins suffisent · ${s.calls} incendies`, `${s.have} autobombas bastan · ${s.calls} incendios`)}</div></div>
-                        <span className={s.need > s.have ? styles.chip_bad : styles.chip_ok}>{s.need > s.have ? t("zu wenig", "too few") : "ok"}</span>
-                    </div>
-                ))}
-            </PrefSec>
-            <PrefInfo>{t(`Abdeckung = Luftlinie im gewählten Radius (${plan!.radius} m).`, `Coverage is straight-line distance within the selected radius (${plan!.radius} m).`, `La couverture se mesure à vol d'oiseau dans le rayon choisi (${plan!.radius} m).`, `La cobertura es la distancia en línea recta dentro del radio elegido (${plan!.radius} m).`)}</PrefInfo>
-        </>}
-    </>);
-};
-
-// ---- Depot plan (DepotPlanSystem.cs): where new ambulance depots go, what is demolished, which roads are added ----
-
-interface DepotSite { x: number; z: number; yaw: number; hw: number; hd: number; gain: number; on: boolean; deletes: number[]; road: number[]; }
-interface DepotPlan { seq: number; target: number; before: number; after: number; status: string; cost: number; sites: DepotSite[]; heat: number[]; }
-const depotPlan$ = bindValue<DepotPlan | null>("realisticEMS", "depotPlan", null);
-const DEPOT_TARGETS = [20, 15, 10];
-const PLAN_STATUS: Record<string, [string, string]> = {
-    empty: ["Noch keine Einwohner oder Einsätze.", "No residents or calls yet."],
-    noprefab: ["Rettungswache-Gebäude nicht gefunden.", "Ambulance depot building not found."],
-    nolot: ["Für die restlichen Gebiete gibt es keinen freien Bauplatz.", "No free lot left for the remaining areas."],
-    cap: ["Maximal 12 neue Wachen pro Plan erreicht.", "Reached the limit of 12 new depots per plan."],
-    applied: ["Plan gebaut.", "Plan built."],
-    none: ["Nichts gebaut.", "Nothing built."],
-    error: ["Fehler beim Planen, siehe Protokoll.", "Planning failed, see the log."],
-};
-
-const DepotPlanTab = () => {
-    const plan = useValue(depotPlan$);
-    const roads = useValue(roads$);
-    const canvas = useRef<HTMLCanvasElement>(null);
-    const fit = useMemo(() => projection(roads), [roads]);
-    const [target, setTarget] = useState(15);
-    const [demolish, setDemolish] = useState(true);
-    const [newRoads, setNewRoads] = useState(true);
-    const run = (min: number) => { setTarget(min); trigger("realisticEMS", "depotPlanRun", min, (demolish ? 1 : 0) | (newRoads ? 2 : 0)); };
-    useEffect(() => {
-        const ctx = canvas.current?.getContext("2d");
-        if (!ctx) return;
-        const px = Math.abs(fit(1, 0)[0] - fit(0, 0)[0]);
-        ctx.fillStyle = G.land;
-        ctx.fillRect(0, 0, MAP_W, MAP_H);
-        if (!plan) { drawRoads(ctx, roads, fit, px); return; }
-        // Demand heat under the roads: 250 m cells, red = most likely calls.
-        let max = 1;
-        for (let i = 2; i < plan.heat.length; i += 3) max = Math.max(max, plan.heat[i]);
-        const cell = 250 * px;
-        for (let i = 0; i + 2 < plan.heat.length; i += 3) {
-            const [x, y] = fit(plan.heat[i], plan.heat[i + 1]);
-            ctx.fillStyle = `rgba(232, 71, 62, ${(0.08 + 0.5 * plan.heat[i + 2] / max).toFixed(2)})`;
-            ctx.fillRect(x - cell / 2, y - cell / 2, cell, cell);
-        }
-        drawRoads(ctx, roads, fit, px);
-        for (const s of plan.sites) {
-            ctx.globalAlpha = s.on ? 1 : 0.35;
-            if (s.road.length === 4) { // new road stub, dashed
-                const [ax, ay] = fit(s.road[0], s.road[1]), [bx, by] = fit(s.road[2], s.road[3]);
-                ctx.setLineDash([4, 3]); ctx.strokeStyle = "#2f6fd6"; ctx.lineWidth = 3;
-                ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
-            }
-            ctx.strokeStyle = "#e8473e"; ctx.lineWidth = 2; // demolished buildings, X
-            for (let i = 0; i + 1 < s.deletes.length; i += 2) {
-                const [x, y] = fit(s.deletes[i], s.deletes[i + 1]);
-                ctx.beginPath(); ctx.moveTo(x - 4, y - 4); ctx.lineTo(x + 4, y + 4); ctx.moveTo(x + 4, y - 4); ctx.lineTo(x - 4, y + 4); ctx.stroke();
-            }
-            const a = (s.yaw / 100) * Math.PI / 180, fx = Math.sin(a), fz = Math.cos(a), rx = Math.cos(a), rz = -Math.sin(a);
-            ctx.beginPath(); // depot lot footprint
-            CORNERS.forEach(([u, w], k) => {
-                const [sx, sy] = fit(s.x + rx * s.hw * u + fx * s.hd * w, s.z + rz * s.hw * u + fz * s.hd * w);
-                k ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
-            });
-            ctx.closePath(); ctx.fillStyle = "#4fae6a"; ctx.fill();
-            ctx.globalAlpha = 1;
-        }
-    }, [plan, roads, fit]);
-    const on = plan?.sites.filter(s => s.on) ?? [];
-    const has = !!plan && plan.seq > 0, status = plan ? PLAN_STATUS[plan.status] : undefined;
-    return (<>
-        <div className={`${styles.mapFull} ${styles.mapPlan}`}>
-            <div className={styles.planMap}>
-                <canvas ref={canvas} width={MAP_W} height={MAP_H} className={styles.mapCanvas} />
-                {has && plan!.sites.map((s, i) => <Marker key={i} {...xy(fit(s.x, s.z))} className={styles.mkNewSite} title={t(`Neue Wache ${i + 1}`, `New depot ${i + 1}`, `Nouvelle base ${i + 1}`, `Nueva base ${i + 1}`)} label={`N${i + 1}`} />)}
-            </div>
-            {!has && <div className={styles.mapEmpty}><EmptyW title={t("Noch kein Plan", "No plan yet")}
-                text={t("Wähle ein Ziel. Die Fahrzeit wird aus Streckenlänge und Tempolimit berechnet, in echten Minuten.", "Pick a target. Drive time comes from route length and speed limit, in real minutes.")} /></div>}
-            <div className={styles.mapBar}>
-                <div className={`${styles.seg} ${styles.mapSeg}`}>
-                    {DEPOT_TARGETS.map(m => <button key={m} className={`${styles.segBtn} ${has && target === m ? styles.segOn : ""}`} onClick={() => run(m)}>90% &lt; {m} min</button>)}
-                </div>
-                <button className={`${styles.mapPill} ${demolish ? styles.mapPillSolid : ""}`} onClick={() => setDemolish(!demolish)}>{t("Abreissen erlaubt", "Allow demolition")}</button>
-                <button className={`${styles.mapPill} ${newRoads ? styles.mapPillSolid : ""}`} onClick={() => setNewRoads(!newRoads)}>{t("Strassen bauen", "Build roads")}</button>
-            </div>
-            {has && <div className={styles.mapKey}>
-                <b>{t(`${plan!.before}% → ${plan!.after}% unter ${plan!.target} min`, `${plan!.before}% → ${plan!.after}% within ${plan!.target} min`, `${plan!.before} % → ${plan!.after} % en moins de ${plan!.target} min`, `${plan!.before} % → ${plan!.after} % en menos de ${plan!.target} min`)}</b>
-                <span><i className={styles.mkNewSite} />{t("neue Wache", "new depot")}</span>
-                <span>{t("Rotes X: wird abgerissen", "Red X: demolished")}</span>
-                <span>{t("Blau gestrichelt: neue Strasse", "Blue dashed: new road")}</span>
-                <span>{t("Rot hinterlegt: viele Einsätze", "Red shading: many calls")}</span>
-            </div>}
-        </div>
-        {has && plan!.sites.length > 0 && <PrefSec head={t("Neue Wachen", "New depots")}>
-            {plan!.sites.map((s, i) => (
-                <div key={i} className={styles.pref}>
-                    <div className={styles.prefText}><div className={styles.settingLabel}>N{i + 1} · {t("Neue Rettungswache", "New ambulance depot")}</div>
-                        <div className={styles.settingDesc}>{t(`${s.deletes.length / 2} Gebäude abreissen`, `demolish ${s.deletes.length / 2} buildings`, `démolir ${s.deletes.length / 2} bâtiments`, `derribar ${s.deletes.length / 2} edificios`)}{s.road.length === 4 && t(" · neue Strasse", " · new road")}</div></div>
-                    <button className={`${styles.sw} ${s.on ? styles.swOn : ""}`} onClick={() => trigger("realisticEMS", "depotPlanToggle", i)}><span /></button>
-                </div>
-            ))}
-        </PrefSec>}
-        {has && plan!.sites.length > 0 && <button className={styles.crAdd} disabled={on.length === 0} onClick={() => trigger("realisticEMS", "depotPlanApply")}>
-            <NavIcon id="Plus" /><span>{t(`${on.length} Wachen bauen · ₡${(on.length * plan!.cost).toLocaleString()}`, `Build ${on.length} depots · ₡${(on.length * plan!.cost).toLocaleString()}`, `Construire ${on.length} bases · ₡${(on.length * plan!.cost).toLocaleString()}`, `Construir ${on.length} bases · ₡${(on.length * plan!.cost).toLocaleString()}`)}</span>
-        </button>}
-        {has && status && <PrefInfo>{t(status[0], status[1])}</PrefInfo>}
-    </>);
 };
 
 // ---- Dashboard: map, alerts, assignments, demand in one grid ----
@@ -1354,11 +1177,12 @@ const SX_CATS: Record<SxKey, { de: string; en: string; subDe: string; subEn: str
 };
 const SX_GROUPS: SxKey[][] = [["Dispatch", "Calls", "Doctor", "Fire"], ["Driving", "Display", "Naming"], ["Debug"]];
 const SX_SECTIONS: Record<Exclude<SxKey, "Debug" | "Naming" | "Fire">, [string, string, string[]][]> = {
-    Dispatch: [["Spitäler", "Hospitals", ["RejectFullHospitals", "BedCapacityPercent"]], ["Wachen", "Depots", ["AvailableOnlyAtDepot", "OnlyDepotsDispatch", "DepotAmbulances"]]],
+    Dispatch: [["Spitäler", "Hospitals", ["RejectFullHospitals", "HospitalBedPercent", "WardPlanning"]], ["Wachen", "Depots", ["AvailableOnlyAtDepot", "OnlyDepotsDispatch", "DepotAmbulances"]]],
     Calls: [["Allgemein", "General", ["TimeOfDayCalls"]]], // rendered by CallTimesPage; listed here for search and wiki jumps
     Doctor: [["Notarzt", "Doctor unit", ["EnableNef", "NefPerHospital", "NefMaxWaitMinutes"]], ["Versorgung", "Treatment", ["OnSceneMinutes"]]],
-    Driving: [["Parken", "Parking", ["ParkOnSidewalk", "ParkAtCrossing"]],
-        ["Verkehr", "Traffic", ["PushBlockers", "EmergencyLaneChange", "ClearRedLight", "ClearRedLightMaxCars", "EmergencyCorridor", "OncomingOvertake", "TramTrackOvertake", "CarsPullIntoParking", "SirenOnlyWhenNeeded"]]],
+    Driving: [["Rettungsgasse", "Emergency corridor", ["EmergencyCorridor", "CorridorV2"]],
+        ["Parken", "Parking", ["ParkOnSidewalk", "ParkAtCrossing"]],
+        ["Verkehr", "Traffic", ["PushBlockers", "ClearRedLight", "ClearRedLightMaxCars", "TramTrackOvertake", "BusTramTrack", "CarsPullIntoParking", "SirenOnlyWhenNeeded"]]],
     Display: [["Sprache", "Language", ["Language"]], ["Erscheinungsbild", "Appearance", ["ShowUnitNames", "RailRight", "KeepCallHistory"]]],
 };
 
@@ -1386,11 +1210,13 @@ const SettingRow = ({ it, q = "", focus }: { it: SettingItem; q?: string; focus?
     const desc = translate(it.desc) ?? "";
     return (
         <div ref={ref} className={`${styles.pref} ${hit ? styles.prefHit : ""}`}>
-            <div className={styles.prefText}><div className={styles.settingLabel}><Hl text={translate(it.label) ?? it.name} q={q} /></div>
+            <div className={styles.prefText}><div className={styles.settingLabel}><Hl text={it.name === "CorridorV2" ? t("Version der Rettungsgasse", "Emergency corridor version") : translate(it.label) ?? it.name} q={q} /></div>
                 {desc && <div className={`${styles.settingDesc} ${desc.length > 180 && !open ? styles.descFold : ""}`} onClick={() => setOpen(!open)}><Hl text={desc} q={q} /></div>}</div>
             {wk.map(a => <button key={a.id} className={styles.wkLink} title={`Wiki: ${a.title}`} onClick={() => wikiOpen(a.id)}><NavIcon id="Info" />{wk.length > 1 ? a.title : "Wiki"}</button>)}
             {it.name === "Language" ? <span className={styles.seg}>{LANG_NAMES.map((n, i) =>
                 <button key={n} className={`${styles.segBtn} ${it.value === i ? styles.segOn : ""}`} onClick={() => set(i)}>{i ? n : t("Spiel", "Game")}</button>)}</span>
+                : it.name === "CorridorV2" ? <span className={styles.seg}>{["V1", "V2 (Beta)"].map((n, i) =>
+                    <button key={n} className={`${styles.segBtn} ${(it.value ? 1 : 0) === i ? styles.segOn : ""}`} onClick={() => set(i)}>{n}</button>)}</span>
                 : it.bool ? <button className={`${styles.sw} ${it.value ? styles.swOn : ""}`} onClick={() => set(it.value ? 0 : 1)}><span /></button>
                 : <span className={styles.stepper}>
                     <button className={styles.stepBtn} onClick={() => set(it.value - it.step)} disabled={it.value <= it.min}>−</button>
@@ -1777,16 +1603,19 @@ const SettingsPage = ({ cat, go, debug, dark, setDark, theme, setTheme, focus }:
 
 // ---- Shell: top bar (title, time window, dashboard edit, cog), floating dock ----
 
-type Page = "Home" | "Wiki" | "Dash" | "Operations" | "Karte" | "Brandschutz" | "Rettungsplanung" | "Statistik" | "Streifen" | SxKey;
+type Page = "Home" | "Wiki" | "Dash" | "Operations" | "Karte" | "Statistik" | "Streifen" | "Wards" | "Skills" | SxKey;
 const NAV: { de: string; en: string; icon: string; items: { id: Page; de: string; en: string }[] }[] = [
     { de: "Übersicht", en: "Dashboard", icon: "Dashboard", items: [{ id: "Dash", de: "Übersicht", en: "Dashboard" }] },
     { de: "Einsatzlage", en: "Operations", icon: "Calls", items: [{ id: "Operations", de: "Einsatzlage", en: "Operations" }] },
-    { de: "Karte", en: "Map", icon: "Map", items: [{ id: "Karte", de: "Karte", en: "Map" }] }, // fire cover ("Brandschutz", PlanTab) and depot planner ("Rettungsplanung", DepotPlanTab) hidden for this release: re-add their items here to show the switcher again
+    { de: "Karte", en: "Map", icon: "Map", items: [{ id: "Karte", de: "Karte", en: "Map" }] },
     { de: "Statistik", en: "Statistics", icon: "Statistics", items: [{ id: "Statistik", de: "Statistik", en: "Statistics" }] },
 ];
 // POL only: patrol routes page (RoutesTab).
 const NAV_POL = [...NAV, { de: "Streifen", en: "Routes", icon: "Shield", items: [{ id: "Streifen" as Page, de: "Streifen", en: "Routes" }] }];
-const nav = () => (POL ? NAV_POL : NAV);
+// AMB only: hospital wards page (wards.tsx).
+const NAV_AMB = [...NAV, { de: "Stationen", en: "Wards", icon: "Hospital", items: [{ id: "Wards" as Page, de: "Stationen", en: "Wards" }] }, { de: "Ausbau", en: "Skill tree", icon: "Tree", items: [{ id: "Skills" as Page, de: "Skill-Baum", en: "Skill tree" }] }];
+let WARDS_ON = false; // Setting.WardPlanning, set on every render
+const nav = () => (POL ? NAV_POL : FIRE || !WARDS_ON ? NAV : NAV_AMB);
 const isSx = (p: Page): p is SxKey => (SX_KEYS as readonly string[]).includes(p);
 
 // Google Material Icons (filled, 24 grid), Apache License 2.0, https://github.com/google/material-design-icons
@@ -1802,6 +1631,7 @@ const ICONS: Record<string, string> = {
     Clock: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z",
     Gauge: "M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z",
     Bed: "M7 13c1.66 0 3-1.34 3-3S8.66 7 7 7s-3 1.34-3 3 1.34 3 3 3zm12-6h-8v7H3V5H1v15h2v-3h18v3h2v-9c0-2.21-1.79-4-4-4z",
+    Tree: "M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3z",
     Hospital: "M19 3H5c-1.1 0-1.99.9-1.99 2L3 19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-1 11h-4v4h-4v-4H6v-4h4V6h4v4h4v4z",
     Alert: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
     Info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z",
@@ -1843,7 +1673,7 @@ const svcData = (s: State | null, a: App, win: Win = 24): SvcData | null => {
             free: o.free, total: o.total, open: calls.length, resp: r.length ? r.reduce((n, x) => n + x, 0) / r.length : null, today: k.callsWin,
             trend: bucket(k.hist.map(x => (x ? x.calls : null)), true).map(x => x ?? 0), respTrend: r.slice(-12),
             rows: calls.slice(0, 8).map(c => ({ lv: c.code ? levelShort(c.level) : "–", color: levelRank(c.level) < 6 ? LV_COL[levelRank(c.level)] : "#8e9099", reason: c.reason || noReason(), unit: c.units[0]?.callsign ?? "" })),
-            onCall: o.onCall, returning: o.returning, beds: [o.bedsUsed, o.bedsTotal], hospitals: s.hospitals.map(h => ({ name: h.name, pct: pct(h.used, h.beds) })),
+            onCall: o.onCall, returning: o.returning, beds: [o.bedsUsed, o.bedsTotal], hospitals: s.hospitals.map(h => ({ name: h.name, pct: pct(h.used, h.beds), key: `${h.id}:${h.ver}`, accepts: h.accepts })),
             inTime: k.inTime, peak: k.peakOnCall, // app dashboard widgets (home.tsx APP_TYPES)
             sev: [5, 4, 3, 2, 1, 0].filter(i => !polHides(LEVELS[i])).map(i => ({ l: levelShort(LEVELS[i]), c: LV_COL[i] ?? "#8e9099", p: pct(k.levels[i], k.levels.reduce((n, x) => n + x, 0)) })),
             alerts: alerts(s).slice(0, 6).map(x => ({ hi: x.sev === "high", title: x.title, text: x.text })),
@@ -1854,9 +1684,12 @@ const svcData = (s: State | null, a: App, win: Win = 24): SvcData | null => {
 export const EmsPanel = () => {
     const open = useValue(open$);
     const ambState = useValue(state$), polState = useValue(polState$), fireState = useValue(fireState$);
+    useEffect(() => { if (!POL && !FIRE) trackCalls(ambState?.stats); }, [ambState?.stats?.calls]); // completed calls earn research points for the skill tree
     const debug = useValue(debug$);
     const [app, setApp] = useState<App>("amb");
-    const [page, setPageRaw] = useState<Page>("Home");
+    const [rawPage, setPageRaw] = useState<Page>("Home");
+    WARDS_ON = useWardsOn();
+    const page: Page = !WARDS_ON && (rawPage === "Wards" || rawPage === "Skills") ? "Dash" : rawPage;
     POL = page !== "Home" && page !== "Wiki" && app === "pol"; FIRE = page !== "Home" && page !== "Wiki" && app === "fire"; // the home screen is app-neutral (its map shows the ambulance snapshot)
     const s = POL ? polState : FIRE ? fireState : ambState;
     const railRight = !!useValue(settings$).find(x => x.name === "RailRight")?.value;
@@ -1877,7 +1710,6 @@ export const EmsPanel = () => {
     const keepHistory = !!useValue(settings$).find(x => x.name === "KeepCallHistory")?.value, oldCalls = useValue(callHistory$);
     useEffect(() => { if (keepHistory) trigger("realisticEMS", "callHistoryOpen", searching); }, [searching, keepHistory]);
     const [op, setOp] = useState<OpSel>({ k: "calls", sel: { calls: null, units: null, places: null } });
-    const planSeq = useValue(firePlan$)?.seq ?? 0;
     const setPage = (p: Page) => {
         if (isSx(p)) setLastSx(p);
         else { setPrev(p); if (p !== "Home" && p !== "Wiki") lastPage.current[app] = p; } // only app pages: the wiki is no app's page
@@ -1901,7 +1733,10 @@ export const EmsPanel = () => {
     };
     const goHome = () => { trigger("realisticEMS", "setApp", "home"); setSearching(false); setQ(""); setPage("Home"); };
     useEffect(() => { setEditHome(false); setAddOpen(false); }, [page, app]); // edit mode belongs to the grid on screen
-    useEffect(() => { if (planSeq > 0) { setApp("amb"); setPageRaw("Brandschutz"); } }, [planSeq]); // "Plan fire cover" button
+    useEffect(() => { // "Open ward planner" in the selected-hospital window
+        wardsLink.listener = () => { trigger("realisticEMS", "setApp", "amb"); setApp("amb"); setPageRaw("Wards"); if (!open$.value) trigger("realisticEMS", "toggle"); };
+        return () => { wardsLink.listener = null; };
+    }, []);
     useLang();
     if (!open) return null;
     if (!debug && page === "Debug") setPageRaw("Dispatch");
@@ -1939,7 +1774,8 @@ export const EmsPanel = () => {
     const current = group?.items.find(i => i.id === page);
     const showTitle = !!current && page !== "Operations" && page !== "Dash";
     const showWin = page === "Statistik" || page === "Dash";
-    const fit = sx || home || wiki || page === "Dash" || page === "Operations" || page === "Karte"; // these fill the content area and scroll inside
+    const wards = page === "Wards" || page === "Skills"; // full-screen sub view: the dock slides out and the close button becomes a back arrow to the dashboard
+    const fit = sx || home || wiki || page === "Dash" || page === "Operations" || page === "Karte" || wards; // these fill the content area and scroll inside
     const view = (
         <div key={home ? page : `${app}/${page}`} data-tour={`page-${sx ? "sx" : page}`} className={`${styles.page} ${fit ? styles.pageFit : ""}`}>
             {home ? <HomeGrid d={{ amb: svcData(ambState, "amb"), fire: svcData(fireState, "fire"), pol: svcData(polState, "pol") }} polOff={false} map={ambState ? <KarteTab s={ambState} compact /> : null}
@@ -1952,9 +1788,10 @@ export const EmsPanel = () => {
                 : page === "Statistik" ? <LageTab s={s} win={win} />
                 : page === "Operations" ? <OperationsPage s={s} op={op} setOp={setOp} />
                 : page === "Karte" ? <KarteTab s={s} open={openStation} />
+                : page === "Wards" ? <WardsPage hospitals={s.hospitals} dark={dark} onSkills={() => setPage("Skills")} />
+                : page === "Skills" ? <SkillsPage hospitals={s.hospitals} onWards={() => setPage("Wards")} />
                 : page === "Streifen" ? <RoutesTab s={s} />
-                : page === "Brandschutz" ? <PlanTab />
-                : <KarteTab s={s} open={openStation} />} {/* DepotPlanTab disabled; stale "Rettungsplanung" page falls back to the map */}
+                : <KarteTab s={s} open={openStation} />}
         </div>
     );
     return (
@@ -1963,7 +1800,7 @@ export const EmsPanel = () => {
                 {home && <HomeRail apps={rail} onApp={railGo} edit={editHome && home} setEdit={setEditHome} onReset={() => setResetSeq(n => n + 1)} addOpen={addOpen && home} onAdd={() => setAddOpen(!addOpen)} dark={dark} right={railRight} />} {/* prototype: apps, wiki and settings open full screen; the close button leads back to the home screen with its rail */}
                 <div className={styles.body}>
                 <div className={styles.main}>
-                    {!home && <button className={`${styles.cogTile} ${styles.closeTile}`} title={t("Zur Startseite", "Back to home")} onClick={goHome}><NavIcon id="Close" /></button>}
+                    {!home && <button className={`${styles.cogTile} ${styles.closeTile}`} title={wards ? t("Zurück zur Übersicht", "Back to dashboard") : t("Zur Startseite", "Back to home")} onClick={wards ? () => setPage("Dash") : goHome}><NavIcon id={wards ? "Back" : "Close"} /></button>}
                     {!home && !wiki && <div className={`${styles.topRow} ${sx ? styles.topRowBack : ""}`}>
                         {sx && <button className={styles.backBtn} data-tour="back" title={t("Zurück", "Back")} onClick={() => setPage(prev)}><NavIcon id="Back" /></button>}
                         <div key={page} className={styles.pageHead}>
@@ -1979,7 +1816,7 @@ export const EmsPanel = () => {
                                     </div>
                                 )}
                             </div>
-                            {showTitle && <span className={styles.note}>{tp("Einsätze und Rettungsmittel in Echtzeit", "Calls and units in real time", "Einsätze und Streifen in Echtzeit", "Calls and patrol cars in real time", "Brände und Löschfahrzeuge in Echtzeit", "Fires and engines in real time")}</span>}
+                            {showTitle && <span className={styles.note}>{page === "Wards" ? t("Stationen und Betten je Krankenhaus planen", "Plan wards and beds for each hospital") : page === "Skills" ? t("Freischalten, bauen, betreiben: Kliniken ausbauen", "Unlock, build and run: level up your hospitals") : tp("Einsätze und Rettungsmittel in Echtzeit", "Calls and units in real time", "Einsätze und Streifen in Echtzeit", "Calls and patrol cars in real time", "Brände und Löschfahrzeuge in Echtzeit", "Fires and engines in real time")}</span>}
                         </div>
                         <div className={styles.topRight}>
                         </div>
@@ -2010,8 +1847,8 @@ export const EmsPanel = () => {
                     {([[t("Beendet", "Closed", "Terminé", "Cerrado"), oldSel.closed], [t("Code", "Code"), oldSel.code], [t("Adresse", "Address", "Adresse", "Dirección"), oldSel.address], [t("Einheiten", "Units", "Unités", "Unidades"), oldSel.units]] as [string, string][])
                         .filter(r => r[1]).map(r => <div key={r[0]} className={styles.oldRow}><span>{r[0]}</span><b>{r[1]}</b></div>)}
                 </div>}
-                {docked && !(dash && editHome) && <div className={styles.dockFade} />}
-                {docked && !(dash && editHome) && <nav className={styles.dock}>
+                {docked && !wards && !(dash && editHome) && <div className={styles.dockFade} />}
+                {docked && !(dash && editHome) && <nav className={`${styles.dock} ${wards ? styles.dockOut : ""}`}>
                     {searching && query && (
                         <div className={styles.results}>
                             {hits.length === 0 ? <div className={styles.hitEmpty}>{t(`Nichts gefunden für „${q.trim()}“`, `Nothing found for “${q.trim()}”`, `Aucun résultat pour « ${q.trim()} »`, `Sin resultados para «${q.trim()}»`)}</div> : hits.map(h => (

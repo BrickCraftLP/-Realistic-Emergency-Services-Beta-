@@ -18,9 +18,12 @@ namespace RealisticEMS
     {
         private EntityQuery m_Outside, m_Parked;
 
+        private Game.Simulation.SimulationSystem m_Simulation;
+
         protected override void OnCreate()
         {
             base.OnCreate();
+            m_Simulation = World.GetOrCreateSystemManaged<Game.Simulation.SimulationSystem>();
             m_Outside = GetEntityQuery(ComponentType.ReadWrite<Hospital>(), ComponentType.ReadOnly<OutsideConnection>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Parked = GetEntityQuery(ComponentType.ReadWrite<Ambulance>(), ComponentType.ReadOnly<ParkedCar>(), ComponentType.ReadOnly<Owner>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             RequireForUpdate(m_Outside);
@@ -30,6 +33,7 @@ namespace RealisticEMS
         protected override void OnUpdate() => (m_Guard ??= new Guard(this, Tick)).Run();
         private void Tick()
         {
+            if (!HospitalSelectionSystem.AroundStationTick(m_Simulation.frameIndex)) return;
             if (Mod.Setting.OutsideEms) return;
             var hospitals = m_Outside.ToComponentDataArray<Hospital>(Allocator.Temp);
             {

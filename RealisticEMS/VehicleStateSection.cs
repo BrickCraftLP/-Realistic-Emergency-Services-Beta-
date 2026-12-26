@@ -38,8 +38,13 @@ namespace RealisticEMS
                 int i = sections.FindIndex(s => s?.GetType() == typeof(VehiclesSection));
                 if (i >= 0) sections[i] = world.GetOrCreateSystemManaged<VehicleStateSection>();
                 else Log.Warn("VehiclesSection not found, building panel shows vanilla vehicle states");
+                i = sections.FindIndex(s => s?.GetType() == typeof(HealthcareVehicleSection));
+                if (i >= 0) sections[i] = world.GetOrCreateSystemManaged<AmbulanceStateSection>();
+                else Log.Warn("HealthcareVehicleSection not found, ambulance panel shows vanilla states");
                 CallInfoSection.Install(world, sections);
+                HospitalSection.Install(world, sections);
                 StationCallsignSection.Install(world, sections);
+                CityAreaSection.Install(world, sections);
                 if (Mod.PoliceOverhaul) PolicePostSection.Install(world, sections);
                 if (Mod.PoliceOverhaul) PatrolRouteSection.Install(world, sections);
                 PatrolCarSection.Install(world, sections);
@@ -91,6 +96,21 @@ namespace RealisticEMS
                 writer.TypeEnd();
             }
             writer.ArrayEnd();
+        }
+    }
+
+    /// <summary>
+    /// The ambulance's own panel. A patient going to a hospital chosen by the mod travels as "return home" (AmbulanceReturnSystem),
+    /// so vanilla said Returning with the patient still on board.
+    /// </summary>
+    public partial class AmbulanceStateSection : HealthcareVehicleSection
+    {
+        protected override void OnProcess()
+        {
+            base.OnProcess();
+            if (stateKey != VehicleStateLocaleKey.Returning || (EntityManager.GetComponentData<Ambulance>(selectedEntity).m_State & Game.Vehicles.AmbulanceFlags.Transporting) == 0) return;
+            stateKey = VehicleStateLocaleKey.Transporting;
+            nextStop = new VehicleUIUtils.EntityWrapper(VehicleUIUtils.GetDestination(EntityManager, selectedEntity)); // vanilla leaves it out when returning
         }
     }
 }

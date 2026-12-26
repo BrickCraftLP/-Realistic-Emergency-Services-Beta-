@@ -8,6 +8,7 @@ import { useEffect, useRef } from "react";
 import { store } from "./store";
 import { bindValue, trigger, useValue } from "cs2/api";
 import { useLang } from "./i18n";
+import { BY, wardAb } from "./wards";
 import "./intro.scss";
 
 export const intro$ = bindValue<boolean>("realisticEMS", "intro", false);
@@ -58,8 +59,8 @@ function mount(root, lang0, cur) {
 const now = () => (window.performance ? performance.now() : Date.now());
 let lang = lang0, chosen = false, ready = false, step = 0, raf = 0, dark = root.classList.contains("dark");
 const ENUMS = { CallMix: ["Realistic", "Balanced", "Dramatic"], CallVolume: ["Few", "Balanced", "Many"] };
-const S = { OnlyDepotsDispatch: true, FireStationAmbulances: false, OutsideEms: false, OutsideHospitals: false, AvailableOnlyAtDepot: true, CallVolume: "Balanced", CallMix: "Realistic", EnableNef: true, OnSceneMinutes: 60, ParkOnSidewalk: true,
-    EmergencyCorridor: true, OncomingOvertake: true, EmergencyLaneChange: true, ClearRedLight: true, SirenOnlyWhenNeeded: false, BedCapacityPercent: 10, RejectFullHospitals: true };
+const S = { OnlyDepotsDispatch: true, FireStationAmbulances: false, OutsideEms: false, OutsideHospitals: false, AvailableOnlyAtDepot: true, CallVolume: "Balanced", CallMix: "Realistic", EnableNef: true, ParkOnSidewalk: true,
+    EmergencyCorridor: true, CorridorV2: false, SirenOnlyWhenNeeded: false, HospitalBedPercent: 100, RejectFullHospitals: true, WardPlanning: false };
 cur.forEach(it => { if (it.name in S) S[it.name] = ENUMS[it.name] ? ENUMS[it.name][it.value] ?? S[it.name] : it.bool ? !!it.value : it.value; });
 
 const T = {
@@ -75,16 +76,13 @@ const T = {
    {t:"Call volume",s:"How many emergency calls do you want?"},
    {t:"Call severity",s:"How serious are the emergencies you get? Pick a mix."},
    {t:"Emergency doctor",s:"Should hospitals also send an emergency doctor car? (experimental)"},
-   {t:"On-scene time",s:"How long do crews care for the patient?"},
    {t:"Parking",s:"Where does the ambulance park while caring?"},
    {t:"Emergency corridor",s:"Do cars form a corridor for emergency vehicles?"},
-   {t:"Oncoming lane",s:"May emergency vehicles overtake the queue on the oncoming lane?"},
-   {t:"Lane change",s:"May emergency vehicles switch to a free lane?"},
-   {t:"Red lights",s:"May cars ahead run the red light to clear the way?"},
    {t:"Siren",s:"When should emergency vehicles use their siren?"},
-   {t:"Hospital beds",s:"How many beds do hospitals have compared to vanilla?"},
+   {t:"Hospital beds",s:"How many beds? Balanced follows each hospital's size: a fraction of the game's capacity, e.g. 60 of 500, or 20 of 100 for a clinic."},
    {t:"Full hospitals",s:"Should ambulances skip hospitals that are full?"},
    {t:"Outside hospitals",s:"May ambulances and helicopters take patients to hospitals in neighbouring cities?"},
+   {t:"Hospital wards (beta)",s:"Draw wards floor by floor and unlock specialists in a skill tree? You can change it later."},
    {t:"Saved",s:""}]},
  de:{theme:["Hell","Dunkel"],back:"Zurück",next:"Weiter",done:"Fertig",close:"Schließen",skip:"Überspringen",
   mix:{Realistic:"Realistisch",Balanced:"Ausgewogen",Dramatic:"Dramatisch"},
@@ -98,16 +96,13 @@ const T = {
    {t:"Einsatzhäufigkeit",s:"Wie viele Notrufe möchtest du?"},
    {t:"Einsatzschwere",s:"Wie schwer sind die Notfälle? Wähle einen Mix."},
    {t:"Notarzt",s:"Sollen Krankenhäuser zusätzlich einen Notarzt schicken? (experimentell)"},
-   {t:"Versorgungszeit",s:"Wie lange versorgt die Besatzung den Patienten?"},
    {t:"Parken",s:"Wo parkt der Rettungswagen während der Versorgung?"},
    {t:"Rettungsgasse",s:"Bilden Autos eine Rettungsgasse für Einsatzfahrzeuge?"},
-   {t:"Gegenfahrbahn",s:"Dürfen Einsatzfahrzeuge die Schlange auf der Gegenfahrbahn überholen?"},
-   {t:"Spurwechsel",s:"Dürfen Einsatzfahrzeuge auf eine freie Spur wechseln?"},
-   {t:"Rote Ampeln",s:"Dürfen Autos davor bei Rot fahren, um Platz zu machen?"},
    {t:"Sirene",s:"Wann sollen Einsatzfahrzeuge die Sirene nutzen?"},
-   {t:"Krankenhausbetten",s:"Wie viele Betten haben Krankenhäuser im Vergleich zum Standard?"},
+   {t:"Krankenhausbetten",s:"Wie viele Betten? Ausgewogen richtet sich nach der Größe: ein Bruchteil der Spielkapazität, z. B. 60 von 500, oder 20 von 100 bei einer Klinik."},
    {t:"Volle Krankenhäuser",s:"Soll der Rettungswagen volle Krankenhäuser überspringen?"},
    {t:"Krankenhäuser außerhalb",s:"Dürfen Rettungswagen und Hubschrauber Patienten in Krankenhäuser der Nachbarstädte bringen?"},
+   {t:"Krankenhausstationen (Beta)",s:"Stationen je Stockwerk zeichnen und Spezialisten im Skill-Baum freischalten? Du kannst es später ändern."},
    {t:"Gespeichert",s:""}]},
  fr:{theme:["Clair","Sombre"],back:"Retour",next:"Suivant",done:"Terminer",close:"Fermer",skip:"Passer",
   mix:{Realistic:"Réaliste",Balanced:"Équilibré",Dramatic:"Dramatique"},
@@ -121,16 +116,13 @@ const T = {
    {t:"Volume d'appels",s:"Combien d'appels d'urgence voulez-vous ?"},
    {t:"Gravité des appels",s:"Quelle est la gravité de vos urgences ? Choisissez un mélange."},
    {t:"Médecin urgentiste",s:"Les hôpitaux doivent-ils aussi envoyer un véhicule médecin ? (expérimental)"},
-   {t:"Temps sur place",s:"Combien de temps l'équipage soigne-t-il le patient ?"},
    {t:"Stationnement",s:"Où l'ambulance se gare-t-elle pendant les soins ?"},
    {t:"Couloir de secours",s:"Les voitures forment-elles un couloir pour les véhicules d'urgence ?"},
-   {t:"Voie opposée",s:"Les véhicules d'urgence peuvent-ils doubler la file par la voie opposée ?"},
-   {t:"Changement de voie",s:"Les véhicules d'urgence peuvent-ils passer sur une voie libre ?"},
-   {t:"Feux rouges",s:"Les voitures devant peuvent-elles griller le feu rouge pour libérer le passage ?"},
    {t:"Sirène",s:"Quand les véhicules d'urgence doivent-ils utiliser la sirène ?"},
-   {t:"Lits d'hôpital",s:"Combien de lits les hôpitaux ont-ils par rapport au jeu de base ?"},
+   {t:"Lits d'hôpital",s:"Combien de lits ? Équilibré suit la taille de l'hôpital : une fraction de la capacité du jeu, p. ex. 60 sur 500, ou 20 sur 100 pour une clinique."},
    {t:"Hôpitaux pleins",s:"Les ambulances doivent-elles éviter les hôpitaux pleins ?"},
    {t:"Hôpitaux extérieurs",s:"Les ambulances et hélicoptères peuvent-ils amener des patients dans les hôpitaux des villes voisines ?"},
+   {t:"Services hospitaliers (bêta)",s:"Dessiner les services étage par étage et débloquer des spécialités ? Modifiable plus tard."},
    {t:"Enregistré",s:""}]},
  es:{theme:["Claro","Oscuro"],back:"Atrás",next:"Siguiente",done:"Terminar",close:"Cerrar",skip:"Saltar",
   mix:{Realistic:"Realista",Balanced:"Equilibrado",Dramatic:"Dramático"},
@@ -144,16 +136,13 @@ const T = {
    {t:"Volumen de avisos",s:"¿Cuántas llamadas de emergencia quieres?"},
    {t:"Gravedad de los avisos",s:"¿Cómo de graves son tus emergencias? Elige una mezcla."},
    {t:"Médico de urgencias",s:"¿Deben los hospitales enviar también un vehículo médico? (experimental)"},
-   {t:"Tiempo en el lugar",s:"¿Cuánto tiempo atiende la dotación al paciente?"},
    {t:"Aparcamiento",s:"¿Dónde aparca la ambulancia durante la atención?"},
    {t:"Corredor de emergencia",s:"¿Forman los coches un corredor para los vehículos de emergencia?"},
-   {t:"Carril contrario",s:"¿Pueden los vehículos de emergencia adelantar la cola por el carril contrario?"},
-   {t:"Cambio de carril",s:"¿Pueden los vehículos de emergencia pasar a un carril libre?"},
-   {t:"Semáforos en rojo",s:"¿Pueden los coches de delante saltarse el rojo para abrir paso?"},
    {t:"Sirena",s:"¿Cuándo deben usar la sirena los vehículos de emergencia?"},
-   {t:"Camas de hospital",s:"¿Cuántas camas tienen los hospitales en comparación con el juego base?"},
+   {t:"Camas de hospital",s:"¿Cuántas camas? Equilibrado depende del tamaño: una fracción de la capacidad del juego, p. ej. 60 de 500, o 20 de 100 en una clínica."},
    {t:"Hospitales llenos",s:"¿Deben las ambulancias saltarse los hospitales llenos?"},
    {t:"Hospitales externos",s:"¿Pueden las ambulancias y helicópteros llevar pacientes a hospitales de ciudades vecinas?"},
+   {t:"Unidades de hospital (beta)",s:"¿Dibujar las unidades planta a planta y desbloquear especialidades? Puedes cambiarlo después."},
    {t:"Guardado",s:""}]},
  ru:{theme:["Светлая","Тёмная"],back:"Назад",next:"Далее",done:"Готово",close:"Закрыть",skip:"Пропустить",
   mix:{Realistic:"Реалистично",Balanced:"Сбалансированно",Dramatic:"Драматично"},
@@ -167,23 +156,20 @@ const T = {
    {t:"Количество вызовов",s:"Сколько экстренных вызовов вы хотите?"},
    {t:"Тяжесть вызовов",s:"Насколько серьёзны происшествия? Выберите набор."},
    {t:"Врач скорой помощи",s:"Должны ли больницы отправлять ещё и машину с врачом? (экспериментально)"},
-   {t:"Время на месте",s:"Как долго бригада помогает пациенту?"},
    {t:"Парковка",s:"Где паркуется скорая во время помощи?"},
    {t:"Коридор для спецтранспорта",s:"Освобождают ли машины коридор для спецтранспорта?"},
-   {t:"Встречная полоса",s:"Может ли спецтранспорт объезжать затор по встречной полосе?"},
-   {t:"Смена полосы",s:"Может ли спецтранспорт перестроиться на свободную полосу?"},
-   {t:"Красный свет",s:"Могут ли машины впереди проехать на красный, чтобы освободить путь?"},
    {t:"Сирена",s:"Когда спецтранспорт должен включать сирену?"},
-   {t:"Койки в больницах",s:"Сколько коек в больницах по сравнению с оригиналом?"},
+   {t:"Койки в больницах",s:"Сколько коек? Баланс зависит от размера больницы: часть игровой вместимости, например 60 из 500 или 20 из 100 для клиники."},
    {t:"Полные больницы",s:"Должна ли скорая пропускать полные больницы?"},
    {t:"Больницы за пределами города",s:"Могут ли скорые и вертолёты везти пациентов в больницы соседних городов?"},
+   {t:"Отделения больниц (бета)",s:"Рисовать отделения по этажам и открывать специализации в дереве навыков? Можно изменить позже."},
    {t:"Сохранено",s:""}]}
 };
 
 root.innerHTML = `<div class="card"><div class="top"><div class="head"><h2 id="h"></h2><p class="sub" id="sub"></p></div><div class="corner"><button id="skip"></button></div></div>`
     + `<div class="stage" id="stage"></div><div class="lower"><div class="body" id="body"></div><div class="nav"><button id="back"></button><button id="next" class="go"></button><span></span></div><div class="dots" id="dots"></div></div></div>`;
 
-const N = 18;
+const N = 15;
 const LANGS = [["en","English"],["de","Deutsch"],["fr","Français"],["es","Español"],["ru","Русский"]]; // index + 1 = ModLanguage (I18n.cs)
 const $ = s => root.querySelector(s);
 const sq=(w,h,k)=>{const x=w/2,y=h/2;return `M${-x+k} ${-y}H${x-k}C${x} ${-y} ${x} ${-y} ${x} ${-y+k}V${y-k}C${x} ${y} ${x} ${y} ${x-k} ${y}H${-x+k}C${-x} ${y} ${-x} ${y} ${-x} ${y-k}V${-y+k}C${-x} ${-y} ${-x} ${-y} ${-x+k} ${-y}Z`};
@@ -298,22 +284,6 @@ function initNef(svg,m){
   };
 }
 
-// ---- On-scene time: 0 / 30 / 60 game minutes, shown as 0 / 2.5 / 5 s of care.
-const SCN_TXT={en:["Vanilla: drives straight on","30 min on scene","60 min on scene"],de:["Standard: fährt direkt weiter","30 Min. vor Ort","60 Min. vor Ort"],fr:["Vanilla : repart aussitôt","30 min sur place","60 min sur place"],es:["Vanilla: sigue directamente","30 min en el lugar","60 min en el lugar"],ru:["Оригинал: сразу уезжает","30 мин на месте","60 мин на месте"]};
-const SDUR=[0,2.5,5];
-const sceneSvg=()=>SV(`<rect width="620" height="155" fill="#808080"/><rect y="25" width="620" height="80" fill="#262626"/><path d="M0 65H620" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="M-160 82H900" fill="none"/>${DEFS}<g class="fade"><circle cx="330" cy="130" r="7" fill="#ffd166"/><path class="ring" d="M330 116" fill="none" stroke="#4ade80" stroke-width="4"/>${AMB}</g>`,"0 0 620 155");
-const sstage=()=>PANELS(3,SCN_TXT[lang],sceneSvg);
-function initScene(svg,m){
-  const r=rig(svg), q=n=>svg.querySelector(n), D=SDUR[m], tl=2.1+D;
-  return t=>{
-    q(".fade").setAttribute("opacity",FADE(t));
-    r.draw(!D?clamp((t-.8)/2.4)*1060:t<tl?EO((t-.8)/1.3)*580:580+EIO((t-tl)/1.6)*480,t);
-    const p=D&&t>2.1&&t<tl?clamp((t-2.1)/D):0;
-    const a=Math.min(p,.9999)*2*Math.PI;
-    q(".ring").setAttribute("d",p?`M330 116A14 14 0 ${p>.5?1:0} 1 ${330+14*Math.sin(a)} ${130-14*Math.cos(a)}`:"M330 116");
-  };
-}
-
 // ---- Parking: on the road (blocks the lane) vs on the pavement.
 const PARK_TXT={en:["Parks on the road","Parks on the pavement"],de:["Parkt auf der Straße","Parkt auf dem Gehweg"],fr:["Se gare sur la route","Se gare sur le trottoir"],es:["Aparca en la calzada","Aparca en la acera"],ru:["Паркуется на дороге","Паркуется на тротуаре"]};
 const PARK_ROUTE=["M170 760V250","M170 760V640C170 500 235 520 235 390V250"];
@@ -325,46 +295,6 @@ function initPark(svg,m){
     q(".fade").setAttribute("opacity",FADE(t));
     r.draw(EO((t-.8)/2.6)*r.L,t);
     place(car,170,m?640-EIO((t-3.2)/3.4)*760:700-EO((t-2.2)/2)*300);
-  };
-}
-
-// ---- Lane change: a blocker in the ambulance's lane, the neighbouring lane is free.
-const LANE_TXT={en:["Stuck behind the blocker","Switches to the free lane"],de:["Steckt hinter dem Hindernis","Wechselt auf die freie Spur"],fr:["Bloquée derrière l'obstacle","Passe sur la voie libre"],es:["Atascada tras el obstáculo","Pasa al carril libre"],ru:["Застряла за препятствием","Перестраивается на свободную полосу"]};
-const LANE_ROUTE=["M100 760V300","M100 760V600C100 470 200 490 200 340V-250"];
-const laneSvg=m=>SV(`<rect width="300" height="500" fill="#808080"/><rect x="50" width="200" height="500" fill="#262626"/><path d="M150 0V500" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="${LANE_ROUTE[m]}" fill="none"/>${DEFS}<g class="fade"><path class="blk" d="${sq(70,44,14)}" fill="#8a94a6"/>${AMB}</g>`);
-const lstage=()=>PANELS(2,LANE_TXT[lang],laneSvg);
-function initLane(svg,m){
-  const r=rig(svg), q=n=>svg.querySelector(n);
-  place(q(".blk"),100,250);
-  return t=>{q(".fade").setAttribute("opacity",FADE(t));r.draw(m?EIO((t-.8)/5)*(r.L+110):EO((t-.8)/2.4)*460,t)};
-}
-
-// ---- Red light: cars at the stop line in front of the ambulance. Mod: they drive through the red to clear the way.
-const RED_TXT={en:["Waits at the red light","Cars clear the way"],de:["Wartet an der roten Ampel","Autos machen Platz"],fr:["Attend au feu rouge","Les voitures libèrent le passage"],es:["Espera en el semáforo en rojo","Los coches abren paso"],ru:["Ждёт на красный","Машины освобождают путь"]};
-const redSvg=()=>SV(`<rect width="300" height="500" fill="#2a3a30"/><rect x="69" width="162" height="500" fill="#808080"/><rect y="49" width="300" height="162" fill="#808080"/><rect x="115" width="70" height="500" fill="#262626"/><rect y="95" width="300" height="70" fill="#262626"/><path d="M0 130H115M185 130H300" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path d="M115 220H185" stroke="#e8e8e8" stroke-width="4"/><path d="${sq(16,40,6)}" transform="translate(208 195)" fill="#14202e"/><circle cx="208" cy="185" r="5" fill="#ff4d4d"/><path class="geo" d="M150 700V-250" fill="none"/>${DEFS}<g class="fade"><path class="c1" d="${sq(70,44,14)}" fill="#8a94a6"/><path class="c2" d="${sq(70,44,14)}" fill="#a3acba"/>${AMB}</g>`);
-const rstage=()=>PANELS(2,RED_TXT[lang],redSvg);
-function initRed(svg,m){
-  const r=rig(svg), q=n=>svg.querySelector(n), c=[[q(".c1"),257,2.8],[q(".c2"),337,3.2]];
-  return t=>{
-    q(".fade").setAttribute("opacity",FADE(t));
-    c.forEach(([el,y,t0])=>place(el,150,m&&t>t0?y-(y+150)*EIO((t-t0)/2.4):y+400*(1-EO((t-.1)/1.3))));
-    r.draw(!m||t<3.6?EO((t-.8)/2.2)*318:318+EIO((t-3.6)/5)*(r.L+110-318),t);
-  };
-}
-
-// ---- Oncoming lane: mod overtakes the queue on the oncoming lane while oncoming cars pull to the kerb.
-const ONC_TXT={en:["Stuck in the queue","Overtakes on the oncoming lane"],de:["Steckt in der Schlange","Überholt auf der Gegenfahrbahn"],fr:["Bloquée dans la file","Double par la voie opposée"],es:["Atascada en la cola","Adelanta por el carril contrario"],ru:["Стоит в пробке","Обгон по встречной полосе"]};
-const ONC_ROUTE=["M205 1000V350","M205 1000V700C205 560 114 580 114 420V60C114 -60 205 -40 205 -200V-400"];
-const oncSvg=m=>SV(`<rect width="300" height="500" fill="#808080"/><rect x="40" width="220" height="500" fill="#262626"/><path d="M150 0V500" stroke="#8a8a8a" stroke-width="3" stroke-dasharray="16 14"/><path class="geo" d="${ONC_ROUTE[m]}" fill="none"/>${DEFS}<g class="fade">${[0,1,2].map(()=>`<path class="q" d="${sq(70,44,14)}" fill="#8a94a6"/>`).join("")}<path class="o1" d="${sq(70,44,14)}" fill="#a3acba"/><path class="o2" d="${sq(70,44,14)}" fill="#6f7a8d"/>${AMB}</g>`);
-const onstage=()=>PANELS(2,ONC_TXT[lang],oncSvg);
-function initOnc(svg,m){
-  const r=rig(svg), q=n=>svg.querySelector(n), o=[q(".o1"),q(".o2")];
-  Array.from(svg.querySelectorAll(".q")).forEach((el,i)=>place(el,205,300-i*80));
-  return t=>{
-    q(".fade").setAttribute("opacity",FADE(t));
-    o.forEach((el,i)=>{const t0=.1+i*.9;
-      place(el,m?95-37*EIO((t-2-i*.3)/1):95,m?-120+(160+i*110+120)*EO((t-t0)/1.4):-120+760*clamp((t-t0)/4.2),90)});
-    r.draw(300+(m?clamp((t-.8)/7)*(r.L+110-300):EO((t-.8)/3)*350),t);
   };
 }
 
@@ -419,22 +349,22 @@ function initSiren(svg,m){
   };
 }
 
-// ---- Bed capacity: 5 %, 10 % or a custom value (slider 5-50 %). 10 bed icons on a compressed scale.
-const BED_V=[5,10,"custom"];
-let bedCustom=S.BedCapacityPercent!==5&&S.BedCapacityPercent!==10, BED_CUSTOM=bedCustom?Math.max(5,Math.min(50,S.BedCapacityPercent)):25;
-const BED_TXT={en:["5 %","10 %","Custom"],de:["5 %","10 %","Eigener Wert"],fr:["5 %","10 %","Personnalisé"],es:["5 %","10 %","Personalizado"],ru:["5 %","10 %","Свой вариант"]};
-const BED_PTS=[[0,0],[5,2],[10,4],[50,10]];
+// ---- Bed capacity: balanced (100 %) or a custom value (slider 25-200 %). 10 bed icons on a compressed scale.
+const BED_V=[100,"custom"];
+let bedCustom=S.HospitalBedPercent!==100, BED_CUSTOM=bedCustom?Math.max(25,Math.min(200,S.HospitalBedPercent)):150;
+const BED_TXT={en:["Balanced","Custom"],de:["Ausgewogen","Eigener Wert"],fr:["Équilibré","Personnalisé"],es:["Equilibrado","Personalizado"],ru:["Сбалансированно","Свой вариант"]};
+const BED_PTS=[[0,0],[50,3],[100,5],[200,10]];
 const bedsOn=v=>{const k=BED_PTS.findIndex(p=>p[0]>=v),[x0,y0]=BED_PTS[k-1]||BED_PTS[0],[x1,y1]=BED_PTS[k];return Math.round(y0+(y1-y0)*(v-x0)/(x1-x0||1))};
 const bedIcons=(v,anim)=>Array.from({length:10},(_,i)=>i<bedsOn(v)?`<i class="bed on" style="${anim?`animation-delay:${(.8+i*.07).toFixed(2)}s`:"animation:none"}"><b></b></i>`:`<i class="bed"></i>`).join("");
-const pct=v=>(v-5)/45*100+"%";
+const pct=v=>(v-25)/175*100+"%";
 const bstage=()=>BED_V.map((v,m)=>{const c=v==="custom";
   return `<div class="panel mixp bedp"><div class="mname">${BED_TXT[lang][m]}${c?`<span class="bedval"> ${BED_CUSTOM} %</span><div class="bslider"><div class="bfill" style="width:${pct(BED_CUSTOM)}"></div><div class="bthumb" style="left:${pct(BED_CUSTOM)}"></div></div>`:""}</div><div class="beds">${bedIcons(c?BED_CUSTOM:v,true)}</div></div>`}).join("");
 const bedSet=(v,el)=>{
-  v=Math.max(5,Math.min(50,Math.round(v/5)*5));BED_CUSTOM=v;bedCustom=true;S.BedCapacityPercent=v;
+  v=Math.max(25,Math.min(200,Math.round(v/25)*25));BED_CUSTOM=v;bedCustom=true;S.HospitalBedPercent=v;
   const p=el.parentNode.parentNode;el.querySelector(".bfill").style.width=pct(v);el.querySelector(".bthumb").style.left=pct(v);
   p.querySelector(".bedval").textContent=` ${v} %`;p.querySelector(".beds").innerHTML=bedIcons(v,false);syncSel();
 };
-const bedAt=(el,x)=>{const r=el.getBoundingClientRect();return 5+clamp((x-r.left)/r.width)*45};
+const bedAt=(el,x)=>{const r=el.getBoundingClientRect();return 25+clamp((x-r.left)/r.width)*175};
 
 // ---- Full hospitals: vanilla drives to the full one, the mod skips it.
 const FULL_TXT={en:["Sent to full hospitals too","Skips full hospitals"],de:["Auch zu vollen Häusern","Überspringt volle Häuser"],fr:["Va aussi aux hôpitaux pleins","Évite les hôpitaux pleins"],es:["Va también a hospitales llenos","Se salta los hospitales llenos"],ru:["Едет и в полные больницы","Пропускает полные больницы"]};
@@ -508,6 +438,25 @@ function initOh(svg,m){
   };
 }
 
+// ---- Ward planning (Setting.WardPlanning). Left: a hospital that only has a number of beds. Right: a floor plan filling up ward by ward.
+const WP_TXT={en:["Just a number of beds","Draw the wards"],de:["Nur eine Bettenzahl","Stationen zeichnen"],fr:["Juste un nombre de lits","Dessiner les services"],es:["Solo un número de camas","Dibujar las unidades"],ru:["Только число коек","Рисовать отделения"]};
+const WP_ROOMS=[["ed",0,0,3,3],["icu",3,0,2,2],["sur",5,0,2,2],["gen",3,2,4,1],["ped",0,3,3,2],["mat",3,3,4,2]], WC=34; // id, column, row, width, height on the 7 x 5 floor
+const wpSvg=m=>SV(`<rect width="300" height="500" fill="#2a3a30"/>`+(m
+  ?`<path d="${sq(256,188,16)}" transform="translate(150 250)" fill="#14202e"/>`
+   +Array.from({length:35},(_,i)=>`<rect x="${32+i%7*WC}" y="${166+(i/7|0)*WC}" width="${WC-2}" height="${WC-2}" rx="5" fill="#2b3a4d"/>`).join("")
+   +WP_ROOMS.map(([id,x,y,w,h])=>`<g class="room" opacity="0"><rect x="${31+x*WC}" y="${165+y*WC}" width="${w*WC}" height="${h*WC}" rx="7" fill="${BY[id].c}" stroke="#14202e" stroke-width="3"/><text x="${31+(x+w/2)*WC}" y="${170+(y+h/2)*WC}" text-anchor="middle" font-size="15" font-weight="700" font-family="system-ui,sans-serif" fill="${id==="icu"?"#fff":"#14202e"}">${wardAb(BY[id],lang)}</text></g>`).join("")
+  :`<path d="${sq(190,210,30)}" transform="translate(150 250)" fill="#e6edf5"/><path d="${sq(48,34,8)}" transform="translate(150 338)" fill="#14202e"/><path d="M150 165v28M136 179h28" stroke="#4db2ff" stroke-width="8" stroke-linecap="round"/>`
+   +`<text x="150" y="250" text-anchor="middle" font-size="54" font-weight="700" font-family="system-ui,sans-serif" fill="#1b2a44">60</text>`
+   +`<path d="M122 268v24M122 285h56v7M178 285v-6a7 7 0 0 0 -7 -7h-30v13" fill="none" stroke="#1b2a44" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`));
+const wpStage=()=>PANELS(2,WP_TXT[lang],wpSvg);
+function initWp(svg){
+  const rooms=Array.from(svg.querySelectorAll(".room"));
+  return t=>rooms.forEach((r,i)=>r.setAttribute("opacity",clamp((t-.4-i*.7)/.35)*(t>9.3?FADE(t):1)));
+}
+
+// ---- Corridor: vanilla, v1, v2 beta (Setting.EmergencyCorridor + CorridorV2). Same scene for v1 and v2.
+const COR_TXT={en:["Vanilla", "Corridor V1", "Corridor V2 Beta<small>A big improvement, especially in city scenarios</small>"],de:["Standard", "Rettungsgasse V1", "Rettungsgasse V2 Beta<small>Deutlich besser, vor allem in der Stadt</small>"],fr:["Vanilla", "Couloir V1", "Couloir V2 Bêta<small>Bien meilleur, surtout en ville</small>"],es:["Vanilla", "Corredor V1", "Corredor V2 Beta<small>Mejora mucho, sobre todo en ciudad</small>"],ru:["Оригинал", "Коридор V1", "Коридор V2 (бета)<small>Намного лучше, особенно в городе</small>"]};
+const corStage=()=>PANELS(3,COR_TXT[lang],scene);
 
 // ---- Shell ----
 const settingPairs=()=>Object.entries(S).map(([k,v])=>[k,ENUMS[k]?ENUMS[k].indexOf(v):+v]);
@@ -531,17 +480,15 @@ const PG={
   5:{key:"CallVolume",vals:["Few","Balanced","Many"],stage:cstage,stack:1},
   6:{key:"CallMix",vals:["Realistic","Balanced","Dramatic"],stage:mstage,stack:1},
   7:{key:"EnableNef",vals:[false,true],stage:nstage,init:initNef},
-  8:{key:"OnSceneMinutes",vals:[0,30,60],stage:sstage,init:initScene,stack:1},
-  9:{key:"ParkOnSidewalk",vals:[false,true],stage:pstage,init:initPark},
-  10:{key:"EmergencyCorridor",vals:[false,true],stage,init},
-  11:{key:"OncomingOvertake",vals:[false,true],stage:onstage,init:initOnc},
-  12:{key:"EmergencyLaneChange",vals:[false,true],stage:lstage,init:initLane},
-  13:{key:"ClearRedLight",vals:[false,true],stage:rstage,init:initRed},
-  14:{key:"SirenOnlyWhenNeeded",vals:[false,true],stage:sirStage,init:initSiren},
-  15:{key:"BedCapacityPercent",vals:BED_V,stage:bstage,stack:1,
-     set:v=>{bedCustom=v==="custom";S.BedCapacityPercent=bedCustom?BED_CUSTOM:v},isSel:v=>v==="custom"?bedCustom:!bedCustom&&S.BedCapacityPercent===v},
-  16:{key:"RejectFullHospitals",vals:[false,true],stage:hstage,init:initHosp},
-  17:{key:"OutsideHospitals",vals:[false,true],stage:ohStage,init:initOh}
+  8:{key:"ParkOnSidewalk",vals:[false,true],stage:pstage,init:initPark},
+  9:{key:"EmergencyCorridor",vals:[0,1,2],stage:corStage,init,
+     set:v=>{S.EmergencyCorridor=v>0;S.CorridorV2=v===2},isSel:v=>v===(S.EmergencyCorridor?S.CorridorV2?2:1:0)},
+  10:{key:"SirenOnlyWhenNeeded",vals:[false,true],stage:sirStage,init:initSiren},
+  11:{key:"HospitalBedPercent",vals:BED_V,stage:bstage,stack:1,
+     set:v=>{bedCustom=v==="custom";S.HospitalBedPercent=bedCustom?BED_CUSTOM:v},isSel:v=>v==="custom"?bedCustom:!bedCustom&&S.HospitalBedPercent===v},
+  12:{key:"RejectFullHospitals",vals:[false,true],stage:hstage,init:initHosp},
+  13:{key:"OutsideHospitals",vals:[false,true],stage:ohStage,init:initOh},
+  14:{key:"WardPlanning",vals:[false,true],stage:wpStage,init:initWp}
 };
 // Saved screen: ring and tick grow through their path data (Gameface has no stroke-dasharray). Ring 0.1-0.7 s, tick 0.85-1.25 s.
 let savedT=0;

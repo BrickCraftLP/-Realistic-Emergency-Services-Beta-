@@ -53,6 +53,7 @@ namespace RealisticEMS
             public uint SetupUntil; public float SetupIntensity; // first engine on scene: size-up, water supply, hose lines; the attack starts after
             public uint ControlFrom; public float ControlIntensity; // first engine at work: from then the fire dies down evenly until MinFrames
             public bool EnginesReleased; // controlled period over: held engines back to vanilla to put out the rest
+            public Entity Watch; public uint WatchTry; // engine left for the fire watch; last try to park it off the road
             public uint OutAt; // frame the fire went out (0: still burning); the scene stays until MinHours are over
             public readonly HashSet<Entity> Engines = new HashSet<Entity>(); // engines that worked this fire: held after it is out
             public uint MinFrames => (uint)(FireAao.Get(Level).Hours * 60 * OnSceneCareSystem.FramesPerGameMinute * FireClock); // game frames
@@ -77,6 +78,18 @@ namespace RealisticEMS
         }
         /// <summary>Burning building -> its scene. Read by the dispatch UI later.</summary>
         public static readonly Dictionary<Entity, Scene> Scenes = new Dictionary<Entity, Scene>();
+        /// <summary>Streets closed right now (BusClosureSystem); the version changes whenever the set does.</summary>
+        public static readonly HashSet<Entity> ClosedEdges = new HashSet<Entity>();
+        public static int ClosureVersion { get; private set; }
+
+        private static void PublishClosures()
+        {
+            var now = new HashSet<Entity>();
+            foreach (var s in Scenes.Values) if (s.Closed) now.UnionWith(s.Roads);
+            if (ClosedEdges.SetEquals(now)) return;
+            ClosedEdges.Clear(); ClosedEdges.UnionWith(now); ClosureVersion++;
+        }
+
         /// <summary>Debug: buildings whose scene escalates on the next update.</summary>
         public static readonly HashSet<Entity> ForceEscalate = new HashSet<Entity>();
 
@@ -87,8 +100,10 @@ namespace RealisticEMS
         /// and cars drove through a closed street whenever the detour was longer. Raised so the detour always wins;
         /// a destination on the closed street is still reachable (cost, not a ban). Vanilla's own Forbidden lanes are
         /// illegal turns at junctions: they only get rarer.
+        /// Behaviour only, never time: emergency vehicles plan by time alone, and with 600 s per closed lane an ambulance's
+        /// route stopped up to 1 km away and let the patient walk the rest.
         /// </summary>
-        private static readonly float4 ClosedCost = new float4(600f, 2000f, 20f, 50f);
+        private static readonly float4 ClosedCost = new float4(0f, 2600f, 20f, 50f);
         private bool m_Restore;
         private EntityQuery m_EnginePrefabs, m_Patients, m_Engines, m_EnginesDriving;
         private readonly Dictionary<Entity, (int frames, float best)> m_Waiting = new Dictionary<Entity, (int, float)>(); // engine near its fire without arriving -> frames without getting closer, closest distance
@@ -128,6 +143,7 @@ namespace RealisticEMS
         {
             base.OnGamePreload(purpose, mode);
             Scenes.Clear(); ForceEscalate.Clear(); Cordon.Clear(); m_Taken.Clear(); m_Restore = true;
+            PublishClosures();
         }
 
         private Guard m_Guard;
@@ -140,7 +156,7 @@ namespace RealisticEMS
             if (!m_CostRaised && !m_CarPathfind.IsEmptyIgnoreFilter) RaiseClosedCost();
             if (m_Restore) { m_Restore = false; Restore(burning, now); }
             FireHelisOnlyForWildfires(burning.Length);
-            if (!Mod.Setting.EnableFireAlarms) { foreach (var b in new List<Entity>(Scenes.Keys)) End(b); return; }
+            if (!Mod.Setting.EnableFireAlarms) { foreach (var b in new List<Entity>(Scenes.Keys)) End(b); PublishClosures(); return; }
             var alive = new HashSet<Entity>();
             foreach (var b in burning)
             {
@@ -188,11 +204,13 @@ namespace RealisticEMS
                 if (alive.Contains(b)) continue;
                 if (!em.Exists(b)) { End(b); continue; }
                 if (s.OutAt == 0) { s.OutAt = now; StartFireWatch(b, s); }
+                ParkWatch(b, s, now);
                 // No overhaul without the fire brigade: burned down before any engine worked it, or nothing left to watch.
                 bool noOverhaul = s.ControlFrom == 0 || em.HasComponent<Game.Common.Destroyed>(b) || !AnyEngineLeft(s);
                 if (s.Over(now) || noOverhaul) End(b);
             }
             ForceEscalate.IntersectWith(alive);
+            PublishClosures();
         }
 
         private void Dispatch(Entity b, Scene s, int engines)
@@ -373,12 +391,28 @@ namespace RealisticEMS
                 s.Engines.Remove(e);
                 if (em.Exists(e) && !em.HasComponent<Deleted>(e) && em.HasComponent<Game.Objects.TripSource>(e)) { ResponderDispatchSystem.ReleaseVehicle(em, e); sent++; }
             }
+            s.Watch = keep;
             var stillClosed = new HashSet<Entity>();
             foreach (var kv in Scenes) if (kv.Key != b && kv.Value.Closed) stillClosed.UnionWith(kv.Value.Roads); // a scene in fire watch already reopened
             int opened = 0;
             foreach (var r in s.Roads) if (!stillClosed.Contains(r)) opened += SetClosed(r, false);
             s.Closed = false;
             Log.Info($"fire_under_control building={b.Index} fire watch engine={keep.Index} until {FireAao.Get(s.Level).Hours} h after dispatch, engines_home={sent} reopened_lanes={opened}");
+        }
+
+        /// <summary>The fire watch: lights off and off the road. Once it is held (vanilla no longer drives it); no spot: tried again every ~10 s.</summary>
+        private void ParkWatch(Entity b, Scene s, uint now)
+        {
+            var em = EntityManager;
+            var e = s.Watch;
+            if (e == Entity.Null || s.EnginesReleased || !em.Exists(e) || em.HasComponent<Deleted>(e) || !em.HasComponent<Car>(e) || !em.HasComponent<Game.Objects.TripSource>(e)) return;
+            ResponderDispatchSystem.FireEngines.Remove(e); // it would switch the lights on again
+            VehicleOps.SetFlags(em, e, em.GetComponentData<Car>(e).m_Flags & ~(CarFlags.Emergency | CarFlags.Warning));
+            if (m_Parking.IsParked(e) || s.WatchTry != 0 && now - s.WatchTry < 600) return;
+            bool first = s.WatchTry == 0;
+            s.WatchTry = now;
+            if (m_Parking.ParkFireWatch(e, b)) { if (first || m_Parking.IsParked(e)) Log.Info($"fire_watch engine={e.Index} building={b.Index} lights off, parked={m_Parking.IsParked(e)}"); }
+            else if (first) Log.Info($"fire_watch engine={e.Index} building={b.Index} lights off, no free spot off the road yet");
         }
 
         private bool AnyEngineLeft(Scene s)
@@ -517,9 +551,12 @@ namespace RealisticEMS
                 float queued = 0f;
                 foreach (var f in row)
                 {
-                    if (f == s.EngineLeader) continue;
-                    m_Parking.LineUpBehind(f, s.EngineLeader, (m_Parking.VehicleLength(s.EngineLeader) + m_Parking.VehicleLength(f)) * 0.5f + queued);
-                    queued += m_Parking.VehicleLength(f);
+                    if (f != s.EngineLeader)
+                    {
+                        if (!m_Parking.IsParked(f)) m_Parking.LineUpBehind(f, s.EngineLeader, (m_Parking.VehicleLength(s.EngineLeader) + m_Parking.VehicleLength(f)) * 0.5f + queued);
+                        queued += m_Parking.VehicleLength(f);
+                    }
+                    m_Parking.ParkOffTracks(f);
                 }
             }
         }
@@ -576,7 +613,7 @@ namespace RealisticEMS
         /// civilian whose trip ends on the street (resident, delivery, service) stops on the street before it and counts
         /// as arrived there (EndPathHere), like a driver turned away at the road block. Cars already inside drive out.
         /// </summary>
-        // ponytail: buses are left alone (stopping one off its route breaks its line); a stop on a closed street is still served.
+        // Buses are not handled here (ending a bus's path would make it board): BusClosureSystem.
         private const float ClosureLookout = 800f; // a car is stopped at most four path steps before the closed street
         private void StopAtClosure()
         {
@@ -663,8 +700,7 @@ namespace RealisticEMS
             {
                 if ((em.GetComponentData<CarLane>(lane).m_Flags & CarLaneFlags.Forbidden) == 0) continue;
                 var owner = em.GetComponentData<Owner>(lane).m_Owner;
-                // Segments with an accident site belong to HighwayCrashSystem (CrashCordon).
-                if (em.HasComponent<Edge>(owner) && !roads.Contains(owner) && !em.HasComponent<Game.Events.AccidentSite>(owner)) stale.Add(owner);
+                if (em.HasComponent<Edge>(owner) && !roads.Contains(owner)) stale.Add(owner);
             }
             int opened = 0;
             foreach (var road in stale) opened += SetClosed(road, false);
@@ -726,11 +762,7 @@ namespace RealisticEMS
             foreach (var p in prefabs)
             {
                 if (em.GetComponentData<FireData>(p).m_RandomTargetType != EventTargetType.Building) continue;
-                using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
-                em.CreateEntity(em.GetComponentData<EventData>(p).m_Archetype, created);
-                var e = created[0];
-                em.SetComponentData(e, new PrefabRef(p));
-                em.GetBuffer<TargetElement>(e).Add(new TargetElement(building));
+                VehicleOps.RaiseEvent(em, p, building);
                 Log.Info($"fire_debug ignite building={building.Index} level={Classify(building)}");
                 return true;
             }

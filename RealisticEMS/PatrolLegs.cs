@@ -37,21 +37,21 @@ namespace RealisticEMS
 
         private static float Now => UnityEngine.Time.realtimeSinceStartup;
 
-        /// <summary>The legs of the closed route: leg i goes from waypoint i to the next one, the last back to the first. Empty below two waypoints.</summary>
-        public static List<PatrolLeg> Of(EntityManager em, List<PatrolWaypoint> wps, bool preview = false)
+        /// <summary>The legs of the route: leg i goes from waypoint i to the next one; unless open, the last back to the first. Empty below two waypoints.</summary>
+        public static List<PatrolLeg> Of(EntityManager em, List<PatrolWaypoint> wps, bool preview = false, bool open = false)
         {
             var legs = new List<PatrolLeg>();
-            for (int i = 0; wps.Count > 1 && i < wps.Count; i++) legs.Add(Get(em, wps[i], wps[(i + 1) % wps.Count], preview));
+            for (int i = 0; wps.Count > 1 && i < (open ? wps.Count - 1 : wps.Count); i++) legs.Add(Get(em, wps[i], wps[(i + 1) % wps.Count], preview));
             return legs;
         }
 
         /// <summary>Road segments of the whole route and its length in metres. Legs still being searched count with their waypoints only.</summary>
-        public static (List<Entity> edges, float length) Path(EntityManager em, List<PatrolWaypoint> wps, bool preview = false)
+        public static (List<Entity> edges, float length) Path(EntityManager em, List<PatrolWaypoint> wps, bool preview = false, bool open = false)
         {
             var edges = new List<Entity>();
             float length = 0f;
             void Add(Entity e) { if (edges.Count == 0 || edges[edges.Count - 1] != e) edges.Add(e); }
-            var legs = Of(em, wps, preview);
+            var legs = Of(em, wps, preview, open);
             for (int i = 0; i < wps.Count; i++)
             {
                 Add(wps[i].m_Edge);
@@ -59,7 +59,7 @@ namespace RealisticEMS
                 foreach (var e in legs[i].Edges) Add(e);
                 length += legs[i].Length;
             }
-            if (edges.Count > 1 && edges[edges.Count - 1] == edges[0]) edges.RemoveAt(edges.Count - 1); // closed loop
+            if (!open && edges.Count > 1 && edges[edges.Count - 1] == edges[0]) edges.RemoveAt(edges.Count - 1); // closed loop
             return (edges, length);
         }
 

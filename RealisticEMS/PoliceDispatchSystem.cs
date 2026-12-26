@@ -127,7 +127,7 @@ namespace RealisticEMS
         {
             uint now = m_Sim.frameIndex;
             Costs(now);
-            if (!Mod.Setting.PoliceDispatch) { if (now % 256 == 0) Off(); return; }
+            if (!Mod.Setting.PoliceDispatch) { if (now % 256 == 0) Off(now); return; }
             Claim(now);
             if (now % CheckFrames != 0) return;
             Redispatch(now);
@@ -263,7 +263,7 @@ namespace RealisticEMS
             if (em.HasComponent<PathInformation>(req)) em.RemoveComponent<PathInformation>(req);
             var (car, station, parked) = Pick(site, prio);
             Entity handler;
-            if (car != Entity.Null) { em.GetBuffer<ServiceDispatch>(car).Add(new ServiceDispatch(req)); handler = car; }
+            if (car != Entity.Null) { PatrolRouteSystem.EndStop(em, car); em.GetBuffer<ServiceDispatch>(car).Add(new ServiceDispatch(req)); handler = car; }
             else if (station != Entity.Null)
             {
                 em.GetBuffer<ServiceDispatch>(station).Add(new ServiceDispatch(req));
@@ -281,6 +281,9 @@ namespace RealisticEMS
             if (handler != req) { m_AssignedAt[req] = now; Log.Debug($"police P{prio} site={site.Index} -> {(car != Entity.Null ? "car" : "station")}={handler.Index}"); }
         }
 
+        /// <summary>Route cars take a P2/P3 call only when this close (m); P0/P1 from anywhere.</summary>
+        private const float RouteCarRange = 600f;
+
         /// <summary>Nearest allowed unit (straight line). ponytail: no drive time; switch to a pathfind if far islands misroute.</summary>
         private (Entity car, Entity station, Entity parked) Pick(Entity site, int prio)
         {
@@ -292,8 +295,10 @@ namespace RealisticEMS
                 foreach (var c in cars)
                 {
                     if (!FreeOnRoad(em, c, out bool patrol)) continue;
-                    if (prio >= 3 && patrol) continue; // P3/P4: no patrol cars
-                    if (prio >= 2 && em.HasComponent<PatrolCar>(c)) continue; // route cars (PatrolRouteSystem): P0/P1 only
+                    bool route = em.HasComponent<PatrolCar>(c); // PatrolRouteSystem
+                    if (!route && prio >= 3 && patrol) continue; // P3/P4: no patrol cars
+                    if (route && !PatrolRoutes.AllowsCall(em, c, prio < 2)) continue;
+                    if (route && (prio >= 4 || prio >= 2 && math.distance(at, em.GetComponentData<Transform>(c).m_Position) > RouteCarRange)) continue;
                     if (!m_Reach.Connected(em.GetComponentData<Owner>(c).m_Owner, site)) continue;
                     float d = math.distance(at, em.GetComponentData<Transform>(c).m_Position);
                     if (d < best) { best = d; bestCar = c; }
@@ -314,7 +319,7 @@ namespace RealisticEMS
         public static bool FreeOnRoad(EntityManager em, Entity c, out bool patrol)
         {
             patrol = false;
-            if (em.HasComponent<ParkedCar>(c) || em.HasComponent<TripSource>(c) || em.HasComponent<PoliceInjured>(c) || em.HasComponent<Helicopter>(c)) return false;
+            if (em.HasComponent<ParkedCar>(c) || em.HasComponent<TripSource>(c) && !PatrolRouteSystem.Standing(em, c) || em.HasComponent<PoliceInjured>(c) || em.HasComponent<Helicopter>(c)) return false;
             if (!em.HasComponent<Car>(c) || !em.HasComponent<PathOwner>(c) || !em.HasBuffer<ServiceDispatch>(c) || ResponderDispatchSystem.HeldAt.ContainsKey(c)) return false;
             var p = em.GetComponentData<PoliceCar>(c);
             const PoliceCarFlags busy = PoliceCarFlags.AccidentTarget | PoliceCarFlags.AtTarget | PoliceCarFlags.Disembarking | PoliceCarFlags.Full | PoliceCarFlags.Disabled | PoliceCarFlags.ShiftEnded;
@@ -440,19 +445,10 @@ namespace RealisticEMS
             finally { m_VanSelect.PostUpdate(default); }
             if (prefab == Entity.Null) { Log.Warn("police: no prison van prefab"); return Entity.Null; }
 
-            using var created = new NativeArray<Entity>(1, Allocator.Temp); // array overload, see NefDispatchSystem.Spawn
-            em.CreateEntity(em.GetComponentData<ObjectData>(prefab).m_Archetype, created);
-            var e = created[0];
-            em.SetComponentData(e, em.GetComponentData<Transform>(prison));
-            em.SetComponentData(e, new PrefabRef(prefab));
-            em.SetComponentData(e, new PseudoRandomSeed(ref m_Random));
+            var e = VehicleOps.Spawn(em, prefab, prison, h.m_Site, ref m_Random);
             em.AddComponent<PrisonerTransport>(e);
-            em.AddComponentData(e, new TripSource(prison));
-            em.AddComponentData(e, default(Unspawned));
-            em.AddComponentData(e, new Owner(prison));
             // EnRoute: vanilla neither asks for work of its own nor takes a request on the way; it drives to the target and boards there.
             em.SetComponentData(e, new Game.Vehicles.PublicTransport { m_State = PublicTransportFlags.PrisonerTransport | PublicTransportFlags.EnRoute });
-            em.SetComponentData(e, new Target(h.m_Site));
             Log.Info($"police car={car.Index}: prison van={e.Index} from prison={prison.Index} ({best:0} m) for {em.GetBuffer<Passenger>(car, true).Length} prisoner(s)");
             return e;
         }
@@ -487,11 +483,7 @@ namespace RealisticEMS
             var c = em.GetComponentData<Car>(van);
             c.m_Flags &= ~CarFlags.Emergency;
             em.SetComponentData(van, c);
-            var po = em.GetComponentData<PathOwner>(van);
-            var t = em.GetComponentData<Target>(van);
-            VehicleUtils.SetTarget(ref po, ref t, station);
-            em.SetComponentData(van, po);
-            em.SetComponentData(van, t);
+            VehicleOps.Retarget(em, van, station);
             return true;
         }
 
@@ -548,8 +540,8 @@ namespace RealisticEMS
             em.SetComponentData(car, p);
         }
 
-        /// <summary>Option switched off: give every held car and waiting request back to vanilla.</summary>
-        private void Off()
+        /// <summary>Option switched off: give every held car and waiting request back to vanilla, heal hurt crews.</summary>
+        private void Off(uint now)
         {
             var em = EntityManager;
             using (var held = m_Held.ToEntityArray(Allocator.Temp))
@@ -557,6 +549,10 @@ namespace RealisticEMS
             using (var reqs = m_Claimed.ToEntityArray(Allocator.Temp))
                 foreach (var r in reqs)
                     if (em.GetComponentData<Dispatched>(r).m_Handler == r) { em.RemoveComponent<ServiceDispatch>(r); em.RemoveComponent<Dispatched>(r); }
+            using (var hurt = m_Injured.ToEntityArray(Allocator.Temp))
+                foreach (var c in hurt) { em.RemoveComponent<PoliceInjured>(c); MarkDisabled(em, c, false); }
+            foreach (var car in new List<Entity>(m_Vans.Keys)) Forget(car, now);
+            m_AssignedAt.Clear();
         }
 
         // ---- personnel costs ----
@@ -614,12 +610,7 @@ namespace RealisticEMS
                 if ((p.m_State & (PoliceCarFlags.AccidentTarget | PoliceCarFlags.AtTarget | PoliceCarFlags.Returning)) != PoliceCarFlags.AccidentTarget || em.HasComponent<TripSource>(c)) continue;
                 int prio = PoliceDispatchSystem.PrioOf(em, c);
                 if (prio < 0) continue;
-                var car = em.GetComponentData<Car>(c);
-                bool lights = prio <= 3, has = (car.m_Flags & CarFlags.Emergency) != 0;
-                if (lights == has) continue;
-                car.m_Flags = lights ? car.m_Flags | CarFlags.Emergency | CarFlags.StayOnRoad : car.m_Flags & ~CarFlags.Emergency;
-                em.SetComponentData(c, car);
-                if (!em.HasComponent<EffectsUpdated>(c)) em.AddComponent<EffectsUpdated>(c);
+                VehicleOps.Lights(em, c, prio <= 3);
             }
         }
     }

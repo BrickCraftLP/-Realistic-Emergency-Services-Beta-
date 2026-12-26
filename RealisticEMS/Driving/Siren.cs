@@ -25,9 +25,9 @@ namespace RealisticEMS
         /// <summary>Per emergency vehicle, after Drive(). Returns true when its quiet state changed.</summary>
         private bool UpdateSiren(Entity e, EvState st, CarCurrentLane lane)
         {
-            bool need = st.InGap || st.InSqueeze || st.Oncoming != null || st.Track != null || st.Blocked > SirenJamFrames || RedAhead(e, lane);
+            bool need = st.InGap || st.InSqueeze || st.Oncoming != null || st.Track != null || st.Blocked > SirenJamFrames || (m_Turn ? st.Red = RedAhead(e, lane) : st.Red);
             m_SirenHold.TryGetValue(e, out int hold);
-            hold = need ? SirenHoldFrames : System.Math.Max(0, hold - 1);
+            hold = need ? SirenHoldFrames : System.Math.Max(0, hold - m_Dt);
             m_SirenHold[e] = hold;
             bool quiet = hold == 0;
             if (quiet == Quiet.Contains(e)) return false;
@@ -39,18 +39,12 @@ namespace RealisticEMS
         /// <summary>A signal showing red on the route within SirenRedDistance.</summary>
         private bool RedAhead(Entity e, CarCurrentLane lane)
         {
-            var em = EntityManager;
-            if (!em.HasBuffer<CarNavigationLane>(e)) return false;
+            if (!m_LkNav.TryGetBuffer(e, out var nav)) return false;
             float d = RemainingDistance(lane);
-            foreach (var n in em.GetBuffer<CarNavigationLane>(e, true))
+            for (int i = 0; i < nav.Length && d <= SirenRedDistance; i++)
             {
-                if (d > SirenRedDistance) break;
-                if (em.HasComponent<LaneSignal>(n.m_Lane))
-                {
-                    var sig = em.GetComponentData<LaneSignal>(n.m_Lane).m_Signal;
-                    if (sig == LaneSignalType.Stop || sig == LaneSignalType.SafeStop) return true;
-                }
-                if (em.HasComponent<Curve>(n.m_Lane)) d += em.GetComponentData<Curve>(n.m_Lane).m_Length;
+                if (m_LkSignal.TryGetComponent(nav[i].m_Lane, out var sig) && (sig.m_Signal == LaneSignalType.Stop || sig.m_Signal == LaneSignalType.SafeStop)) return true;
+                if (m_LkCurve.TryGetComponent(nav[i].m_Lane, out var curve)) d += curve.m_Length;
             }
             return false;
         }

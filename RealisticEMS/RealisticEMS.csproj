@@ -18,6 +18,8 @@
     <EmbeddedResource Include="Data\lang\es.json" LogicalName="RealisticEMS.Data.lang.es.json" />
     <EmbeddedResource Include="Data\lang\ru.json" LogicalName="RealisticEMS.Data.lang.ru.json" />
     <EmbeddedResource Include="Icons\PoliceLine.svg" LogicalName="RealisticEMS.Icons.PoliceLine.svg" />
+    <EmbeddedResource Include="Icons\CityArea.svg" LogicalName="RealisticEMS.Icons.CityArea.svg" />
+    <EmbeddedResource Include="Icons\EmsArea.svg" LogicalName="RealisticEMS.Icons.EmsArea.svg" />
   </ItemGroup>
 
   <ItemGroup>
@@ -38,6 +40,7 @@
     <Reference Include="Colossal.Collections" Private="false" />
     <Reference Include="Unity.Entities" Private="false" />
     <Reference Include="Unity.Collections" Private="false" />
+		<Reference Include="Unity.Burst" Private="false" />
     <Reference Include="Unity.Mathematics" Private="false" />
     <Reference Include="UnityEngine.CoreModule" Private="false" />
     <Reference Include="UnityEngine.UnityWebRequestModule" Private="false" />
